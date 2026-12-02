@@ -95,7 +95,7 @@ flowchart LR
 
 ### 4.2 后端
 
-- **Node.js 24**：运行 HTTP 服务；最低要求为 Node.js 22.12。
+- **Node.js 24**：运行 HTTP 服务。最低要求为 Node.js 22.23.4。
 - **`server.mjs`**：静态文件服务、API、登录、权限和输入校验。
 - **Node 内置 `node:sqlite`**：不需要额外安装数据库服务或原生依赖。
 - **`storage.mjs`**：数据库结构、旧数据迁移、事务和增量写入。

@@ -2,17 +2,22 @@
   <img src="./public/icons/labstock-192-v1.png" alt="OpenLabStock logo" width="88" />
   <h1>OpenLabStock</h1>
   <h2>Inventory that keeps up with the laboratory bench</h2>
-  <p>From ordinary consumables to high-value, reusable, or traceability-critical lab items: checkout, QR registration, stocktake, and traceability in one self-hosted workspace.</p>
+  <p>Manage ordinary consumables and track high-value or reusable lab items in the same workspace, with checkouts, QR registration, stocktakes, and item history.</p>
   <p><a href="./README.md">简体中文</a> · <strong>English</strong></p>
   <p><strong>Note:</strong> the current application interface is Chinese-first. This page is an English project overview, not a claim of complete UI localization.</p>
   <p>
     <a href="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml"><img src="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml/badge.svg" alt="Quality workflow" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-0b7a63" alt="AGPL-3.0-only license" /></a>
-    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.12 or newer" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.23.4-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.23.4 or newer" />
     <img src="https://img.shields.io/badge/status-public_preview-e6a23c" alt="Public preview status" />
   </p>
   <p><a href="#quick-start"><strong>Quick start</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases"><strong>Releases</strong></a> · <a href="./DEPLOYMENT.md"><strong>Deployment</strong></a> · <a href="./CONTRIBUTING.md"><strong>Contributing</strong></a></p>
 </div>
+
+## Deployment options
+
+- **Managed hosting by OKK Lab.** OKK Lab deploys and runs OpenLabStock for research groups. Team leads can request access. Once set up, the team uses OpenLabStock at its own web address. [See OKK Lab hosting](https://okklab.com/)
+- **Self-hosting.** OpenLabStock is available under the AGPL-3.0-only license. Run it on your own server and manage your own data. [Read the deployment guide](./DEPLOYMENT.md)
 
 ![OpenLabStock cover showing quantity inventory and tracked high-value items](./docs/assets/openlabstock-readme-hero-v2.png)
 
@@ -110,7 +115,7 @@ Choose a target first. End users do not need to run tests or production dependen
 
 ### Local trial
 
-Requirements: Node.js `>=22.12.0` and the repository-declared pnpm version. These commands build and start a local demo instance:
+Requirements: Node.js `>=22.23.4` and the repository-declared pnpm version. These commands build and start a local demo instance:
 
 ```bash
 git clone https://github.com/okoklabs/openlabstock.git

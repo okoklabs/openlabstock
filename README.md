@@ -2,16 +2,21 @@
   <img src="./public/icons/labstock-192-v1.png" alt="OpenLabStock 标志" width="88" />
   <h1>OpenLabStock</h1>
   <h2>让实验室库存真正跟得上实验台</h2>
-  <p>从普通耗材到高价值、可复用或需逐件追踪的实验室物品，把出入库、扫码登记、盘点与追溯放进同一个自托管工作台。</p>
+  <p>从普通耗材到高价值、可复用或需逐件追踪的实验室物品，把出入库、扫码登记、盘点与追溯放进同一个工作台。</p>
   <p><strong>简体中文</strong> · <a href="./README.en.md">English</a></p>
   <p>
     <a href="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml"><img src="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml/badge.svg" alt="质量检查" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-0b7a63" alt="AGPL-3.0-only 许可证" /></a>
-    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.12 或更高版本" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.23.4-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.23.4 或更高版本" />
     <img src="https://img.shields.io/badge/status-public_preview-e6a23c" alt="公开预览状态" />
   </p>
   <p><a href="#快速启动"><strong>快速启动</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases"><strong>发布版本</strong></a> · <a href="./DEPLOYMENT.md"><strong>部署文档</strong></a> · <a href="./CONTRIBUTING.md"><strong>参与贡献</strong></a></p>
 </div>
+
+## 选择部署方式
+
+- **OKK Lab 云托管**。OKK Lab 为课题组托管 OpenLabStock，负责服务器部署和日常运行。团队负责人可申请开通，开通后通过团队专属网址使用。[了解 OKK Lab 云托管](https://okklab.com/)
+- **自行部署**。OpenLabStock 采用 AGPL-3.0-only 许可证。可在自己的服务器上运行并管理数据。[查看自部署指南](./DEPLOYMENT.md)
 
 ![OpenLabStock 产品封面：普通耗材按数量，高价值或可复用物品按单件](./docs/assets/openlabstock-readme-hero-v2.png)
 
@@ -131,7 +136,7 @@ OpenLabStock 当前定位是单实验室或单组织的库存工作台，不试�
 
 ### 本机试用
 
-要求 Node.js `>=22.12.0`，以及仓库声明的 pnpm 版本。下面的命令会构建并启动本地演示实例：
+要求 Node.js `>=22.23.4`，以及仓库声明的 pnpm 版本。下面的命令会构建并启动本地演示实例：
 
 ```bash
 git clone https://github.com/okoklabs/openlabstock.git

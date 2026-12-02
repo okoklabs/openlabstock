@@ -32,7 +32,7 @@ printf '%s  %s\n' "$EXPECTED" "$ARCHIVE" | sha256sum --check -
 
 ## 本机运行
 
-要求 Node.js `>=22.12.0` 与仓库声明的 pnpm 版本：
+要求 Node.js `>=22.23.4` 与仓库声明的 pnpm 版本：
 
 ```bash
 pnpm install --frozen-lockfile
