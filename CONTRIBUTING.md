@@ -11,7 +11,7 @@
 
 ## 本地开发
 
-要求 Node.js `>=22.12.0` 和仓库声明的 pnpm 版本：
+要求 Node.js `>=22.23.4` 和仓库声明的 pnpm 版本：
 
 ```bash
 pnpm install --frozen-lockfile

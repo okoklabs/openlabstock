@@ -7,7 +7,7 @@
   <p>
     <a href="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml"><img src="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml/badge.svg" alt="质量检查" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-0b7a63" alt="AGPL-3.0-only 许可证" /></a>
-    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.12 或更高版本" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.23.4-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.23.4 或更高版本" />
     <img src="https://img.shields.io/badge/status-public_preview-e6a23c" alt="公开预览状态" />
   </p>
   <p><a href="#快速启动"><strong>快速启动</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases"><strong>发布版本</strong></a> · <a href="./DEPLOYMENT.md"><strong>部署文档</strong></a> · <a href="./CONTRIBUTING.md"><strong>参与贡献</strong></a></p>
@@ -131,7 +131,7 @@ OpenLabStock 当前定位是单实验室或单组织的库存工作台，不试�
 
 ### 本机试用
 
-要求 Node.js `>=22.12.0`，以及仓库声明的 pnpm 版本。下面的命令会构建并启动本地演示实例：
+要求 Node.js `>=22.23.4`，以及仓库声明的 pnpm 版本。下面的命令会构建并启动本地演示实例：
 
 ```bash
 git clone https://github.com/okoklabs/openlabstock.git

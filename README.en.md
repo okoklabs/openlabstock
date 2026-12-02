@@ -8,7 +8,7 @@
   <p>
     <a href="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml"><img src="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml/badge.svg" alt="Quality workflow" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-0b7a63" alt="AGPL-3.0-only license" /></a>
-    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.12 or newer" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.23.4-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.23.4 or newer" />
     <img src="https://img.shields.io/badge/status-public_preview-e6a23c" alt="Public preview status" />
   </p>
   <p><a href="#quick-start"><strong>Quick start</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases"><strong>Releases</strong></a> · <a href="./DEPLOYMENT.md"><strong>Deployment</strong></a> · <a href="./CONTRIBUTING.md"><strong>Contributing</strong></a></p>
@@ -110,7 +110,7 @@ Choose a target first. End users do not need to run tests or production dependen
 
 ### Local trial
 
-Requirements: Node.js `>=22.12.0` and the repository-declared pnpm version. These commands build and start a local demo instance:
+Requirements: Node.js `>=22.23.4` and the repository-declared pnpm version. These commands build and start a local demo instance:
 
 ```bash
 git clone https://github.com/okoklabs/openlabstock.git
