@@ -77,8 +77,6 @@ test('登录、二维码定位与确认登记只产生一次库存写入', async
   await page.locator('[data-login-form] button[type="submit"]').click();
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   await expect(page.getByRole('heading', { name: '库存总览' })).toBeVisible();
-  await expect(page.locator('.summary-card').filter({ hasText: '库存预警' })).toBeVisible();
-  await expect(page.locator('[data-filter-select="stock"] option[value="low"]')).toHaveText('库存预警');
 
   const before = await readBootstrap(page);
   const material = before.materials.find((item) => item.active && item.trackingMode === 'quantity' && item.quantity > 0);
@@ -109,5 +107,263 @@ test('登录、二维码定位与确认登记只产生一次库存写入', async
     return { quantity: currentMaterial?.quantity, total: current.transactionTotal };
   }).toEqual({ quantity: material.quantity - 1, total: before.transactionTotal + 1 });
 
+  const transactionNavigation = testInfo.project.name.startsWith('mobile')
+    ? page.locator('.mobile-nav [data-view-target="transactions"]')
+    : page.locator('.sidebar [data-view-target="transactions"]');
+  await transactionNavigation.click();
+  await expect(page.locator('[data-view="transactions"]')).toHaveClass(/active/);
+  const correctionButton = page.locator('[data-records-body] [data-correct-transaction]').first();
+  await expect(correctionButton).toBeVisible();
+  const actionCell = correctionButton.locator('xpath=ancestor::td[1]');
+  await expect(actionCell).toHaveClass(/record-actions/);
+  if (testInfo.project.name.startsWith('mobile')) {
+    const row = correctionButton.locator('xpath=ancestor::tr[1]');
+    const [actionBox, typeBox, noteBox] = await Promise.all([
+      actionCell.boundingBox(),
+      row.locator('.record-type').boundingBox(),
+      row.locator('.record-note').boundingBox(),
+    ]);
+    expect(actionBox && typeBox && noteBox).toBeTruthy();
+    expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(noteBox.x);
+    expect(actionBox.y).toBeGreaterThanOrEqual(typeBox.y);
+    expect(actionBox.y).toBeLessThan(noteBox.y);
+  }
+
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
+});
+
+test('桌面端仅右侧内容区滚动，导航与退出入口保持可见', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', '仅适用于桌面端固定侧栏布局');
+  await page.goto(baseUrl);
+  await page.locator('#login-username').fill('student');
+  await page.locator('#login-password').fill('demo123');
+  await page.locator('[data-login-form] button[type="submit"]').click();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+
+  const sidebar = page.locator('.sidebar');
+  const content = page.locator('.content');
+  const logout = sidebar.locator('[data-logout]');
+  await expect(logout).toBeVisible();
+  const sidebarBefore = await sidebar.boundingBox();
+  const scrollResult = await content.evaluate((element) => {
+    const before = element.scrollTop;
+    element.scrollTop = element.scrollHeight;
+    return { before, after: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight };
+  });
+  expect(scrollResult.scrollHeight).toBeGreaterThan(scrollResult.clientHeight);
+  expect(scrollResult.after).toBeGreaterThan(scrollResult.before);
+  await expect(logout).toBeVisible();
+  const sidebarAfter = await sidebar.boundingBox();
+  expect(sidebarAfter?.y).toBe(sidebarBefore?.y);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test('记录页自定义时间段保持紧凑并用于导出请求', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(baseUrl);
+  await page.locator('#login-username').fill('student');
+  await page.locator('#login-password').fill('demo123');
+  await page.locator('[data-login-form] button[type="submit"]').click();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  const transactionNavigation = testInfo.project.name.startsWith('mobile')
+    ? page.locator('.mobile-nav [data-view-target="transactions"]')
+    : page.locator('.sidebar [data-view-target="transactions"]');
+  await transactionNavigation.click();
+  await expect(page.locator('[data-view="transactions"]')).toHaveClass(/active/);
+
+  const rangeSelect = page.locator('select[data-record-range]');
+  await rangeSelect.evaluate((select) => {
+    select.value = 'custom';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const customRange = page.locator('[data-record-custom-range]');
+  await expect(customRange).toBeVisible();
+  const from = page.locator('[data-record-range-from]');
+  const to = page.locator('[data-record-range-to]');
+  await expect(from).not.toHaveValue('');
+  await expect(to).not.toHaveValue('');
+
+  const exportRequest = page.waitForRequest((request) => request.url().includes('/api/transactions?') && request.url().includes('mode=export'));
+  await page.locator('[data-download-records]').click();
+  const requestUrl = new URL((await exportRequest).url());
+  expect(requestUrl.searchParams.get('from')).toBeTruthy();
+  expect(requestUrl.searchParams.get('to')).toBeTruthy();
+  expect(requestUrl.searchParams.get('scope')).toBe('all');
+
+  const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(hasHorizontalOverflow, `${testInfo.project.name} 的自定义时间段不应产生页面级横向滚动`).toBe(false);
+  expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
+});
+
+test('记录列表的耗材标识在桌面、平板和手机端保持统一策略', async ({ page }, testInfo) => {
+  await page.goto(baseUrl);
+  await page.locator('#login-username').fill('student');
+  await page.locator('#login-password').fill('demo123');
+  await page.locator('[data-login-form] button[type="submit"]').click();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  const transactionNavigation = testInfo.project.name.startsWith('mobile')
+    ? page.locator('.mobile-nav [data-view-target="transactions"]')
+    : page.locator('.sidebar [data-view-target="transactions"]');
+  await transactionNavigation.click();
+  await expect(page.locator('[data-view="transactions"]')).toHaveClass(/active/);
+  await expect.poll(async () => page.locator('[data-records-body] .record-row').count()).toBeGreaterThan(0);
+
+  const rowCount = await page.locator('[data-records-body] .record-row').count();
+  const materialIconCount = await page.locator('[data-records-body] .record-material-icon:visible').count();
+  if (testInfo.project.name.startsWith('mobile')) {
+    expect(materialIconCount).toBe(0);
+  } else {
+    expect(materialIconCount).toBe(rowCount);
+  }
+});
+
+test('管理员可为每种耗材独立设置临期提醒天数', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(baseUrl);
+  await page.locator('#login-username').fill('admin');
+  await page.locator('#login-password').fill('admin123');
+  await page.locator('[data-login-form] button[type="submit"]').click();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+
+  const inventoryNavigation = testInfo.project.name.startsWith('mobile')
+    ? page.locator('.mobile-nav [data-view-target="inventory"]')
+    : page.locator('.sidebar [data-view-target="inventory"]');
+  await inventoryNavigation.click();
+  await page.locator('[data-inventory-more]').click();
+  await page.locator('[data-inventory-action="add"]').click();
+
+  const modal = page.locator('[data-modal="material-action"]');
+  await expect(modal).toHaveClass(/open/);
+  const expiryWarningDays = page.locator('#edit-material-expiry-warning-days');
+  await expect(expiryWarningDays).toBeVisible();
+  await expect(expiryWarningDays).toHaveValue('30');
+  expect(await modal.locator('.modal').evaluate((element) => element.scrollWidth > element.clientWidth), `${testInfo.project.name} 的耗材弹窗不应横向溢出`).toBe(false);
+
+  const materialName = `临期提醒界面回归-${testInfo.project.name}`;
+  await page.locator('#edit-material-name').fill(materialName);
+  await page.locator('#edit-material-category').fill('界面回归');
+  await page.locator('#edit-material-unit').fill('瓶');
+  await expiryWarningDays.fill('7');
+  await page.locator('[data-material-action-form] button[type="submit"]').click();
+  await expect(modal).not.toHaveClass(/open/);
+  await expect.poll(async () => {
+    const bootstrap = await readBootstrap(page);
+    return bootstrap.materials.find((material) => material.name === materialName)?.expiryWarningDays;
+  }).toBe(7);
+
+  expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
+  const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(hasHorizontalOverflow, `${testInfo.project.name} 不应出现页面级横向滚动`).toBe(false);
+});
+
+async function openSystemSettings(page, testInfo) {
+  if (testInfo.project.name.startsWith('mobile')) {
+    await page.locator('[data-menu-toggle]').click();
+    await expect(page.locator('.sidebar.mobile-open')).toBeVisible();
+  }
+  await page.locator('[data-open-settings]').click();
+  const dialog = page.locator('[data-modal="settings"]');
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function expectVisibleSettingsPanel(dialog, panelName) {
+  await expect(dialog.locator('[data-settings-tab][aria-selected="true"]')).toHaveAttribute('data-settings-tab', panelName);
+  const visiblePanels = await dialog.locator('[data-settings-panel]').evaluateAll((panels) => panels
+    .filter((panel) => getComputedStyle(panel).display !== 'none')
+    .map((panel) => panel.dataset.settingsPanel));
+  expect(visiblePanels, '系统设置只应显示选中的面板').toEqual([panelName]);
+}
+
+test('系统设置在保存实验室信息和切换标签后只显示当前面板', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(baseUrl);
+  await page.locator('#login-username').fill('admin');
+  await page.locator('#login-password').fill('admin123');
+  await page.locator('[data-login-form] button[type="submit"]').click();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  const dialog = await openSystemSettings(page, testInfo);
+  await expectVisibleSettingsPanel(dialog, 'lab');
+
+  const labName = `设置面板回归-${testInfo.project.name}`;
+  await dialog.locator('#settings-lab-name').fill(labName);
+  const saveButton = dialog.locator('[data-lab-settings-form] button[type="submit"]');
+  const settingsUrl = `${baseUrl}/api/settings`;
+  const allowSave = Promise.withResolvers();
+  await page.route(settingsUrl, async (route) => {
+    if (route.request().method() === 'PATCH') await allowSave.promise;
+    await route.continue();
+  });
+  const saved = page.waitForResponse((response) => response.url() === settingsUrl && response.request().method() === 'PATCH');
+  try {
+    await saveButton.click();
+    await expect(saveButton).toBeDisabled();
+  } finally {
+    allowSave.resolve();
+  }
+  expect((await saved).status()).toBe(200);
+  await expect(saveButton).toBeEnabled();
+  await expect(page.locator('[data-toast-message]')).toHaveText('实验室信息已保存');
+  await expectVisibleSettingsPanel(dialog, 'lab');
+  expect((await readBootstrap(page)).settings.labName).toBe(labName);
+
+  await dialog.locator('[data-settings-tab="alerts"]').click();
+  await expectVisibleSettingsPanel(dialog, 'alerts');
+  await expect(dialog.locator('[data-alert-settings-form]')).toBeVisible();
+
+  await dialog.locator('[data-settings-tab="maintenance"]').click();
+  await expectVisibleSettingsPanel(dialog, 'maintenance');
+  await expect(dialog.locator('[data-maintenance-version]')).not.toHaveText('尚未检查');
+  await expect(dialog.locator('[data-maintenance-database]')).toHaveText('正常');
+  await expect(dialog.locator('[data-maintenance-backup]')).toHaveText('尚未生成');
+
+  await dialog.locator('[data-settings-tab="lab"]').click();
+  await expectVisibleSettingsPanel(dialog, 'lab');
+  expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
+  const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(hasHorizontalOverflow, `${testInfo.project.name} 的系统设置不应产生页面级横向滚动`).toBe(false);
+});
+
+test('普通成员打开系统设置时只显示个人账号面板', async ({ page }, testInfo) => {
+  await page.goto(baseUrl);
+  await page.locator('#login-username').fill('student');
+  await page.locator('#login-password').fill('demo123');
+  await page.locator('[data-login-form] button[type="submit"]').click();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  const dialog = await openSystemSettings(page, testInfo);
+  await expectVisibleSettingsPanel(dialog, 'account');
+  await expect(dialog.locator('[data-settings-tab="lab"]')).toBeHidden();
+  await expect(dialog.locator('[data-settings-tab="groups"]')).toBeHidden();
+  await expect(dialog.locator('[data-settings-tab="alerts"]')).toBeHidden();
+  await expect(dialog.locator('[data-settings-tab="maintenance"]')).toBeHidden();
+  const maintenance = await page.request.get(`${baseUrl}/api/admin/maintenance-status`);
+  expect(maintenance.status()).toBe(403);
+});
+
+
+test('密码更新后清空旧会话并引导成员重新登录', async ({ page }, testInfo) => {
+  await page.goto(baseUrl);
+  await page.locator('#login-username').fill('student');
+  await page.locator('#login-password').fill('demo123');
+  await page.locator('[data-login-form] button[type="submit"]').click();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+
+  const dialog = await openSystemSettings(page, testInfo);
+  await expectVisibleSettingsPanel(dialog, 'account');
+  await page.route(baseUrl + '/api/password', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ ok: true, reauthenticate: true }),
+  }));
+  await dialog.locator('#current-password').fill('demo123');
+  await dialog.locator('#new-password').fill('replacement-pass-123');
+  await dialog.locator('[data-password-form] button[type="submit"]').click();
+
+  await expect(page.locator('body')).toHaveClass(/auth-login/);
+  await expect(page.locator('#login-username')).toHaveValue('student');
+  await expect(page.locator('#login-password')).toHaveValue('');
+  await expect(page.locator('[data-login-notice]')).toHaveText('密码已更新，请使用新密码登录。');
 });

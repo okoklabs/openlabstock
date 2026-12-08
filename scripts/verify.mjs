@@ -1,120 +1,77 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runPackageCommand } from './package-manager.mjs';
 import {
   AUDIT_MAX_AGE_MS,
-  DOCUMENTATION_RECEIPT,
-  PUBLIC_BOUNDARY_RECEIPT,
-  VERIFICATION_RECEIPT,
   dependencyState,
   documentationState,
   evidenceIsFresh,
-  gitHead,
   licenseState,
   readDocumentationReceipt,
   readPublicBoundaryReceipt,
   readVerificationReceipt,
   repositoryState,
+  VERIFICATION_RECEIPT,
   verificationState,
 } from './verification-state.mjs';
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const pnpmScript = process.env.npm_execpath ?? '';
-const pnpmCommand = pnpmScript ? process.execPath : (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
-const pnpmArgs = (args) => pnpmScript ? [pnpmScript, ...args] : args;
-const force = process.argv.slice(2).some((argument) => argument === '--force');
+const force = process.argv.slice(2).includes('--force');
 const metadata = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 
 function run(label, args) {
-  console.log(`\n== ${label} ==`);
-  const result = spawnSync(pnpmCommand, pnpmArgs(args), {
-    cwd: rootDir,
-    stdio: 'inherit',
-    ...(process.platform === 'win32' && !pnpmScript ? { shell: true } : {}),
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  try {
+    runPackageCommand({ rootDir, label, args });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
 }
 
-function documentationIsFresh() {
-  const receipt = readDocumentationReceipt(rootDir);
-  return receipt?.format === 1 && receipt.fingerprint === documentationState(rootDir).fingerprint;
-}
-
-function publicBoundaryIsFresh() {
-  const receipt = readPublicBoundaryReceipt(rootDir);
-  return receipt?.format === 1 && receipt.fingerprint === repositoryState(rootDir).fingerprint;
-}
-
-if (!force && publicBoundaryIsFresh()) {
-  const receipt = readPublicBoundaryReceipt(rootDir);
-  console.log(`Public-boundary check reused: ${receipt.fingerprint} (${receipt.verifiedAt})`);
-} else run('check:public', ['run', 'check:public']);
-
-if (!force && documentationIsFresh()) {
-  const receipt = readDocumentationReceipt(rootDir);
-  console.log(`Documentation checks reused: ${receipt.fingerprint} (${receipt.verifiedAt})`);
-} else run('check:docs', ['run', 'check:docs']);
-
-const dependencies = dependencyState(rootDir);
-const licenses = licenseState(rootDir);
 const existing = readVerificationReceipt(rootDir);
-const runtimeIsFresh = !force && existing
+const currentRuntime = verificationState(rootDir);
+const currentDependencies = dependencyState(rootDir);
+const currentLicenses = licenseState(rootDir);
+const currentDocs = documentationState(rootDir);
+const currentPublic = repositoryState(rootDir);
+const runtimeFresh = !force && existing
   && [1, 2].includes(existing.format)
   && existing.version === metadata.version
   && existsSync(path.join(rootDir, 'dist'))
-  && existing.fingerprint === verificationState(rootDir).fingerprint
+  && existing.fingerprint === currentRuntime.fingerprint
   && existing.node === process.version;
-const licensesAreFresh = !force && evidenceIsFresh(existing?.licenses, licenses);
-const auditIsFresh = !force && evidenceIsFresh(existing?.audit, dependencies, {
-  maxAgeMs: AUDIT_MAX_AGE_MS,
-  node: process.version,
-});
+const docsReceipt = readDocumentationReceipt(rootDir);
+const publicReceipt = readPublicBoundaryReceipt(rootDir);
+const docsFresh = !force && docsReceipt?.format === 1 && docsReceipt.fingerprint === currentDocs.fingerprint;
+const publicFresh = !force && publicReceipt?.format === 1 && publicReceipt.fingerprint === currentPublic.fingerprint;
+const licensesFresh = !force && evidenceIsFresh(existing?.licenses, currentLicenses);
+const auditFresh = !force && evidenceIsFresh(existing?.audit, currentDependencies, { maxAgeMs: AUDIT_MAX_AGE_MS, node: process.version });
 
-if (runtimeIsFresh && licensesAreFresh && auditIsFresh) {
-  console.log(`Runtime verification reused: ${existing.fingerprint} (${existing.verifiedAt})`);
-  console.log(`License verification reused: ${existing.licenses.verifiedAt}`);
-  console.log(`Production audit reused: ${existing.audit.verifiedAt}`);
-  console.log(`Receipts: ${VERIFICATION_RECEIPT}, ${DOCUMENTATION_RECEIPT}, ${PUBLIC_BOUNDARY_RECEIPT}`);
-  process.exit(0);
+run('check:naming', ['run', 'check:naming']);
+if (!publicFresh) run('check:public', ['run', 'check:public']);
+if (!docsFresh) run('check:docs', ['run', 'check:docs']);
+if (!runtimeFresh) {
+  run('astro', ['run', 'check']);
+  run('build', ['run', 'build']);
+  run('tests', ['test']);
 }
-
-if (licensesAreFresh) console.log(`License verification reused: ${existing.licenses.verifiedAt}`);
-else run('check:licenses', ['run', 'check:licenses']);
-
-if (runtimeIsFresh) console.log(`Runtime verification reused: ${existing.fingerprint} (${existing.verifiedAt})`);
-else {
-  for (const [label, args] of [
-    ['astro', ['run', 'check']],
-    ['build', ['run', 'build']],
-    ['tests', ['test']],
-  ]) run(label, args);
-}
-
-if (auditIsFresh) console.log(`Production audit reused: ${existing.audit.verifiedAt}`);
-else run('production-audit', ['audit', '--prod']);
+if (!licensesFresh) run('check:licenses', ['run', 'check:licenses']);
+if (!auditFresh) run('production-audit', ['audit', '--prod']);
 
 const verifiedState = verificationState(rootDir);
-const verifiedAt = new Date().toISOString();
+const verifiedDependencies = dependencyState(rootDir);
+const verifiedLicenses = licenseState(rootDir);
 const receipt = {
   format: 2,
   version: metadata.version,
   fingerprint: verifiedState.fingerprint,
   files: verifiedState.files.length,
-  verifiedAt: runtimeIsFresh ? existing.verifiedAt : verifiedAt,
+  verifiedAt: new Date().toISOString(),
   node: process.version,
-  checks: ['public-boundary', 'docs', 'licenses', 'astro', 'build', 'tests', 'production-audit'],
-  licenses: licensesAreFresh ? existing.licenses : {
-    fingerprint: licenses.fingerprint,
-    verifiedAt,
-  },
-  audit: auditIsFresh ? existing.audit : {
-    fingerprint: dependencies.fingerprint,
-    verifiedAt,
-    node: process.version,
-  },
-  gitHead: gitHead(rootDir),
+  checks: ['naming', 'public-boundary', 'docs', 'licenses', 'astro', 'build', 'tests', 'production-audit'],
+  licenses: { fingerprint: verifiedLicenses.fingerprint, verifiedAt: new Date().toISOString() },
+  audit: { fingerprint: verifiedDependencies.fingerprint, verifiedAt: new Date().toISOString(), node: process.version },
 };
 writeFileSync(path.join(rootDir, VERIFICATION_RECEIPT), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
 console.log(`Verification receipt: ${VERIFICATION_RECEIPT}`);

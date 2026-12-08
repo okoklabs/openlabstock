@@ -99,7 +99,7 @@ https://inventory.example/?unit=<库存单元 UUID>
 
 ## 发布验收
 
-1. `pnpm run build`、`pnpm test`、`pnpm audit --prod` 全部通过。
+1. `corepack pnpm run build`、`corepack pnpm test`、`corepack pnpm audit --prod` 全部通过。
 2. 桌面和 `390 x 844` 手机视口中检查扫码弹窗、二维码标签弹窗、库存行操作和页面标题按钮无溢出。
 3. 验证二维码 PNG 能被“识别二维码图片”读取，并打开正确耗材。
 4. 验证 `/?material=<UUID>` 在已登录和未登录状态下都能继续到正确耗材，且地址参数消费后被移除。

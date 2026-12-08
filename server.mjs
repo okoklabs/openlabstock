@@ -1,15 +1,32 @@
 import { createServer } from 'node:http';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStorage, validateBackupDatabase } from './storage.mjs';
+import { fineAuthConfiguration, loadSupabaseContext, openHostedRuntime } from './src/server/composition/runtime.mjs';
 import { hashPassword, verifyPassword } from './password.mjs';
-import { createLoginProtection } from './src/server/login-attempts.mjs';
-import { encodeRecordCursor, recordPageOptions } from './src/server/record-query.mjs';
+import { brandIconResource, brandIconUrl, isBrandIconUrl, normalizeBrandIcon } from './src/server/brand-icon.mjs';
+import { createLoginProtection, loginAccountAttemptKey } from './src/server/login-attempts.mjs';
 import { normalizedMaterialName, planQuantityImport } from './src/server/quantity-import.mjs';
-import { EXPIRY_WARNING_DAYS, inventoryExpiryInfo, normalizeExpiryDate } from './src/server/inventory-expiry.mjs';
+import { readTransactionsResponse } from './src/server/transaction-read.mjs';
+import { effectiveStockTransactions, materialTransactionStats } from './src/server/inventory-export.mjs';
+import {
+  DEFAULT_EXPIRY_WARNING_DAYS,
+  inventoryExpiryInfo,
+  normalizeExpiryDate,
+  normalizeExpiryWarningDays,
+} from './src/server/inventory-expiry.mjs';
+import {
+  balancesForUnit,
+  inventorySummary,
+  inventoryUnitDisplayLabel,
+  inventoryUnitPayload,
+  statusesForMaterial,
+} from './src/server/inventory-detail.mjs';
+import { normalizeInstanceId, readLatestBackupStatus } from './src/server/instance-health.mjs';
+import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejectOversizedBody, responseCanWrite } from './src/server/http-input.mjs';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const packageMetadata = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
@@ -41,10 +58,64 @@ const minimumPasswordLength = 8;
 const trustProxy = ['1', 'true'].includes(String(process.env.TRUST_PROXY ?? '').toLowerCase());
 const forceSecureCookies = ['1', 'true'].includes(String(process.env.COOKIE_SECURE ?? '').toLowerCase());
 const sessionCookieName = forceSecureCookies ? '__Host-labstock_session' : 'labstock_session';
+const fineAuth = fineAuthConfiguration(process.env);
+const fineOAuthClientId = fineAuth.clientId;
+const fineOAuthOrigin = fineAuth.origin;
+const supabaseInternalUrl = fineAuth.internalUrl;
+const fineOAuthCentralStart = fineAuth.centralStart;
+const fineOAuthDirectEnabled = fineAuth.directEnabled;
+const fineOAuthEnabled = fineAuth.enabled;
+const fineAuthApiKey = process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.ANON_KEY;
+const supabaseContext = await loadSupabaseContext(process.env);
+const verifySupabaseJwt = supabaseContext?.verifySupabaseJwt ?? (() => {
+  throw new Error('Supabase JWT verification is not enabled for this deployment');
+});
+const checkFineSession = fineOAuthEnabled && supabaseContext
+  ? supabaseContext.createSupabaseSessionCheck(supabaseInternalUrl, fineAuthApiKey)
+  : undefined;
+const revokeFineSession = supabaseInternalUrl && supabaseContext
+  ? supabaseContext.createSupabaseSessionRevocation(supabaseInternalUrl, fineAuthApiKey, fineOAuthClientId)
+  : async () => false;
+// The bridge intentionally uses a zone-scoped cookie. A team workspace starts
+// the flow on `team.okklab.com`, while the registered OAuth callback is the
+// stable root `okklab.com`. Host-only `__Host-` cookies cannot complete that
+// hand-off.
+const fineOAuthCookiePrefix = '';
+const fineOAuthCookieDomain = String(process.env.FINE_OAUTH_COOKIE_DOMAIN ?? '.okklab.com').trim();
+const fineOAuthStateCookie = `${fineOAuthCookiePrefix}labstock_fine_state`;
+const fineOAuthVerifierCookie = `${fineOAuthCookiePrefix}labstock_fine_verifier`;
+const fineOAuthNextCookie = `${fineOAuthCookiePrefix}labstock_fine_next`;
+const fineOAuthAccessCookie = `${fineOAuthCookiePrefix}labstock_fine_access`;
+const fineOAuthRefreshCookie = `${fineOAuthCookiePrefix}labstock_fine_refresh`;
+const fineOwnerSessionChangeCookie = 'okk_lab_owner_session_change';
+const fineOAuthStateMaxAge = 600;
+const fineOAuthRefreshMaxAge = 400 * 86400;
 const databaseUploadMaxBytes = Number(process.env.DATABASE_UPLOAD_MAX_BYTES ?? 100 * 1024 * 1024);
+const jsonBodyMaxBytes = 5_000_000;
+
+function boundedTimeout(name, fallback, minimum, maximum) {
+  const value = Number(process.env[name] ?? fallback);
+  if (!Number.isInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`);
+  }
+  return value;
+}
+
+const requestTimeoutMs = boundedTimeout('HTTP_REQUEST_TIMEOUT_MS', 300_000, 30_000, 900_000);
+const headersTimeoutMs = boundedTimeout('HTTP_HEADERS_TIMEOUT_MS', 60_000, 5_000, 120_000);
+const keepAliveTimeoutMs = boundedTimeout('HTTP_KEEP_ALIVE_TIMEOUT_MS', 5_000, 1_000, 60_000);
+if (headersTimeoutMs > requestTimeoutMs) {
+  throw new Error('HTTP_HEADERS_TIMEOUT_MS must not exceed HTTP_REQUEST_TIMEOUT_MS');
+}
 const bootstrapTransactionLimit = 30;
-const maxExpiryWarningDays = 3650;
 const backupDir = path.resolve(process.env.BACKUP_DIR ?? path.join(dataDir, 'backups'));
+const healthDetailToken = String(process.env.HEALTH_DETAIL_TOKEN ?? '');
+const instanceId = normalizeInstanceId(process.env.INSTANCE_ID);
+const instanceExpiresAt = String(process.env.INSTANCE_EXPIRES_AT ?? '').trim();
+const instanceExpiresAtMs = instanceExpiresAt ? Date.parse(instanceExpiresAt) : null;
+if (instanceExpiresAt && !Number.isFinite(instanceExpiresAtMs)) {
+  throw new Error('INSTANCE_EXPIRES_AT 必须是有效的 ISO 8601 时间');
+}
 const restoreAuthorizations = new Map();
 const staticFileCache = new Map();
 let maintenanceMode = false;
@@ -53,11 +124,17 @@ if (!Number.isInteger(databaseUploadMaxBytes) || databaseUploadMaxBytes < 1_000_
 }
 let mutationQueue = Promise.resolve();
 let storage;
+let sharedPostgresRuntime;
 
 const defaultSettings = Object.freeze({
   appName: 'OpenLabStock',
   labName: '实验室耗材管理系统',
   brandIcon: '',
+  alertPreferences: Object.freeze({
+    showOutOfStock: true,
+    showLowStock: true,
+    showExpiry: true,
+  }),
 });
 
 const defaultInventoryStatusBlueprints = Object.freeze([
@@ -97,13 +174,20 @@ function clientAddress(request) {
   return request.socket.remoteAddress ?? 'unknown';
 }
 
-function loginAttemptKey(request, username) {
-  return `${clientAddress(request)}|${String(username).trim().toLowerCase()}`;
+function healthTokenMatches(suppliedToken) {
+  if (!healthDetailToken || !suppliedToken) return false;
+  const expected = createHash('sha256').update(healthDetailToken).digest();
+  const supplied = createHash('sha256').update(String(suppliedToken)).digest();
+  return timingSafeEqual(expected, supplied);
 }
 
-function loginAttemptState(request, username) {
+function instanceEntitlementExpired() {
+  return instanceExpiresAtMs !== null && Date.now() >= instanceExpiresAtMs;
+}
+
+function loginAttemptState(request, username, scope = '') {
   const clientKey = clientAddress(request);
-  return loginProtection.check(clientKey, loginAttemptKey(request, username));
+  return loginProtection.check(clientKey, loginAccountAttemptKey(clientKey, username, scope));
 }
 
 function secureCookieSuffix(request) {
@@ -159,11 +243,11 @@ function createDefaultStore() {
   admin.tagIds = [tags[0].id];
   member.tagIds = [tags[1].id];
   const materials = [
-    { id: randomUUID(), name: 'PE 手套（无粉）', category: '防护用品', quantity: 12, safetyStock: 30, unit: '盒', spec: '100 只/盒', updatedAt: now },
-    { id: randomUUID(), name: '移液枪头 200 μL', category: '塑料耗材', quantity: 18, safetyStock: 25, unit: '盒', spec: '96 支/盒', updatedAt: now },
-    { id: randomUUID(), name: '无水乙醇', category: '化学试剂', quantity: 7, safetyStock: 10, unit: '瓶', spec: '500 mL/瓶', updatedAt: now },
-    { id: randomUUID(), name: '玻璃样品瓶', category: '玻璃器皿', quantity: 86, safetyStock: 30, unit: '个', spec: '20 mL/个', updatedAt: now },
-    { id: randomUUID(), name: '铝箔纸', category: '包装耗材', quantity: 42, safetyStock: 20, unit: '卷', spec: '30 cm × 10 m', updatedAt: now },
+    { id: randomUUID(), name: 'PE 手套（无粉）', category: '防护用品', quantity: 12, safetyStock: 30, expiryWarningDays: DEFAULT_EXPIRY_WARNING_DAYS, unit: '盒', spec: '100 只/盒', updatedAt: now },
+    { id: randomUUID(), name: '移液枪头 200 μL', category: '塑料耗材', quantity: 18, safetyStock: 25, expiryWarningDays: DEFAULT_EXPIRY_WARNING_DAYS, unit: '盒', spec: '96 支/盒', updatedAt: now },
+    { id: randomUUID(), name: '无水乙醇', category: '化学试剂', quantity: 7, safetyStock: 10, expiryWarningDays: DEFAULT_EXPIRY_WARNING_DAYS, unit: '瓶', spec: '500 mL/瓶', updatedAt: now },
+    { id: randomUUID(), name: '玻璃样品瓶', category: '玻璃器皿', quantity: 86, safetyStock: 30, expiryWarningDays: DEFAULT_EXPIRY_WARNING_DAYS, unit: '个', spec: '20 mL/个', updatedAt: now },
+    { id: randomUUID(), name: '铝箔纸', category: '包装耗材', quantity: 42, safetyStock: 20, expiryWarningDays: DEFAULT_EXPIRY_WARNING_DAYS, unit: '卷', spec: '30 cm × 10 m', updatedAt: now },
   ];
   const byName = Object.fromEntries(materials.map((item) => [item.name, item]));
   return {
@@ -184,19 +268,22 @@ function createDefaultStore() {
   };
 }
 
-function parseExpiryWarningDays(value, fallback = EXPIRY_WARNING_DAYS) {
-  const days = Number(value);
-  return Number.isInteger(days) && days >= 0 && days <= maxExpiryWarningDays ? days : fallback;
-}
-
 function normalizeStore(input) {
   const store = input && typeof input === 'object' ? input : {};
   const settings = store.settings && typeof store.settings === 'object' ? store.settings : {};
   const requestedAppName = String(settings.appName ?? '').trim();
+  const requestedAlertPreferences = settings.alertPreferences && typeof settings.alertPreferences === 'object'
+    ? settings.alertPreferences
+    : {};
   store.settings = {
-    appName: requestedAppName === 'SYSULab' ? defaultSettings.appName : (requestedAppName || defaultSettings.appName),
+    appName: requestedAppName || defaultSettings.appName,
     labName: String(settings.labName ?? '').trim() || defaultSettings.labName,
     brandIcon: typeof settings.brandIcon === 'string' ? settings.brandIcon : defaultSettings.brandIcon,
+    alertPreferences: {
+      showOutOfStock: requestedAlertPreferences.showOutOfStock !== false,
+      showLowStock: requestedAlertPreferences.showLowStock !== false,
+      showExpiry: requestedAlertPreferences.showExpiry !== false,
+    },
   };
   store.groups = Array.isArray(store.groups) && store.groups.length
     ? store.groups
@@ -221,8 +308,7 @@ function normalizeStore(input) {
   store.materials.forEach((material) => {
     material.active = material.active !== false;
     material.trackingMode = ['quantity', 'stateful', 'tracked'].includes(material.trackingMode) ? material.trackingMode : 'quantity';
-    const expiryWarningDays = Number(material.expiryWarningDays);
-    material.expiryWarningDays = Number.isInteger(expiryWarningDays) && expiryWarningDays >= 0 && expiryWarningDays <= 3650 ? expiryWarningDays : EXPIRY_WARNING_DAYS;
+    material.expiryWarningDays = normalizeExpiryWarningDays(material.expiryWarningDays);
     material.positionCodeHelp = typeof material.positionCodeHelp === 'string' ? material.positionCodeHelp : '';
     material.usageContextHelp = typeof material.usageContextHelp === 'string' ? material.usageContextHelp : '';
   });
@@ -287,7 +373,14 @@ function normalizeStore(input) {
 }
 
 async function readStore() {
-  return normalizeStore((requestStorage.getStore() ?? storage.readView).readStore());
+  const view = requestStorage.getStore() ?? storage.readView;
+  // A bootstrap/read endpoint needs one SQLite snapshot for every table.
+  // Without the read transaction, a concurrent WAL writer could make
+  // materials, balances, users and transactions come from different moments.
+  if (typeof view.readStoreSnapshot === 'function') {
+    return normalizeStore(view.readStoreSnapshot().store);
+  }
+  return normalizeStore(view.readStore());
 }
 
 async function writeStore(command) {
@@ -301,11 +394,229 @@ async function writeStore(command) {
 }
 
 function sendJson(response, statusCode, body, headers = {}) {
-  response.writeHead(statusCode, { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
-  response.end(JSON.stringify(body));
+  if (!responseCanWrite(response)) return false;
+  try {
+    response.writeHead(statusCode, { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+    response.end(JSON.stringify(body));
+    return true;
+  } catch (error) {
+    if (isResponseClosedError(error)) return false;
+    throw error;
+  }
+}
+
+function cookieValue(request, name) {
+  return parseCookies(request.headers.cookie)[name] ?? '';
+}
+
+function cookieOptions(maxAge) {
+  const secure = forceSecureCookies || trustProxy ? '; Secure' : '';
+  const domain = fineOAuthCookieDomain ? `; Domain=${fineOAuthCookieDomain}` : '';
+  return `Path=/; Max-Age=${Math.max(0, Math.floor(maxAge))}; HttpOnly; SameSite=Lax${domain}${secure}`;
+}
+
+function clearCookieHeader(name) {
+  const secure = forceSecureCookies || trustProxy ? '; Secure' : '';
+  const domain = fineOAuthCookieDomain ? `; Domain=${fineOAuthCookieDomain}` : '';
+  return `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${domain}${secure}`;
+}
+
+function publicRequestOrigin(request) {
+  const forwardedProto = trustProxy
+    ? String(request.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase()
+    : '';
+  const protocol = forwardedProto === 'https' || forceSecureCookies ? 'https' : 'http';
+  const host = String(request.headers.host ?? '').trim();
+  if (!host || /[\u0000-\u0020/\\@]/u.test(host) || host.length > 253) return '';
+  return `${protocol}://${host}`;
+}
+
+function fineOAuthRedirectUri(request) {
+  const configured = String(process.env.FINE_LAB_OAUTH_REDIRECT_URI ?? '').trim();
+  if (configured) return configured;
+  return 'https://okklab.com/auth/fine/callback';
+}
+
+function oauthCookieHeaders({ state = '', verifier = '', next = '', accessToken = '', refreshToken = '', clear = false } = {}) {
+  const cookies = [];
+  if (clear || state) cookies.push(`${fineOAuthStateCookie}=${encodeURIComponent(state)}; ${cookieOptions(clear ? 0 : fineOAuthStateMaxAge).replace(/^;/u, '')}`);
+  if (clear || verifier) cookies.push(`${fineOAuthVerifierCookie}=${encodeURIComponent(verifier)}; ${cookieOptions(clear ? 0 : fineOAuthStateMaxAge).replace(/^;/u, '')}`);
+  if (clear || next) cookies.push(`${fineOAuthNextCookie}=${encodeURIComponent(next)}; ${cookieOptions(clear ? 0 : fineOAuthStateMaxAge).replace(/^;/u, '')}`);
+  if (clear || accessToken) cookies.push(`${fineOAuthAccessCookie}=${encodeURIComponent(accessToken)}; ${cookieOptions(clear ? 0 : 3600).replace(/^;/u, '')}`);
+  if (clear || refreshToken) cookies.push(`${fineOAuthRefreshCookie}=${encodeURIComponent(refreshToken)}; ${cookieOptions(clear ? 0 : fineOAuthRefreshMaxAge).replace(/^;/u, '')}`);
+  return cookies;
+}
+
+function fineOAuthState(request) {
+  const state = cookieValue(request, fineOAuthStateCookie);
+  const verifier = cookieValue(request, fineOAuthVerifierCookie);
+  if (!state || !verifier || !/^[A-Za-z0-9_-]{43}$/u.test(state) || !/^[A-Za-z0-9_-]{43}$/u.test(verifier)) return null;
+  return { state, verifier };
+}
+
+function safeFineOAuthNext(value) {
+  try {
+    const target = new URL(String(value ?? ''), 'https://okklab.com/');
+    if (target.protocol !== 'https:' || (target.hostname !== 'okklab.com' && !target.hostname.endsWith('.okklab.com'))) return '';
+    return target.href;
+  } catch {
+    return '';
+  }
+}
+
+function fineOAuthNextTarget(request) {
+  const parsed = parseRequestUrl(request);
+  const requested = String(parsed.searchParams.get('next') ?? '').trim();
+  const origin = publicRequestOrigin(request) || 'https://okklab.com';
+  let candidate = `${origin}/`;
+  try {
+    if (requested) candidate = new URL(requested, origin).href;
+  } catch {
+    candidate = `${origin}/`;
+  }
+  return safeFineOAuthNext(candidate) || '/';
+}
+
+function fineOAuthBearerRequest(request) {
+  const accessToken = cookieValue(request, fineOAuthAccessCookie);
+  if (!accessToken) return request;
+  const headers = { ...request.headers, authorization: `Bearer ${accessToken}` };
+  const wrapped = Object.create(request);
+  wrapped.headers = headers;
+  return wrapped;
+}
+
+async function hasFineSession(request) {
+  const token = cookieValue(request, fineOAuthAccessCookie);
+  if (!token || !checkFineSession) return false;
+  try {
+    return await checkFineSession({ token, claims: verifySupabaseJwt(token, sharedPostgresRuntime?.jwtOptions) });
+  } catch {
+    return false;
+  }
+}
+
+async function exchangeFineOAuthCode({ code, verifier, redirectUri }) {
+  if (!fineOAuthDirectEnabled || !code || !verifier || !redirectUri) return null;
+  try {
+    const response = await fetch(`${supabaseInternalUrl}/auth/v1/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'authorization_code',
+        client_id: fineOAuthClientId,
+        redirect_uri: redirectUri,
+        code,
+        code_verifier: verifier,
+      }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return null;
+    const grant = await response.json();
+    if (typeof grant?.access_token !== 'string' || typeof grant?.refresh_token !== 'string') return null;
+    return grant;
+  } catch {
+    return null;
+  }
+}
+
+function sendFineOAuthLogin(response, request) {
+  if (!fineOAuthEnabled) return sendJson(response, 404, { error: '统一登录暂未配置' });
+  const next = fineOAuthNextTarget(request);
+  if (fineOAuthCentralStart) {
+    try {
+      const central = new URL(fineOAuthCentralStart);
+      central.searchParams.set('next', next);
+      response.writeHead(303, {
+        ...securityHeaders,
+        Location: central.href,
+        'Cache-Control': 'no-store',
+      });
+      response.end();
+      return true;
+    } catch {
+      return sendJson(response, 503, { error: '统一登录入口配置不可用' });
+    }
+  }
+  if (!fineOAuthDirectEnabled) return sendJson(response, 404, { error: '统一登录暂未配置' });
+  const redirectUri = fineOAuthRedirectUri(request);
+  if (!redirectUri) return sendJson(response, 400, { error: '统一登录回调地址不可用' });
+  const state = randomBytes(32).toString('base64url');
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const authorize = new URL(`${fineOAuthOrigin}/auth/v1/oauth/authorize`);
+  authorize.search = new URLSearchParams({
+    response_type: 'code', client_id: fineOAuthClientId, redirect_uri: redirectUri,
+    code_challenge: challenge, code_challenge_method: 'S256', scope: 'email', state,
+  }).toString();
+  response.writeHead(303, {
+    ...securityHeaders,
+    Location: authorize.href,
+    'Cache-Control': 'no-store',
+    'Set-Cookie': oauthCookieHeaders({ state, verifier, next }),
+  });
+  response.end();
+  return true;
+}
+
+async function handleFineOAuthCallback(request, response, url) {
+  const stateData = fineOAuthState(request);
+  const state = String(url.searchParams.get('state') ?? '');
+  if (!stateData || stateData.state !== state || url.searchParams.getAll('state').length !== 1) {
+    return sendJson(response, 400, { error: '统一登录状态已失效，请重新开始登录' });
+  }
+  const code = url.searchParams.get('code');
+  if (url.searchParams.has('error') || url.searchParams.getAll('code').length !== 1 || !code) {
+    return sendJson(response, 400, { error: '统一登录未完成' });
+  }
+  const grant = await exchangeFineOAuthCode({ code, verifier: stateData.verifier, redirectUri: fineOAuthRedirectUri(request) });
+  if (!grant) return sendJson(response, 503, { error: '账号服务暂时不可用，请稍后重试登录' });
+  const headers = oauthCookieHeaders({ accessToken: grant.access_token, refreshToken: grant.refresh_token, clear: false });
+  headers.push(clearCookieHeader(fineOAuthStateCookie), clearCookieHeader(fineOAuthVerifierCookie), clearCookieHeader(fineOAuthNextCookie));
+  const next = cookieValue(request, fineOAuthNextCookie) || '/';
+  const safeNext = safeFineOAuthNext(next) ? next : '/';
+  response.writeHead(303, { ...securityHeaders, Location: safeNext, 'Cache-Control': 'no-store', 'Set-Cookie': headers });
+  response.end();
+  return true;
+}
+
+async function endFineSession(request) {
+  const access = cookieValue(request, fineOAuthAccessCookie);
+  const refresh = cookieValue(request, fineOAuthRefreshCookie);
+  const cookies = oauthCookieHeaders({ clear: true });
+  if (!access && !refresh) return { cookies, complete: true };
+  const notice = randomBytes(16).toString('base64url');
+  const domain = fineOAuthCookieDomain ? `; Domain=${fineOAuthCookieDomain}` : '';
+  cookies.push(`${fineOwnerSessionChangeCookie}=${notice}; Path=/; Max-Age=${fineOAuthRefreshMaxAge}; SameSite=Lax${domain}${secureCookieSuffix(request)}`);
+  return { cookies, complete: await revokeFineSession(access, refresh) };
+}
+
+async function handleFineOAuthLogout(request, response) {
+  const { cookies, complete } = await endFineSession(request);
+  if (!complete) {
+    return sendJson(response, 503, { error: '此浏览器已退出，暂时无法确认服务器会话已撤销。' }, { 'Set-Cookie': cookies });
+  }
+  response.writeHead(303, {
+    ...securityHeaders,
+    Location: '/',
+    'Cache-Control': 'no-store',
+    'Set-Cookie': cookies,
+  });
+  response.end();
+  return true;
+}
+
+function isResponseClosedError(error) {
+  const code = String(error?.code ?? '');
+  return code === 'ERR_STREAM_DESTROYED'
+    || code === 'ECONNRESET'
+    || code === 'EPIPE'
+    || /socket hang up|socket is closed|response (?:closed|destroyed)/i.test(String(error?.message ?? ''));
 }
 
 function sendRevalidatedJson(request, response, body) {
+  if (!responseCanWrite(response)) return false;
   const payload = Buffer.from(JSON.stringify(body));
   const etag = `"${createHash('sha256').update(payload).digest('hex').slice(0, 16)}"`;
   const headers = {
@@ -314,23 +625,20 @@ function sendRevalidatedJson(request, response, body) {
     'Cache-Control': 'public, no-cache',
     ETag: etag,
   };
-  if (request.headers['if-none-match'] === etag) {
-    response.writeHead(304, headers);
-    return response.end();
+  try {
+    if (request.headers['if-none-match'] === etag) {
+      response.writeHead(304, headers);
+      response.end();
+      return true;
+    }
+    response.writeHead(200, { ...headers, 'Content-Length': payload.length });
+    if (request.method === 'HEAD') { response.end(); return true; }
+    response.end(payload);
+    return true;
+  } catch (error) {
+    if (isResponseClosedError(error)) return false;
+    throw error;
   }
-  response.writeHead(200, { ...headers, 'Content-Length': payload.length });
-  if (request.method === 'HEAD') return response.end();
-  response.end(payload);
-}
-
-function brandIconResource(value) {
-  const match = String(value ?? '').match(/^data:image\/(png|jpeg|webp);base64,([a-z0-9+/]+={0,2})$/i);
-  if (!match) return null;
-  const body = Buffer.from(match[2], 'base64');
-  if (!body.length) return null;
-  const contentType = `image/${match[1].toLowerCase()}`;
-  const version = createHash('sha256').update(body).digest('hex').slice(0, 16);
-  return { body, contentType, version, etag: `"${version}"` };
 }
 
 function publicSettings(settings) {
@@ -338,46 +646,58 @@ function publicSettings(settings) {
   return {
     appName: String(settings?.appName ?? defaultSettings.appName),
     labName: String(settings?.labName ?? defaultSettings.labName),
-    brandIcon: icon ? `/api/brand-icon?v=${icon.version}` : '',
+    brandIcon: icon ? brandIconUrl(icon.version) : '',
   };
+}
+
+function sendBytes(request, response, status, body, headers) {
+  if (!responseCanWrite(response)) return false;
+  try {
+    response.writeHead(status, {
+      ...securityHeaders,
+      ...(body && { 'Content-Length': body.length }),
+      ...headers,
+    });
+    response.end(request.method === 'HEAD' || status === 304 ? undefined : body);
+    return true;
+  } catch (error) {
+    if (isResponseClosedError(error)) return false;
+    throw error;
+  }
 }
 
 function sendBrandIcon(request, response, settings, requestedVersion) {
   const icon = brandIconResource(settings?.brandIcon);
   if (!icon || requestedVersion !== icon.version) return sendJson(response, 404, { error: '图标版本不存在' });
   const headers = {
-    ...securityHeaders,
     'Content-Type': icon.contentType,
-    'Content-Length': icon.body.length,
     'Cache-Control': 'public, max-age=31536000, immutable',
     ETag: icon.etag,
   };
-  if (request.headers['if-none-match'] === icon.etag) {
-    response.writeHead(304, headers);
-    return response.end();
-  }
-  response.writeHead(200, headers);
-  if (request.method === 'HEAD') return response.end();
-  response.end(icon.body);
+  if (request.headers['if-none-match'] === icon.etag) return sendBytes(request, response, 304, icon.body, headers);
+  return sendBytes(request, response, 200, icon.body, headers);
 }
 
 function sendDownload(response, body, filename, contentType = 'application/octet-stream') {
-  response.writeHead(200, {
-    ...securityHeaders,
-    'Content-Type': contentType,
-    'Content-Length': body.length,
-    'Content-Disposition': `attachment; filename="${filename}"`,
-    'Cache-Control': 'no-store',
-  });
-  response.end(body);
-}
-
-function parseCookies(request) {
-  return Object.fromEntries((request.headers.cookie ?? '').split(';').map((part) => part.trim().split('=').map(decodeURIComponent)).filter(([key]) => key));
+  if (!responseCanWrite(response)) return false;
+  try {
+    response.writeHead(200, {
+      ...securityHeaders,
+      'Content-Type': contentType,
+      'Content-Length': body.length,
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Cache-Control': 'no-store',
+    });
+    response.end(body);
+    return true;
+  } catch (error) {
+    if (isResponseClosedError(error)) return false;
+    throw error;
+  }
 }
 
 function getSession(request) {
-  const token = parseCookies(request)[sessionCookieName];
+  const token = parseCookies(request.headers.cookie)[sessionCookieName];
   if (!token) return null;
   const session = (requestStorage.getStore() ?? storage.readView).getSession(token);
   if (!session || session.expires_at <= Date.now()) return null;
@@ -518,8 +838,15 @@ function createBufferedResponse() {
       },
     },
     flush(response) {
-      response.writeHead(statusCode, headers);
-      response.end(body);
+      if (!responseCanWrite(response)) return false;
+      try {
+        response.writeHead(statusCode, headers);
+        response.end(body);
+        return true;
+      } catch (error) {
+        if (isResponseClosedError(error)) return false;
+        throw error;
+      }
     },
     result() {
       let payload = {};
@@ -536,11 +863,15 @@ function isDatabaseBusy(error) {
 
 async function readJsonBody(request) {
   if (parsedBodies.has(request)) return parsedBodies.get(request);
+  rejectOversizedBody(request, jsonBodyMaxBytes, '请求内容过大');
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
-    size += chunk.length;
-    if (size > 5_000_000) throw Object.assign(new Error('请求内容过大'), { statusCode: 413 });
+    size += bodyByteLength(chunk);
+    if (size > jsonBodyMaxBytes) {
+      request.resume();
+      throw Object.assign(new Error('请求内容过大'), { statusCode: 413 });
+    }
     chunks.push(chunk);
   }
   if (!chunks.length) {
@@ -557,11 +888,15 @@ async function readJsonBody(request) {
 }
 
 async function readBinaryBody(request, maxBytes = databaseUploadMaxBytes) {
+  rejectOversizedBody(request, maxBytes, '数据库文件超过允许大小限制');
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
-    size += chunk.length;
-    if (size > maxBytes) throw Object.assign(new Error('数据库文件超过允许大小限制'), { statusCode: 413 });
+    size += bodyByteLength(chunk);
+    if (size > maxBytes) {
+      request.resume();
+      throw Object.assign(new Error('数据库文件超过允许大小限制'), { statusCode: 413 });
+    }
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -594,20 +929,9 @@ function similarMaterial(store, name, exceptId = '') {
     : null;
 }
 
-function inventoryUnitDisplayLabel(unit, positionCode = '') {
-  if (unit.unitType === 'aggregate') return '总库存';
-  return [unit.label, unit.positionCode, positionCode].filter(Boolean).join('-') || '未命名单元';
-}
-
 function matchesInventorySearch(value, query) {
   const haystack = String(value ?? '').toLocaleLowerCase('zh-CN');
   return String(query ?? '').trim().toLocaleLowerCase('zh-CN').split(/\s+/).filter(Boolean).every((term) => haystack.includes(term));
-}
-
-function statusesForMaterial(store, materialId, { includeInactive = false } = {}) {
-  return store.inventoryStatuses
-    .filter((status) => status.materialId === materialId && (includeInactive || status.active))
-    .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name, 'zh-CN'));
 }
 
 function ensureDefaultInventoryStatuses(store, materialId) {
@@ -621,10 +945,6 @@ function ensureDefaultInventoryStatuses(store, materialId) {
   }));
   store.inventoryStatuses.push(...statuses);
   return statuses;
-}
-
-function balancesForUnit(store, unitId) {
-  return store.inventoryUnitBalances.filter((balance) => balance.inventoryUnitId === unitId);
 }
 
 function balanceIdentity({ inventoryUnitId, statusId, accessScope, ownerUserId = '', positionCode = '' }) {
@@ -643,60 +963,6 @@ function upsertInventoryBalance(store, identity, delta) {
   if (index >= 0) store.inventoryUnitBalances[index].quantity = next;
   else store.inventoryUnitBalances.push({ ...identity, ownerUserId: identity.ownerUserId ?? '', positionCode: identity.positionCode ?? '', quantity: next });
   return next;
-}
-
-function inventorySummary(store, materialId) {
-  const material = store.materials.find((candidate) => candidate.id === materialId);
-  const warningDays = material?.expiryWarningDays ?? EXPIRY_WARNING_DAYS;
-  const statuses = statusesForMaterial(store, materialId, { includeInactive: true });
-  const statusById = new Map(statuses.map((status) => [status.id, status]));
-  const unitIds = new Set(store.inventoryUnits.filter((unit) => unit.materialId === materialId && unit.active).map((unit) => unit.id));
-  const byStatus = new Map(statuses.map((status) => [status.id, 0]));
-  let total = 0;
-  let usable = 0;
-  let shared = 0;
-  let reserved = 0;
-  let sharedUsable = 0;
-  let reservedUsable = 0;
-  let expired = 0;
-  let expiring = 0;
-  const nonemptyUnitIds = new Set();
-  const unitById = new Map(store.inventoryUnits.map((unit) => [unit.id, unit]));
-  for (const balance of store.inventoryUnitBalances) {
-    if (!unitIds.has(balance.inventoryUnitId)) continue;
-    const status = statusById.get(balance.statusId);
-    nonemptyUnitIds.add(balance.inventoryUnitId);
-    const expiryStatus = inventoryExpiryInfo(unitById.get(balance.inventoryUnitId)?.expiryDate, Date.now(), warningDays).status;
-    const expiryUsable = expiryStatus !== 'expired';
-    if (expiryStatus === 'expired') expired += balance.quantity;
-    if (expiryStatus === 'expiring') expiring += balance.quantity;
-    total += balance.quantity;
-    if (status?.usable && expiryUsable) usable += balance.quantity;
-    if (balance.accessScope === 'shared') {
-      shared += balance.quantity;
-      if (status?.usable && expiryUsable) sharedUsable += balance.quantity;
-    } else {
-      reserved += balance.quantity;
-      if (status?.usable && expiryUsable) reservedUsable += balance.quantity;
-    }
-    byStatus.set(balance.statusId, (byStatus.get(balance.statusId) ?? 0) + balance.quantity);
-  }
-  return {
-    materialId,
-    total,
-    usable,
-    unavailable: Math.max(0, total - usable),
-    shared,
-    reserved,
-    sharedUsable,
-    reservedUsable,
-    expired,
-    expiring,
-    expiryWarningDays: warningDays,
-    unitCount: nonemptyUnitIds.size,
-    activeUnitCount: unitIds.size,
-    statuses: statuses.map((status) => ({ ...status, quantity: byStatus.get(status.id) ?? 0 })),
-  };
 }
 
 function refreshTrackedMaterialQuantity(store, material) {
@@ -881,34 +1147,6 @@ function assertUnitCapacity(store, unit, delta) {
   }
 }
 
-function inventoryUnitPayload(store, unit) {
-  const material = store.materials.find((candidate) => candidate.id === unit.materialId);
-  const warningDays = material?.expiryWarningDays ?? EXPIRY_WARNING_DAYS;
-  const statusById = new Map(store.inventoryStatuses.map((status) => [status.id, status]));
-  const userById = new Map(store.users.map((candidate) => [candidate.id, candidate]));
-  const balances = balancesForUnit(store, unit.id).map((balance) => {
-    const status = statusById.get(balance.statusId);
-    const owner = userById.get(balance.ownerUserId);
-    return {
-      ...balance,
-      statusName: status?.name ?? '未知状态',
-      usable: status?.usable ?? false,
-      terminal: status?.terminal ?? false,
-      ownerName: balance.accessScope === 'user' ? owner?.name ?? '成员已停用或删除' : '',
-      displayCode: inventoryUnitDisplayLabel(unit, balance.positionCode),
-      expiry: inventoryExpiryInfo(unit.expiryDate, Date.now(), warningDays),
-    };
-  }).sort((left, right) => left.displayCode.localeCompare(right.displayCode, 'zh-CN', { numeric: true })
-    || left.statusName.localeCompare(right.statusName, 'zh-CN'));
-  return {
-    ...unit,
-    expiry: inventoryExpiryInfo(unit.expiryDate, Date.now(), warningDays),
-    displayLabel: inventoryUnitDisplayLabel(unit),
-    quantity: balances.reduce((sum, balance) => sum + balance.quantity, 0),
-    balances,
-  };
-}
-
 function inventoryTransactionSnapshot(store, unit, status, access, owner, positionCode = '') {
   return {
     operation: 'stock',
@@ -991,7 +1229,7 @@ function createAggregateUnit(store, materialId) {
   return unit;
 }
 
-function configureMaterialTracking(store, material, trackingMode, user, initialStatusId = '', migrateQuantity = false) {
+function configureMaterialTracking(store, material, trackingMode, user, initialStatusId = '') {
   if (!['quantity', 'stateful', 'tracked'].includes(trackingMode)) {
     throw Object.assign(new Error('请选择有效的库存追踪模式'), { statusCode: 400 });
   }
@@ -1017,63 +1255,7 @@ function configureMaterialTracking(store, material, trackingMode, user, initialS
     ?? statuses.find((status) => status.active);
   if (!targetStatus) throw Object.assign(new Error('该耗材没有可用的库存状态，请先配置状态'), { statusCode: 409 });
   if (trackingMode === 'tracked' && material.quantity > 0) {
-    if (!(migrateQuantity && ['quantity', 'stateful'].includes(previousMode))) {
-      throw Object.assign(new Error(`当前仍有${previousMode === 'stateful' ? '状态化' : '普通数量'}库存；请确认后将其转入“历史库存（未分批）”批次，再继续补录真实批次`), { statusCode: 409 });
-    }
-    const now = new Date().toISOString();
-    const unit = {
-      id: randomUUID(), materialId: material.id, unitType: 'lot', label: '历史库存（未分批）', positionCode: '', capacity: 0,
-      expiryDate: '', note: `由${previousMode === 'stateful' ? '状态统计' : '普通数量'}模式转换，批次信息待补录`, active: true, createdAt: now, updatedAt: now,
-    };
-    const sourceUnitIds = new Set(previousMode === 'stateful' ? materialUnits().map((sourceUnit) => sourceUnit.id) : []);
-    const sourceBalances = previousMode === 'stateful'
-      ? materialUnits().flatMap((sourceUnit) => balancesForUnit(store, sourceUnit.id).map((balance) => ({ ...balance })))
-      : [];
-    store.inventoryUnits.push(unit);
-    if (sourceBalances.length) {
-      const statusById = new Map(statuses.map((status) => [status.id, status]));
-      for (const source of sourceBalances) {
-        const status = statusById.get(source.statusId) ?? targetStatus;
-        upsertInventoryBalance(store, { inventoryUnitId: unit.id, statusId: status.id, accessScope: source.accessScope, ownerUserId: source.ownerUserId, positionCode: source.positionCode }, source.quantity);
-        appendInventoryEvent(store, user, {
-          materialId: material.id,
-          materialName: material.name,
-          inventoryUnitId: unit.id,
-          inventoryUnitLabel: inventoryUnitDisplayLabel(unit),
-          quantity: source.quantity,
-          eventType: 'adjustment',
-          toStatusId: status.id,
-          toStatusName: status.name,
-          toAccessScope: source.accessScope,
-          toOwnerUserId: source.ownerUserId,
-          toOwnerName: source.accessScope === 'user' ? store.users.find((candidate) => candidate.id === source.ownerUserId)?.name ?? '' : '',
-          toPositionCode: source.positionCode,
-          note: '按状态统计模式转换为按批次 / 单件管理，库存状态与使用范围已保留，批次信息待补录',
-          occurredAt: now,
-        });
-      }
-      store.inventoryUnitBalances = store.inventoryUnitBalances.filter((balance) => !sourceUnitIds.has(balance.inventoryUnitId));
-      store.inventoryUnits = store.inventoryUnits.filter((candidate) => !sourceUnitIds.has(candidate.id));
-    } else {
-      upsertInventoryBalance(store, { inventoryUnitId: unit.id, statusId: targetStatus.id, accessScope: 'shared', ownerUserId: '' }, material.quantity);
-      appendInventoryEvent(store, user, {
-        materialId: material.id,
-        materialName: material.name,
-        inventoryUnitId: unit.id,
-        inventoryUnitLabel: inventoryUnitDisplayLabel(unit),
-        quantity: material.quantity,
-        eventType: 'adjustment',
-        toStatusId: targetStatus.id,
-        toStatusName: targetStatus.name,
-        toAccessScope: 'shared',
-        note: '普通数量模式转换为按批次 / 单件管理，批次信息待补录',
-        occurredAt: now,
-      });
-      if (previousMode === 'stateful') {
-        store.inventoryUnitBalances = store.inventoryUnitBalances.filter((balance) => !sourceUnitIds.has(balance.inventoryUnitId));
-        store.inventoryUnits = store.inventoryUnits.filter((candidate) => !sourceUnitIds.has(candidate.id));
-      }
-    }
+    throw Object.assign(new Error('切换为库存单元模式前，请先把当前数量导入到具体批次、盒子或位置'), { statusCode: 409 });
   }
   if (trackingMode === 'stateful' && previousMode === 'quantity') {
     const unit = createAggregateUnit(store, material.id);
@@ -1094,10 +1276,10 @@ function configureMaterialTracking(store, material, trackingMode, user, initialS
     }
   }
   if (trackingMode === 'tracked' && previousMode === 'stateful') {
-    if (material.quantity > 0 && !migrateQuantity) {
+    if (material.quantity > 0) {
       throw Object.assign(new Error('总库存单元仍有数量，请先拆分到具体库存单元'), { statusCode: 409 });
     }
-    if (!(material.quantity > 0 && migrateQuantity)) removeMaterialUnits();
+    removeMaterialUnits();
   }
   if (trackingMode === 'stateful' && previousMode === 'tracked') {
     if (material.quantity > 0) throw Object.assign(new Error('具体库存单元仍有数量，清零后才能改为按状态统计'), { statusCode: 409 });
@@ -1107,26 +1289,9 @@ function configureMaterialTracking(store, material, trackingMode, user, initialS
   material.trackingMode = trackingMode;
 }
 
-function normalizeBrandIcon(value) {
-  const brandIcon = String(value ?? '').trim();
-  if (!brandIcon) return '';
-  const match = brandIcon.match(/^data:image\/(png|jpeg|webp);base64,([a-z0-9+/]+={0,2})$/i);
-  if (!match) throw Object.assign(new Error('图标仅支持 PNG、JPG 或 WebP 图片'), { statusCode: 400 });
-  const bytes = Buffer.from(match[2], 'base64');
-  if (!bytes.length || bytes.length > 512 * 1024) throw Object.assign(new Error('图标大小不能超过 512 KB'), { statusCode: 400 });
-  const type = match[1].toLowerCase();
-  const validSignature = type === 'png'
-    ? bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
-    : type === 'jpeg'
-      ? bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
-      : bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP';
-  if (!validSignature) throw Object.assign(new Error('图标文件内容无效'), { statusCode: 400 });
-  return `data:image/${type};base64,${match[2]}`;
-}
-
 function normalizeUpdatedBrandIcon(value, currentValue) {
   const requested = String(value ?? '').trim();
-  if (/^\/api\/brand-icon\?v=[a-f0-9]{16}$/i.test(requested)) return currentValue;
+  if (isBrandIconUrl(requested)) return currentValue;
   return normalizeBrandIcon(requested);
 }
 
@@ -1156,60 +1321,6 @@ function transactionTrend(transactions) {
   return months.map(({ key: _key, ...month }) => month);
 }
 
-function effectiveStockTransactions(transactions) {
-  const correctedQuantity = new Map();
-  transactions.forEach((record) => {
-    if (!record.correctionOfId) return;
-    correctedQuantity.set(record.correctionOfId, (correctedQuantity.get(record.correctionOfId) ?? 0) + record.quantity);
-  });
-  return transactions
-    .filter((record) => !record.correctionOfId)
-    .map((record) => ({ ...record, effectiveQuantity: Math.max(0, record.quantity - (correctedQuantity.get(record.id) ?? 0)) }))
-    .filter((record) => record.effectiveQuantity > 1e-9);
-}
-
-function materialTransactionStats(materials, transactions) {
-  const stats = new Map(materials.map((material) => [material.id, {
-    materialId: material.id,
-    units: new Map(),
-    lastInAt: null,
-    lastOutAt: null,
-  }]));
-  for (const record of transactions) {
-    const material = stats.get(record.materialId);
-    if (!material) continue;
-    const unit = String(record.unit ?? '').trim() || '未标注';
-    const unitStats = material.units.get(unit) ?? { unit, totalIn: 0, totalOut: 0, inRecords: 0, outRecords: 0 };
-    if (record.type === 'in') {
-      unitStats.totalIn += record.effectiveQuantity ?? record.quantity;
-      unitStats.inRecords += 1;
-      if (!material.lastInAt || record.occurredAt > material.lastInAt) material.lastInAt = record.occurredAt;
-    } else {
-      unitStats.totalOut += record.effectiveQuantity ?? record.quantity;
-      unitStats.outRecords += 1;
-      if (!material.lastOutAt || record.occurredAt > material.lastOutAt) material.lastOutAt = record.occurredAt;
-    }
-    material.units.set(unit, unitStats);
-  }
-  return materials.map((material) => {
-    const materialStats = stats.get(material.id);
-    const unitStats = materialStats?.units.get(material.unit) ?? {
-      unit: material.unit,
-      totalIn: 0,
-      totalOut: 0,
-      inRecords: 0,
-      outRecords: 0,
-    };
-    return {
-      materialId: material.id,
-      currentUnit: unitStats,
-      otherUnits: [...(materialStats?.units.values() ?? [])].filter((item) => item.unit !== material.unit),
-      lastInAt: materialStats?.lastInAt ?? null,
-      lastOutAt: materialStats?.lastOutAt ?? null,
-    };
-  });
-}
-
 function recentlyUsedMaterialIds(store, user, limit = 20) {
   const activeMaterialIds = new Set(store.materials.filter((material) => material.active).map((material) => material.id));
   const correctedTransactionIds = new Set(store.transactions.map((record) => record.correctionOfId).filter(Boolean));
@@ -1235,10 +1346,10 @@ function recentlyUsedMaterialIds(store, user, limit = 20) {
   return result;
 }
 
-function formatBootstrap(store, user) {
+function formatBootstrap(store, user, observedAtMs = Date.now()) {
   const operationalMaterials = store.materials.filter((material) => material.active);
   const visibleMaterials = canManageInventory(user) ? store.materials : operationalMaterials;
-  const inventorySummaries = new Map(visibleMaterials.map((material) => [material.id, inventorySummary(store, material.id)]));
+  const inventorySummaries = new Map(visibleMaterials.map((material) => [material.id, inventorySummary(store, material.id, observedAtMs)]));
   const visibleMaterialPayload = visibleMaterials.map((material) => ({
     ...material,
     availableQuantity: material.trackingMode === 'quantity' ? material.quantity : inventorySummaries.get(material.id)?.sharedUsable ?? 0,
@@ -1253,33 +1364,38 @@ function formatBootstrap(store, user) {
   const monthRecords = effectiveTransactions.filter((record) => new Date(record.occurredAt) >= monthStart);
   const monthInbound = monthRecords.filter((record) => record.type === 'in');
   const monthOutbound = monthRecords.filter((record) => record.type === 'out');
-  const lowStock = operationalMaterials.filter((material) => {
-    const availableQuantity = material.trackingMode === 'quantity' ? material.quantity : inventorySummary(store, material.id).sharedUsable;
-    return availableQuantity <= material.safetyStock;
-  }).length;
+  const availableQuantityFor = (material) => material.trackingMode === 'quantity'
+    ? material.quantity
+    : inventorySummary(store, material.id, observedAtMs).sharedUsable;
+  const lowStockMaterials = operationalMaterials.filter((material) => availableQuantityFor(material) <= material.safetyStock);
+  const outOfStockMaterials = operationalMaterials.filter((material) => availableQuantityFor(material) <= 0);
+  const positiveLowStockMaterials = lowStockMaterials.filter((material) => availableQuantityFor(material) > 0);
+  const alertPreferences = store.settings.alertPreferences ?? defaultSettings.alertPreferences;
   const expiryAlerts = store.inventoryUnits
     .filter((unit) => unit.active && totalForUnit(store, unit.id) > 0 && visibleMaterials.some((material) => material.id === unit.materialId))
     .map((unit) => {
       const material = store.materials.find((candidate) => candidate.id === unit.materialId);
-      const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material?.expiryWarningDays ?? EXPIRY_WARNING_DAYS);
+      const expiry = inventoryExpiryInfo(unit.expiryDate, observedAtMs, material?.expiryWarningDays);
       return material && ['expiring', 'expired'].includes(expiry.status)
         ? { materialId: material.id, materialName: material.name, inventoryUnitId: unit.id, inventoryUnitLabel: inventoryUnitDisplayLabel(unit), expiryDate: expiry.expiryDate, status: expiry.status, daysRemaining: expiry.daysRemaining, quantity: totalForUnit(store, unit.id), unit: material.unit }
         : null;
     })
     .filter(Boolean)
     .sort((left, right) => (left.status === 'expired' ? 0 : 1) - (right.status === 'expired' ? 0 : 1) || (left.daysRemaining ?? 0) - (right.daysRemaining ?? 0));
+  const dashboardStockMaterials = [
+    ...(alertPreferences.showOutOfStock ? outOfStockMaterials : []),
+    ...(alertPreferences.showLowStock ? positiveLowStockMaterials : []),
+  ];
+  const dashboardExpiryAlerts = alertPreferences.showExpiry ? expiryAlerts : [];
   const warningMaterialIds = new Set([
-    ...operationalMaterials.filter((material) => {
-      const availableQuantity = material.trackingMode === 'quantity' ? material.quantity : inventorySummary(store, material.id).sharedUsable;
-      return availableQuantity <= material.safetyStock;
-    }).map((material) => material.id),
-    ...expiryAlerts.map((alert) => alert.materialId),
+    ...dashboardStockMaterials.map((material) => material.id),
+    ...dashboardExpiryAlerts.map((alert) => alert.materialId),
   ]);
   const warningCount = warningMaterialIds.size;
   return {
     version: appVersion,
     user: publicUser(user),
-    settings: publicSettings(store.settings),
+    settings: { ...publicSettings(store.settings), alertPreferences },
     groups: [...store.groups].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name, 'zh-CN')),
     tags: [...store.tags].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN-u-co-pinyin')),
     directory: store.users.filter((candidate) => candidate.active).map(directoryUser).sort(compareUsersByName),
@@ -1294,10 +1410,16 @@ function formatBootstrap(store, user) {
     stats: {
       items: operationalMaterials.length,
       categories: new Set(operationalMaterials.map((material) => material.category)).size,
-      lowStock,
+      lowStock: lowStockMaterials.length,
       warningCount,
       expiry: expiryAlerts.length,
-      normalStock: operationalMaterials.length - lowStock,
+      normalStock: operationalMaterials.length - lowStockMaterials.length,
+      dashboard: {
+        outOfStock: alertPreferences.showOutOfStock ? outOfStockMaterials.length : 0,
+        lowStock: alertPreferences.showLowStock ? positiveLowStockMaterials.length : 0,
+        expiry: dashboardExpiryAlerts.length,
+        total: warningMaterialIds.size,
+      },
       monthInRecords: monthInbound.length,
       monthOutRecords: monthOutbound.length,
       monthInMaterials: new Set(monthInbound.map((record) => record.materialId)).size,
@@ -1307,22 +1429,42 @@ function formatBootstrap(store, user) {
   };
 }
 
-function formatExportSnapshot(store, user, exportedAt) {
+function recordExportMatches(item, source, filter = {}) {
+  if (filter.userId && item.userId !== filter.userId) return false;
+  if (filter.from && item.occurredAt < filter.from) return false;
+  if (filter.to && item.occurredAt > filter.to) return false;
+  if (source === 'transaction') {
+    if (filter.type !== 'all' && filter.type !== item.type) return false;
+  } else if (filter.type !== 'all') {
+    const isUse = ['use', 'use_correction'].includes(item.eventType);
+    if ((filter.type === 'use' && !isUse) || (filter.type === 'inventory_event' && isUse) || !['use', 'inventory_event'].includes(filter.type)) return false;
+  }
+  if (filter.query) {
+    const searchable = source === 'transaction'
+      ? [item.materialName, item.inventoryUnitLabel, item.positionCode, item.statusName, item.ownerName, item.userName, item.groupName, item.counterparty, item.note]
+      : [item.materialName, item.inventoryUnitLabel, item.fromPositionCode, item.toPositionCode, item.fromStatusName, item.toStatusName, item.fromOwnerName, item.toOwnerName, item.userName, item.groupName, item.counterparty, item.note, item.fromAccessScope === 'shared' ? '开放使用' : item.fromAccessScope === 'user' ? '成员自用' : '', item.toAccessScope === 'shared' ? '开放使用' : item.toAccessScope === 'user' ? '成员自用' : ''];
+    if (!searchable.join(' ').toLocaleLowerCase('zh-CN').includes(filter.query.toLocaleLowerCase('zh-CN'))) return false;
+  }
+  return true;
+}
+
+function formatExportSnapshot(store, user, exportedAt, recordFilter = {}) {
   // Export snapshots are read directly from SQLite and bypass the request
   // store normalizer; normalize once so legacy or hand-edited expiry values
   // cannot make the export path fail while regular API reads remain resilient.
   normalizeStore(store);
-  const bootstrap = formatBootstrap(store, user);
+  const parsedExportedAt = Date.parse(exportedAt);
+  const bootstrap = formatBootstrap(store, user, Number.isFinite(parsedExportedAt) ? parsedExportedAt : Date.now());
   const visibleMaterialIds = new Set(bootstrap.materials.map((material) => material.id));
   const inventoryUnits = store.inventoryUnits
     .filter((unit) => visibleMaterialIds.has(unit.materialId))
     .map((unit) => inventoryUnitPayload(store, unit))
     .sort((left, right) => left.displayLabel.localeCompare(right.displayLabel, 'zh-CN', { numeric: true }));
   const transactions = [...store.transactions]
-    .filter((record) => canViewAllTransactions(user) || record.userId === user.id)
+    .filter((record) => recordExportMatches(record, 'transaction', { ...recordFilter, userId: recordFilter.userId || (canViewAllTransactions(user) ? '' : user.id) }))
     .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || right.id.localeCompare(left.id));
   const inventoryEvents = [...store.inventoryEvents]
-    .filter((event) => canViewAllTransactions(user) || event.userId === user.id)
+    .filter((event) => recordExportMatches(event, 'event', { ...recordFilter, userId: recordFilter.userId || (canViewAllTransactions(user) ? '' : user.id) }))
     .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || right.id.localeCompare(left.id));
   return {
     exportedAt,
@@ -1342,7 +1484,40 @@ function formatExportSnapshot(store, user, exportedAt) {
 }
 
 async function handleApi(request, response, url) {
-  if (url.pathname === '/api/health' && request.method === 'GET') return sendJson(response, 200, { ok: true, version: appVersion });
+  if (url.pathname === '/api/health' && request.method === 'GET') {
+    if (url.searchParams.get('detail') !== '1') {
+      const payload = { ok: true, version: appVersion };
+      if (instanceExpiresAtMs !== null) payload.entitlement = instanceEntitlementExpired() ? 'expired' : 'active';
+      return sendJson(response, 200, payload);
+    }
+    const suppliedToken = String(request.headers['x-openlabstock-health-token'] ?? '');
+    if (!healthTokenMatches(suppliedToken)) return sendJson(response, 401, { error: '健康诊断未授权' });
+    const database = (requestStorage.getStore() ?? storage.readView).healthCheck();
+    let databaseBytes = null;
+    try {
+      databaseBytes = (await stat(storage.databasePath)).size;
+    } catch {
+      databaseBytes = null;
+    }
+    const ok = database.integrity === 'ok' && database.foreignKeys;
+    const backup = await readLatestBackupStatus(backupDir);
+    return sendJson(response, ok ? 200 : 503, {
+      format: 1,
+      ok,
+      instanceId: instanceId || null,
+      observedAt: new Date().toISOString(),
+      version: appVersion,
+      schemaVersion: database.schemaVersion,
+      uptimeSeconds: Math.floor(process.uptime()),
+      database: {
+        integrity: database.integrity,
+        foreignKeys: database.foreignKeys,
+        bytes: databaseBytes,
+      },
+      backup,
+      entitlement: instanceExpiresAtMs === null ? 'unlimited' : instanceEntitlementExpired() ? 'expired' : 'active',
+    });
+  }
 
   if (url.pathname === '/api/brand-icon' && (request.method === 'GET' || request.method === 'HEAD')) {
     const view = requestStorage.getStore() ?? storage.readView;
@@ -1381,13 +1556,42 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/logout' && request.method === 'POST') {
-    const token = parseCookies(request)[sessionCookieName];
+    const token = parseCookies(request.headers.cookie)[sessionCookieName];
     if (token) requestStorage.getStore().deleteSession(token);
     return sendJson(response, 200, { ok: true }, { 'Set-Cookie': `${sessionCookieName}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureCookieSuffix(request)}` });
   }
 
   const session = getSession(request);
   if (!session) return sendJson(response, 401, { error: '请先登录' });
+
+  if (url.pathname === '/api/admin/maintenance-status' && request.method === 'GET') {
+    const view = requestStorage.getStore() ?? storage.readView;
+    const user = view.readActiveUser(session.userId);
+    if (!user) return sendJson(response, 401, { error: '账号已停用' });
+    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以查看系统状态' });
+    const database = view.healthCheck();
+    let databaseBytes = null;
+    try {
+      databaseBytes = (await stat(storage.databasePath)).size;
+    } catch {
+      databaseBytes = null;
+    }
+    const backup = await readLatestBackupStatus(backupDir);
+    return sendJson(response, 200, {
+      format: 1,
+      ok: database.integrity === 'ok' && database.foreignKeys,
+      observedAt: new Date().toISOString(),
+      version: appVersion,
+      schemaVersion: database.schemaVersion,
+      uptimeSeconds: Math.floor(process.uptime()),
+      database: {
+        integrity: database.integrity,
+        foreignKeys: database.foreignKeys,
+        bytes: databaseBytes,
+      },
+      backup,
+    });
+  }
 
   if (url.pathname === '/api/audit-logs' && request.method === 'GET') {
     const view = requestStorage.getStore() ?? storage.readView;
@@ -1492,7 +1696,7 @@ async function handleApi(request, response, url) {
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以查看盘点任务' });
-    const stocktake = view.readStocktake(decodeURIComponent(stocktakeDetailMatch[1]));
+    const stocktake = view.readStocktake(decodePathSegment(stocktakeDetailMatch[1]));
     return stocktake ? sendJson(response, 200, { stocktake }) : sendJson(response, 404, { error: '盘点任务不存在' });
   }
 
@@ -1502,8 +1706,8 @@ async function handleApi(request, response, url) {
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以登记盘点结果' });
-    const stocktakeId = decodeURIComponent(stocktakeItemMatch[1]);
-    const itemId = decodeURIComponent(stocktakeItemMatch[2]);
+    const stocktakeId = decodePathSegment(stocktakeItemMatch[1]);
+    const itemId = decodePathSegment(stocktakeItemMatch[2]);
     const stocktake = view.readStocktake(stocktakeId);
     if (!stocktake) return sendJson(response, 404, { error: '盘点任务不存在' });
     if (stocktake.status !== 'open') return sendJson(response, 409, { error: '已完成的盘点不能修改' });
@@ -1540,7 +1744,7 @@ async function handleApi(request, response, url) {
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以完成盘点任务' });
-    const stocktakeId = decodeURIComponent(stocktakeCompleteMatch[1]);
+    const stocktakeId = decodePathSegment(stocktakeCompleteMatch[1]);
     const stocktake = view.readStocktake(stocktakeId);
     if (!stocktake) return sendJson(response, 404, { error: '盘点任务不存在' });
     if (stocktake.status !== 'open') return sendJson(response, 409, { error: '该盘点任务已经完成' });
@@ -1611,7 +1815,7 @@ async function handleApi(request, response, url) {
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以取消盘点任务' });
-    const stocktakeId = decodeURIComponent(stocktakeCancelMatch[1]);
+    const stocktakeId = decodePathSegment(stocktakeCancelMatch[1]);
     const stocktake = view.readStocktake(stocktakeId);
     if (!stocktake) return sendJson(response, 404, { error: '盘点任务不存在' });
     if (stocktake.status !== 'open') return sendJson(response, 409, { error: '只有未完成的盘点任务可以取消' });
@@ -1635,34 +1839,14 @@ async function handleApi(request, response, url) {
 
   if (url.pathname === '/api/transactions' && request.method === 'GET') {
     const view = requestStorage.getStore() ?? storage.readView;
-    if (url.searchParams.get('mode') === 'export') {
-      const { store, exportedAt } = view.readStoreSnapshot();
-      const user = store.users.find((candidate) => candidate.id === session.userId && candidate.active);
-      if (!user) return sendJson(response, 401, { error: '账号已停用' });
-      return sendJson(response, 200, formatExportSnapshot(store, user, exportedAt));
-    }
-    const user = view.readActiveUser(session.userId);
-    if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (url.searchParams.get('mode') === 'page') {
-      const page = view.queryRecordPage(recordPageOptions(url, {
-        userId: user.id,
-        canViewAll: canViewAllTransactions(user),
-      }));
-      return sendJson(response, 200, {
-        items: page.items,
-        total: page.total,
-        hasMore: page.hasMore,
-        nextCursor: encodeRecordCursor(page.nextCursor),
-      });
-    }
-    const query = canViewAllTransactions(user) ? {} : { userId: user.id };
-    const transactions = view.queryTransactions(query);
-    const result = { transactions, total: transactions.length };
-    if (url.searchParams.get('includeInventoryEvents') === '1') {
-      result.inventoryEvents = view.queryInventoryEvents(query);
-      result.eventTotal = result.inventoryEvents.length;
-    }
-    return sendJson(response, 200, result);
+    const result = readTransactionsResponse({
+      url,
+      session,
+      view,
+      canViewAllTransactions,
+      formatExportSnapshot,
+    });
+    return sendJson(response, result.statusCode, result.body);
   }
 
   if (url.pathname === '/api/transactions' && request.method === 'POST') {
@@ -1671,20 +1855,24 @@ async function handleApi(request, response, url) {
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     const input = await readJsonBody(request);
     const type = input.type === 'out' ? 'out' : input.type === 'in' ? 'in' : null;
-    const requestedTrackingMode = String(input.trackingMode ?? 'quantity');
     const quantity = Number(input.quantity);
     const requestedName = String(input.materialName ?? '').trim();
     const counterparty = String(input.counterparty ?? '').trim();
     const note = String(input.note ?? '').trim();
     const materials = view.readMaterials();
     let material = materials.find((item) => item.id === input.materialId || (requestedName && item.name.toLowerCase() === requestedName.toLowerCase()));
-    if (!type) return sendJson(response, 400, { error: '耗材、类型或数量无效' });
-    if (!['quantity', 'stateful', 'tracked'].includes(requestedTrackingMode)) return sendJson(response, 400, { error: '请选择有效的库存追踪模式' });
+    if (!type || !Number.isFinite(quantity) || quantity <= 0) return sendJson(response, 400, { error: '耗材、类型或数量无效' });
     if (counterparty.length > 120) return sendJson(response, 400, { error: '来源或去向不能超过 120 个字符' });
     if (note.length > 500) return sendJson(response, 400, { error: '备注不能超过 500 个字符' });
     let createdMaterial = false;
     if (!material && type === 'in' && requestedName) {
       const safetyStock = Number(input.safetyStock ?? 0);
+      let expiryWarningDays;
+      try {
+        expiryWarningDays = normalizeExpiryWarningDays(input.expiryWarningDays);
+      } catch (error) {
+        return sendJson(response, 400, { error: error.message });
+      }
       const spec = String(input.spec ?? '').trim();
       const category = String(input.category ?? '未分类').trim() || '未分类';
       const unit = String(input.unit ?? '件').trim() || '件';
@@ -1701,10 +1889,10 @@ async function handleApi(request, response, url) {
         category,
         quantity: 0,
         safetyStock,
-        expiryWarningDays: parseExpiryWarningDays(input.expiryWarningDays, EXPIRY_WARNING_DAYS),
+        expiryWarningDays,
         unit,
         spec,
-        trackingMode: requestedTrackingMode,
+        trackingMode: 'quantity',
         positionCodeHelp: '',
         usageContextHelp: '',
         active: true,
@@ -1714,17 +1902,7 @@ async function handleApi(request, response, url) {
     }
     if (!material) return sendJson(response, 400, { error: type === 'out' ? '出库必须选择已有耗材' : '请填写或选择耗材' });
     if (!material.active) return sendJson(response, 409, { error: `耗材“${material.name}”已归档，请先由管理员恢复` });
-    if (createdMaterial && material.trackingMode !== 'quantity') {
-      if (type !== 'in') return sendJson(response, 400, { error: '只有入库可以创建新耗材' });
-      const store = view.readStore();
-      store.materials.push(material);
-      ensureDefaultInventoryStatuses(store, material.id);
-      if (material.trackingMode === 'stateful') createAggregateUnit(store, material.id);
-      await writeStore({ operation: 'syncStore', store });
-      return sendJson(response, 201, { transaction: null, material, createdMaterial: true });
-    }
-    if (!Number.isFinite(quantity) || quantity <= 0) return sendJson(response, 400, { error: '耗材、类型或数量无效' });
-    if (material.trackingMode !== 'quantity') return sendJson(response, 409, { error: `耗材“${material.name}”启用了状态化库存（按状态或按批次 / 单件管理），请在库存明细中登记` });
+    if (material.trackingMode !== 'quantity') return sendJson(response, 409, { error: `耗材“${material.name}”启用了状态化库存，请在库存单元登记中选择状态和使用范围` });
     if (type === 'out' && material.quantity < quantity) return sendJson(response, 409, { error: `${material.name} 库存不足，当前仅 ${material.quantity} ${material.unit}` });
     material.quantity += type === 'in' ? quantity : -quantity;
     material.updatedAt = new Date().toISOString();
@@ -1746,7 +1924,7 @@ async function handleApi(request, response, url) {
     const view = requestStorage.getStore();
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    const original = view.readTransaction(decodeURIComponent(directTransactionCorrectionMatch[1]));
+    const original = view.readTransaction(decodePathSegment(directTransactionCorrectionMatch[1]));
     if (!original) return sendJson(response, 404, { error: '原始登记不存在' });
 
     // Unit-tracked corrections still require the full balance and ownership model below.
@@ -1806,9 +1984,18 @@ async function handleApi(request, response, url) {
     || /^\/api\/inventory-statuses\/[^/]+$/.test(url.pathname)
   );
   const view = requestStorage.getStore();
-  const store = currentInventoryRequest && view?.readCurrentInventoryStore
-    ? view.readCurrentInventoryStore()
-    : await readStore();
+  let observedAtMs = Date.now();
+  let store;
+  if (currentInventoryRequest && view?.readCurrentInventoryStore) {
+    store = view.readCurrentInventoryStore();
+  } else if (view?.readStoreSnapshot) {
+    const snapshot = view.readStoreSnapshot();
+    store = normalizeStore(snapshot.store);
+    const parsedObservedAt = Date.parse(snapshot.exportedAt);
+    if (Number.isFinite(parsedObservedAt)) observedAtMs = parsedObservedAt;
+  } else {
+    store = await readStore();
+  }
   const user = store.users.find((candidate) => candidate.id === session.userId && candidate.active);
   if (!user) return sendJson(response, 401, { error: '账号已停用' });
 
@@ -1822,7 +2009,7 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { token, expiresInSeconds: 300 });
   }
 
-  if (url.pathname === '/api/bootstrap' && request.method === 'GET') return sendJson(response, 200, formatBootstrap(store, user));
+  if (url.pathname === '/api/bootstrap' && request.method === 'GET') return sendJson(response, 200, formatBootstrap(store, user, observedAtMs));
 
   if (url.pathname === '/api/settings' && request.method === 'PATCH') {
     if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以修改实验室信息' });
@@ -1833,9 +2020,26 @@ async function handleApi(request, response, url) {
     if (appName.length > 30) return sendJson(response, 400, { error: '系统显示名称不能超过 30 个字符' });
     if (!labName) return sendJson(response, 400, { error: '请填写实验室名称' });
     if (labName.length > 100) return sendJson(response, 400, { error: '实验室名称不能超过 100 个字符' });
-    store.settings = { appName, labName, brandIcon: normalizeUpdatedBrandIcon(input.brandIcon, store.settings.brandIcon) };
+    const alertPreferences = { ...(store.settings.alertPreferences ?? defaultSettings.alertPreferences) };
+    if (input.alertPreferences !== undefined) {
+      if (!input.alertPreferences || typeof input.alertPreferences !== 'object' || Array.isArray(input.alertPreferences)) {
+        return sendJson(response, 400, { error: '首页预警设置格式不正确' });
+      }
+      for (const field of ['showOutOfStock', 'showLowStock', 'showExpiry']) {
+        if (input.alertPreferences[field] !== undefined && typeof input.alertPreferences[field] !== 'boolean') {
+          return sendJson(response, 400, { error: '首页预警设置必须使用开关值' });
+        }
+        if (input.alertPreferences[field] !== undefined) alertPreferences[field] = input.alertPreferences[field];
+      }
+    }
+    store.settings = {
+      appName,
+      labName,
+      brandIcon: normalizeUpdatedBrandIcon(input.brandIcon, store.settings.brandIcon),
+      alertPreferences,
+    };
     await writeStore({ operation: 'syncStore', store });
-    return sendJson(response, 200, { settings: publicSettings(store.settings) });
+    return sendJson(response, 200, { settings: { ...publicSettings(store.settings), alertPreferences } });
   }
 
   if (url.pathname === '/api/groups' && request.method === 'POST') {
@@ -1853,7 +2057,7 @@ async function handleApi(request, response, url) {
   const groupActionMatch = url.pathname.match(/^\/api\/groups\/([^/]+)$/);
   if (groupActionMatch && ['PATCH', 'DELETE'].includes(request.method ?? '')) {
     if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理分组' });
-    const groupId = decodeURIComponent(groupActionMatch[1]);
+    const groupId = decodePathSegment(groupActionMatch[1]);
     const group = store.groups.find((candidate) => candidate.id === groupId);
     if (!group) return sendJson(response, 404, { error: '分组不存在' });
     if (request.method === 'PATCH') {
@@ -1892,7 +2096,7 @@ async function handleApi(request, response, url) {
   const tagActionMatch = url.pathname.match(/^\/api\/tags\/([^/]+)$/);
   if (tagActionMatch && ['PATCH', 'DELETE'].includes(request.method ?? '')) {
     if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理标签' });
-    const tagId = decodeURIComponent(tagActionMatch[1]);
+    const tagId = decodePathSegment(tagActionMatch[1]);
     const tag = store.tags.find((candidate) => candidate.id === tagId);
     if (!tag) return sendJson(response, 404, { error: '标签不存在' });
     if (request.method === 'PATCH') {
@@ -1917,7 +2121,12 @@ async function handleApi(request, response, url) {
     const spec = String(input.spec ?? '').trim();
     const unit = String(input.unit ?? '').trim();
     const safetyStock = Number(input.safetyStock ?? 0);
-    const expiryWarningDays = parseExpiryWarningDays(input.expiryWarningDays, EXPIRY_WARNING_DAYS);
+    let expiryWarningDays;
+    try {
+      expiryWarningDays = normalizeExpiryWarningDays(input.expiryWarningDays);
+    } catch (error) {
+      return sendJson(response, 400, { error: error.message });
+    }
     const trackingMode = String(input.trackingMode ?? 'quantity');
     const positionCodeHelp = String(input.positionCodeHelp ?? '').trim();
     const usageContextHelp = String(input.usageContextHelp ?? '').trim();
@@ -1926,7 +2135,6 @@ async function handleApi(request, response, url) {
     if (spec.length > 120) return sendJson(response, 400, { error: '规格、型号不能超过 120 个字符' });
     if (!unit || unit.length > 20) return sendJson(response, 400, { error: '请填写有效单位' });
     if (!Number.isFinite(safetyStock) || safetyStock < 0) return sendJson(response, 400, { error: '安全库存必须是大于或等于 0 的数字' });
-    if (input.expiryWarningDays !== undefined && (!Number.isInteger(Number(input.expiryWarningDays)) || Number(input.expiryWarningDays) < 0 || Number(input.expiryWarningDays) > maxExpiryWarningDays)) return sendJson(response, 400, { error: `临期提醒天数必须是 0-${maxExpiryWarningDays} 的整数` });
     if (!['quantity', 'stateful', 'tracked'].includes(trackingMode)) return sendJson(response, 400, { error: '请选择有效的库存追踪模式' });
     if (positionCodeHelp.length > 200 || usageContextHelp.length > 200) return sendJson(response, 400, { error: '登记字段说明不能超过 200 个字符' });
     const duplicate = similarMaterial(store, name);
@@ -1951,7 +2159,7 @@ async function handleApi(request, response, url) {
   const materialActionMatch = url.pathname.match(/^\/api\/materials\/([^/]+)$/);
   if (materialActionMatch && request.method === 'PATCH') {
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以维护耗材信息' });
-    const material = store.materials.find((candidate) => candidate.id === decodeURIComponent(materialActionMatch[1]));
+    const material = store.materials.find((candidate) => candidate.id === decodePathSegment(materialActionMatch[1]));
     if (!material) return sendJson(response, 404, { error: '耗材不存在' });
     const input = await readJsonBody(request);
     const name = String(input.name ?? '').trim();
@@ -1959,9 +2167,12 @@ async function handleApi(request, response, url) {
     const spec = String(input.spec ?? '').trim();
     const unit = String(input.unit ?? '').trim();
     const safetyStock = Number(input.safetyStock);
-    const expiryWarningDays = input.expiryWarningDays === undefined
-      ? (material.expiryWarningDays ?? EXPIRY_WARNING_DAYS)
-      : parseExpiryWarningDays(input.expiryWarningDays, -1);
+    let expiryWarningDays;
+    try {
+      expiryWarningDays = normalizeExpiryWarningDays(input.expiryWarningDays, material.expiryWarningDays);
+    } catch (error) {
+      return sendJson(response, 400, { error: error.message });
+    }
     const trackingMode = input.trackingMode === undefined ? material.trackingMode : String(input.trackingMode);
     const positionCodeHelp = String(input.positionCodeHelp ?? material.positionCodeHelp ?? '').trim();
     const usageContextHelp = String(input.usageContextHelp ?? material.usageContextHelp ?? '').trim();
@@ -1970,7 +2181,6 @@ async function handleApi(request, response, url) {
     if (spec.length > 120) return sendJson(response, 400, { error: '规格、型号不能超过 120 个字符' });
     if (!unit || unit.length > 20) return sendJson(response, 400, { error: '请填写有效单位' });
     if (!Number.isFinite(safetyStock) || safetyStock < 0) return sendJson(response, 400, { error: '安全库存必须是大于或等于 0 的数字' });
-    if (!Number.isInteger(expiryWarningDays) || expiryWarningDays < 0 || expiryWarningDays > maxExpiryWarningDays) return sendJson(response, 400, { error: `临期提醒天数必须是 0-${maxExpiryWarningDays} 的整数` });
     if (!['quantity', 'stateful', 'tracked'].includes(trackingMode)) return sendJson(response, 400, { error: '请选择有效的库存追踪模式' });
     if (positionCodeHelp.length > 200 || usageContextHelp.length > 200) return sendJson(response, 400, { error: '登记字段说明不能超过 200 个字符' });
     const duplicate = similarMaterial(store, name, material.id);
@@ -1979,7 +2189,7 @@ async function handleApi(request, response, url) {
       return sendJson(response, 409, { error: `当前仍有 ${material.quantity} ${material.unit} 库存，不能直接更改单位；请先将库存调整为 0` });
     }
     Object.assign(material, { name, category, spec, unit, safetyStock, expiryWarningDays, positionCodeHelp, usageContextHelp, updatedAt: new Date().toISOString() });
-    configureMaterialTracking(store, material, trackingMode, user, String(input.initialStatusId ?? ''), input.migrateQuantity === true);
+    configureMaterialTracking(store, material, trackingMode, user, String(input.initialStatusId ?? ''));
     material.updatedAt = new Date().toISOString();
     await writeStore({ operation: 'syncStore', store });
     return sendJson(response, 200, { material });
@@ -1988,7 +2198,7 @@ async function handleApi(request, response, url) {
   const materialStatusMatch = url.pathname.match(/^\/api\/materials\/([^/]+)\/status$/);
   if (materialStatusMatch && request.method === 'PATCH') {
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以管理耗材状态' });
-    const material = store.materials.find((candidate) => candidate.id === decodeURIComponent(materialStatusMatch[1]));
+    const material = store.materials.find((candidate) => candidate.id === decodePathSegment(materialStatusMatch[1]));
     if (!material) return sendJson(response, 404, { error: '耗材不存在' });
     const input = await readJsonBody(request);
     const status = ['active', 'archived'].includes(input.status) ? input.status : null;
@@ -2004,7 +2214,7 @@ async function handleApi(request, response, url) {
 
   if (materialActionMatch && request.method === 'DELETE') {
     if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以彻底删除耗材' });
-    const material = store.materials.find((candidate) => candidate.id === decodeURIComponent(materialActionMatch[1]));
+    const material = store.materials.find((candidate) => candidate.id === decodePathSegment(materialActionMatch[1]));
     if (!material) return sendJson(response, 404, { error: '耗材不存在' });
     if (material.quantity !== 0) return sendJson(response, 409, { error: '仍有库存的耗材不能彻底删除' });
     const unitIds = new Set(store.inventoryUnits.filter((unit) => unit.materialId === material.id).map((unit) => unit.id));
@@ -2045,7 +2255,7 @@ async function handleApi(request, response, url) {
   const inventoryStatusMatch = url.pathname.match(/^\/api\/inventory-statuses\/([^/]+)$/);
   if (inventoryStatusMatch && request.method === 'PATCH') {
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以维护库存状态' });
-    const status = store.inventoryStatuses.find((candidate) => candidate.id === decodeURIComponent(inventoryStatusMatch[1]));
+    const status = store.inventoryStatuses.find((candidate) => candidate.id === decodePathSegment(inventoryStatusMatch[1]));
     if (!status) return sendJson(response, 404, { error: '库存状态不存在' });
     const input = await readJsonBody(request);
     const name = String(input.name ?? status.name).trim();
@@ -2186,7 +2396,7 @@ async function handleApi(request, response, url) {
     const material = store.materials.find((candidate) => candidate.id === String(input.materialId ?? ''));
     if (!material) return sendJson(response, 404, { error: '耗材不存在' });
     if (!material.active) return sendJson(response, 409, { error: '已归档耗材不能新增库存单元，请先恢复' });
-    if (material.trackingMode !== 'tracked') return sendJson(response, 409, { error: '只有按批次 / 单件管理的耗材可以新增盒、批次或序列单元' });
+    if (material.trackingMode !== 'tracked') return sendJson(response, 409, { error: '只有按库存单元追踪的耗材可以新增盒、批次或序列单元' });
     const unitType = ['lot', 'container', 'position'].includes(input.unitType) ? input.unitType : material.trackingMode === 'tracked' ? 'container' : 'aggregate';
     const label = String(input.label ?? '').trim();
     const positionCode = String(input.positionCode ?? '').trim();
@@ -2241,42 +2451,9 @@ async function handleApi(request, response, url) {
     return sendJson(response, 201, { unit: inventoryUnitPayload(store, unit), material, summary: inventorySummary(store, material.id) });
   }
 
-  const inventoryUnitUpdateMatch = url.pathname.match(/^\/api\/inventory-units\/([^/]+)$/);
-  if (inventoryUnitUpdateMatch && request.method === 'PATCH') {
-    if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以补录库存单元信息' });
-    const unit = store.inventoryUnits.find((candidate) => candidate.id === decodeURIComponent(inventoryUnitUpdateMatch[1]));
-    if (!unit) return sendJson(response, 404, { error: '库存单元不存在' });
-    if (unit.unitType === 'aggregate') return sendJson(response, 409, { error: '按状态统计的总库存单元没有批次资料，不能单独补录' });
-    const material = store.materials.find((candidate) => candidate.id === unit.materialId);
-    if (!material) return sendJson(response, 404, { error: '库存单元对应的耗材不存在' });
-    const input = await readJsonBody(request);
-    const label = input.label === undefined ? unit.label : String(input.label ?? '').trim();
-    const positionCode = unit.positionCode;
-    const note = input.note === undefined ? unit.note : String(input.note ?? '').trim();
-    const capacity = input.capacity === undefined ? unit.capacity : Number(input.capacity);
-    let expiryDate;
-    try { expiryDate = input.expiryDate === undefined ? unit.expiryDate : normalizeExpiryDate(input.expiryDate); } catch (error) { return sendJson(response, 400, { error: error.message }); }
-    if (label.length > 80) return sendJson(response, 400, { error: '批次或盒标签不能超过 80 个字符' });
-    if (!label && !positionCode) return sendJson(response, 400, { error: '库存单元需要填写批次或盒标签' });
-    if (!Number.isFinite(capacity) || capacity < 0) return sendJson(response, 400, { error: '容量必须是大于或等于 0 的数字' });
-    const currentQuantity = totalForUnit(store, unit.id);
-    if (capacity > 0 && currentQuantity > capacity + 1e-9) return sendJson(response, 409, { error: `容量不能小于当前库存 ${currentQuantity}` });
-    if (note.length > 500) return sendJson(response, 400, { error: '库存单元备注不能超过 500 个字符' });
-    if (store.inventoryUnits.some((candidate) => candidate.id !== unit.id && candidate.materialId === unit.materialId && candidate.label === label && candidate.positionCode === positionCode)) {
-      return sendJson(response, 409, { error: '该耗材已存在同名库存单元，请使用不同的批次或盒标签' });
-    }
-    unit.label = label;
-    unit.capacity = capacity;
-    unit.expiryDate = expiryDate;
-    unit.note = note;
-    unit.updatedAt = new Date().toISOString();
-    await writeStore({ operation: 'syncStore', store });
-    return sendJson(response, 200, { unit: inventoryUnitPayload(store, unit), material, summary: inventorySummary(store, material.id) });
-  }
-
   const inventoryUnitOperationMatch = url.pathname.match(/^\/api\/inventory-units\/([^/]+)\/operation$/);
   if (inventoryUnitOperationMatch && request.method === 'POST') {
-    const unit = store.inventoryUnits.find((candidate) => candidate.id === decodeURIComponent(inventoryUnitOperationMatch[1]));
+    const unit = store.inventoryUnits.find((candidate) => candidate.id === decodePathSegment(inventoryUnitOperationMatch[1]));
     if (!unit) return sendJson(response, 404, { error: '库存单元不存在' });
     const material = store.materials.find((candidate) => candidate.id === unit.materialId);
     if (!material) return sendJson(response, 404, { error: '库存单元对应的耗材不存在' });
@@ -2303,7 +2480,7 @@ async function handleApi(request, response, url) {
     let targetPositionCode = '';
 
     if (isInbound) {
-      const expiry = inventoryExpiryInfo(unit.expiryDate);
+      const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
       if (expiry.status === 'expired') {
         return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit)}”已于 ${expiry.expiryDate} 过期，不能继续入库；请新建批次并填写新的有效期` });
       }
@@ -2337,9 +2514,9 @@ async function handleApi(request, response, url) {
       };
       sourceBalance = store.inventoryUnitBalances.find((balance) => balanceIdentity(balance) === balanceIdentity(fromIdentity));
       if (!sourceBalance || sourceBalance.quantity < quantity) return sendJson(response, 409, { error: `该明细只有 ${sourceBalance?.quantity ?? 0} ${material.unit}` });
-      const expiry = inventoryExpiryInfo(unit.expiryDate);
+      const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
       if (['use', 'out'].includes(operation) && expiry.status === 'expired') {
-        return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit, fromPositionCode)}”已于 ${expiry.expiryDate} 过期，不能作为正常领用使用或出库；如需退货、报废或危废移交，请改用“处置”操作` });
+        return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit, fromPositionCode)}”已于 ${expiry.expiryDate} 过期，不能继续使用或出库；请先登记处置或选择其他批次` });
       }
       if (fromPositionCode && (Math.abs(sourceBalance.quantity - 1) > 1e-9 || Math.abs(quantity - sourceBalance.quantity) > 1e-9)) {
         return sendJson(response, 409, { error: '按位置追踪的库存必须是一件且整条登记；旧数据异常请联系系统管理员处理' });
@@ -2375,7 +2552,7 @@ async function handleApi(request, response, url) {
         return sendJson(response, 403, { error: '该库存明细属于其他成员自用，不能登记' });
       }
       if (['use', 'out'].includes(operation) && !fromStatus.usable) return sendJson(response, 409, { error: '不可用库存不能登记使用，请选择处置或由管理员修正状态' });
-      if (operation === 'dispose' && fromStatus.usable && !canManageInventory(user) && expiry.status !== 'expired') return sendJson(response, 409, { error: '请先将状态改为不可用，再登记处置' });
+      if (operation === 'dispose' && fromStatus.usable && !canManageInventory(user)) return sendJson(response, 409, { error: '请先将状态改为不可用，再登记处置' });
       if (fromStatus.terminal && !canManageInventory(user) && operation !== 'dispose') return sendJson(response, 403, { error: '不可用状态只能由库存管理员修正或由成员处置' });
       if (['state_change', 'access_change', 'position_change'].includes(operation)
         && targetStatus.id === fromStatus.id
@@ -2443,7 +2620,7 @@ async function handleApi(request, response, url) {
   const inventoryUnitStatusMatch = url.pathname.match(/^\/api\/inventory-units\/([^/]+)\/status$/);
   if (inventoryUnitStatusMatch && request.method === 'PATCH') {
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以归档或恢复库存单元' });
-    const unit = store.inventoryUnits.find((candidate) => candidate.id === decodeURIComponent(inventoryUnitStatusMatch[1]));
+    const unit = store.inventoryUnits.find((candidate) => candidate.id === decodePathSegment(inventoryUnitStatusMatch[1]));
     if (!unit) return sendJson(response, 404, { error: '库存单元不存在' });
     if (unit.unitType === 'aggregate') return sendJson(response, 409, { error: '按状态统计的总库存单元不能单独归档' });
     const input = await readJsonBody(request);
@@ -2473,7 +2650,7 @@ async function handleApi(request, response, url) {
 
   const inventoryEventCorrectionMatch = url.pathname.match(/^\/api\/inventory-events\/([^/]+)\/correction$/);
   if (inventoryEventCorrectionMatch && request.method === 'POST') {
-    const original = store.inventoryEvents.find((event) => event.id === decodeURIComponent(inventoryEventCorrectionMatch[1]));
+    const original = store.inventoryEvents.find((event) => event.id === decodePathSegment(inventoryEventCorrectionMatch[1]));
     if (!original) return sendJson(response, 404, { error: '原始使用登记不存在' });
     if (original.userId !== user.id && user.role !== 'admin') return sendJson(response, 403, { error: '成员只能更正自己的使用登记；系统管理员可以更正全部登记' });
     if (original.eventType !== 'use' || original.correctionOfId) return sendJson(response, 409, { error: '只有原始使用登记可以更正' });
@@ -2511,7 +2688,7 @@ async function handleApi(request, response, url) {
 
   const transactionCorrectionMatch = url.pathname.match(/^\/api\/transactions\/([^/]+)\/correction$/);
   if (transactionCorrectionMatch && request.method === 'POST') {
-    const original = store.transactions.find((record) => record.id === decodeURIComponent(transactionCorrectionMatch[1]));
+    const original = store.transactions.find((record) => record.id === decodePathSegment(transactionCorrectionMatch[1]));
     if (!original) return sendJson(response, 404, { error: '原始登记不存在' });
     if (original.userId !== user.id && user.role !== 'admin') return sendJson(response, 403, { error: '成员只能更正自己的登记；系统管理员可以更正全部登记' });
     if (original.sourceType !== 'manual' || original.correctionOfId) return sendJson(response, 409, { error: '只有原始手工登记可以更正' });
@@ -2581,7 +2758,7 @@ async function handleApi(request, response, url) {
     if (newPassword.length < minimumPasswordLength) return sendJson(response, 400, { error: `新密码至少需要 ${minimumPasswordLength} 位` });
     if (newPassword.length > 128) return sendJson(response, 400, { error: '新密码不能超过 128 位' });
     Object.assign(user, hashPassword(newPassword));
-    clearSessionsForUser(user.id, parseCookies(request)[sessionCookieName]);
+    clearSessionsForUser(user.id, parseCookies(request.headers.cookie)[sessionCookieName]);
     await writeStore({ operation: 'syncStore', store });
     return sendJson(response, 200, { ok: true });
   }
@@ -2631,7 +2808,7 @@ async function handleApi(request, response, url) {
   const memberActionMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(reset-password|status|group))?$/);
   if (memberActionMatch && request.method !== 'GET') {
     if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理成员' });
-    const targetId = decodeURIComponent(memberActionMatch[1]);
+    const targetId = decodePathSegment(memberActionMatch[1]);
     const action = memberActionMatch[2] ?? '';
     const target = store.users.find((candidate) => candidate.id === targetId);
     if (!target) return sendJson(response, 404, { error: '成员不存在' });
@@ -2745,17 +2922,38 @@ async function sendStaticFile(request, response, filePath) {
     'Cache-Control': cached.cacheControl,
     ETag: cached.etag,
   };
-  if (request.headers['if-none-match'] === cached.etag) {
-    response.writeHead(304, headers);
-    return response.end();
+  if (fineOAuthCentralStart && cached.contentType.startsWith('text/html') && sharedPostgresRuntime?.resolveTeamSlugFromHost(request)) {
+    headers['Content-Security-Policy'] = securityHeaders['Content-Security-Policy']
+      .replace("form-action 'self'", "form-action 'self' https://okklab.com https://id.okkfine.com");
+    headers['Referrer-Policy'] = 'strict-origin';
   }
-  response.writeHead(200, headers);
-  if (request.method === 'HEAD') return response.end();
-  response.end(cached.body);
+  if (!responseCanWrite(response)) return false;
+  try {
+    if (request.headers['if-none-match'] === cached.etag) {
+      response.writeHead(304, headers);
+      response.end();
+      return true;
+    }
+    response.writeHead(200, headers);
+    if (request.method === 'HEAD') { response.end(); return true; }
+    response.end(cached.body);
+    return true;
+  } catch (error) {
+    if (isResponseClosedError(error)) return false;
+    throw error;
+  }
 }
 
 async function serveStatic(request, response, url) {
-  let requestedPath = decodeURIComponent(url.pathname);
+  let requestedPath;
+  try {
+    requestedPath = decodeURIComponent(url.pathname);
+  } catch {
+    return sendJson(response, 400, { error: '请求路径无效' });
+  }
+  if (/[\u0000-\u001f\u007f]/.test(requestedPath)) {
+    return sendJson(response, 400, { error: '请求路径无效' });
+  }
   if (requestedPath === '/') requestedPath = '/index.html';
   const resolvedPath = path.resolve(distDir, `.${requestedPath}`);
   if (!resolvedPath.startsWith(`${distDir}${path.sep}`)) return sendJson(response, 403, { error: '禁止访问' });
@@ -2771,6 +2969,7 @@ async function serveStatic(request, response, url) {
 
 storage = await openStorage({ dataDir, createDefaultStore, normalizeStore, busyTimeoutMs: sqliteBusyTimeoutMs });
 await readStore();
+sharedPostgresRuntime = await openHostedRuntime({ environment: process.env, checkFineSession });
 function enqueueMutation(task) {
   const result = mutationQueue.then(task, task);
   mutationQueue = result.catch(() => undefined);
@@ -2779,7 +2978,12 @@ function enqueueMutation(task) {
 
 function auditEntitySnapshot(type, value) {
   if (!value) return null;
-  if (type === 'settings') return { appName: value.appName, labName: value.labName, customIcon: Boolean(value.brandIcon) };
+  if (type === 'settings') return {
+    appName: value.appName,
+    labName: value.labName,
+    customIcon: Boolean(value.brandIcon),
+    alertPreferences: { ...(value.alertPreferences ?? defaultSettings.alertPreferences) },
+  };
   if (type === 'group') return { id: value.id, name: value.name, isDefault: Boolean(value.isDefault) };
   if (type === 'tag') return { id: value.id, name: value.name };
   if (type === 'user') return {
@@ -2787,8 +2991,9 @@ function auditEntitySnapshot(type, value) {
     groupId: value.groupId, tagIds: value.tagIds ?? [], active: Boolean(value.active), isOwner: Boolean(value.isOwner),
   };
   if (type === 'material') return {
-    id: value.id, name: value.name, category: value.category, safetyStock: value.safetyStock, unit: value.unit,
-    spec: value.spec, expiryWarningDays: value.expiryWarningDays ?? EXPIRY_WARNING_DAYS, trackingMode: value.trackingMode, positionCodeHelp: value.positionCodeHelp ?? '',
+    id: value.id, name: value.name, category: value.category, safetyStock: value.safetyStock,
+    expiryWarningDays: value.expiryWarningDays, unit: value.unit,
+    spec: value.spec, trackingMode: value.trackingMode, positionCodeHelp: value.positionCodeHelp ?? '',
     usageContextHelp: value.usageContextHelp ?? '', active: Boolean(value.active),
   };
   if (type === 'inventory_status') return {
@@ -2797,7 +3002,7 @@ function auditEntitySnapshot(type, value) {
   };
   if (type === 'inventory_unit') return {
     id: value.id, materialId: value.materialId, unitType: value.unitType, label: value.label,
-    positionCode: value.positionCode, capacity: value.capacity, expiryDate: value.expiryDate ?? '', note: value.note ?? '', active: Boolean(value.active),
+    positionCode: value.positionCode, capacity: value.capacity, note: value.note ?? '', active: Boolean(value.active),
   };
   return auditSnapshot(value);
 }
@@ -2826,39 +3031,38 @@ function captureManagementAudit(request, url) {
 
   if (pathName === '/api/settings' && method === 'PATCH') descriptor = { action: 'settings.update', targetType: 'settings', targetId: '1' };
   else if (pathName === '/api/groups' && method === 'POST') descriptor = { action: 'group.create', targetType: 'group' };
-  else if (match(/^\/api\/groups\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'group.update', targetType: 'group', targetId: decodeURIComponent(match(/^\/api\/groups\/([^/]+)$/)[1]) };
-  else if (match(/^\/api\/groups\/([^/]+)$/) && method === 'DELETE') descriptor = { action: 'group.delete', targetType: 'group', targetId: decodeURIComponent(match(/^\/api\/groups\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/groups\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'group.update', targetType: 'group', targetId: decodePathSegment(match(/^\/api\/groups\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/groups\/([^/]+)$/) && method === 'DELETE') descriptor = { action: 'group.delete', targetType: 'group', targetId: decodePathSegment(match(/^\/api\/groups\/([^/]+)$/)[1]) };
   else if (pathName === '/api/tags' && method === 'POST') descriptor = { action: 'tag.create', targetType: 'tag' };
-  else if (match(/^\/api\/tags\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'tag.update', targetType: 'tag', targetId: decodeURIComponent(match(/^\/api\/tags\/([^/]+)$/)[1]) };
-  else if (match(/^\/api\/tags\/([^/]+)$/) && method === 'DELETE') descriptor = { action: 'tag.delete', targetType: 'tag', targetId: decodeURIComponent(match(/^\/api\/tags\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/tags\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'tag.update', targetType: 'tag', targetId: decodePathSegment(match(/^\/api\/tags\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/tags\/([^/]+)$/) && method === 'DELETE') descriptor = { action: 'tag.delete', targetType: 'tag', targetId: decodePathSegment(match(/^\/api\/tags\/([^/]+)$/)[1]) };
   else if (pathName === '/api/materials' && method === 'POST') descriptor = { action: 'material.create', targetType: 'material' };
-  else if (match(/^\/api\/materials\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'material.update', targetType: 'material', targetId: decodeURIComponent(match(/^\/api\/materials\/([^/]+)$/)[1]) };
-  else if (match(/^\/api\/materials\/([^/]+)$/) && method === 'DELETE') descriptor = { action: 'material.delete', targetType: 'material', targetId: decodeURIComponent(match(/^\/api\/materials\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/materials\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'material.update', targetType: 'material', targetId: decodePathSegment(match(/^\/api\/materials\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/materials\/([^/]+)$/) && method === 'DELETE') descriptor = { action: 'material.delete', targetType: 'material', targetId: decodePathSegment(match(/^\/api\/materials\/([^/]+)$/)[1]) };
   else if (match(/^\/api\/materials\/([^/]+)\/status$/) && method === 'PATCH') descriptor = {
     action: input.status === 'active' ? 'material.restore' : 'material.archive', targetType: 'material',
-    targetId: decodeURIComponent(match(/^\/api\/materials\/([^/]+)\/status$/)[1]),
+    targetId: decodePathSegment(match(/^\/api\/materials\/([^/]+)\/status$/)[1]),
   };
   else if (pathName === '/api/inventory-statuses' && method === 'POST') descriptor = { action: 'inventory_status.create', targetType: 'inventory_status' };
-  else if (match(/^\/api\/inventory-statuses\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'inventory_status.update', targetType: 'inventory_status', targetId: decodeURIComponent(match(/^\/api\/inventory-statuses\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/inventory-statuses\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'inventory_status.update', targetType: 'inventory_status', targetId: decodePathSegment(match(/^\/api\/inventory-statuses\/([^/]+)$/)[1]) };
   else if (pathName === '/api/inventory-units' && method === 'POST') descriptor = { action: 'inventory_unit.create', targetType: 'inventory_unit' };
-  else if (match(/^\/api\/inventory-units\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'inventory_unit.update', targetType: 'inventory_unit', targetId: decodeURIComponent(match(/^\/api\/inventory-units\/([^/]+)$/)[1]) };
   else if (match(/^\/api\/inventory-units\/([^/]+)\/status$/) && method === 'PATCH') descriptor = {
     action: input.status === 'active' ? 'inventory_unit.restore' : 'inventory_unit.archive', targetType: 'inventory_unit',
-    targetId: decodeURIComponent(match(/^\/api\/inventory-units\/([^/]+)\/status$/)[1]),
+    targetId: decodePathSegment(match(/^\/api\/inventory-units\/([^/]+)\/status$/)[1]),
   };
   else if (pathName === '/api/inventory-anomalies/position/resolve' && method === 'POST') descriptor = {
     action: 'inventory_anomaly.resolve', targetType: 'inventory_anomaly', targetId: String(input.inventoryUnitId ?? ''),
     specialBefore: { inventoryUnitId: input.inventoryUnitId, fromPositionCode: input.fromPositionCode, toPositionCode: input.toPositionCode },
   };
   else if (pathName === '/api/users' && method === 'POST') descriptor = { action: 'user.create', targetType: 'user' };
-  else if (match(/^\/api\/users\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'user.update', targetType: 'user', targetId: decodeURIComponent(match(/^\/api\/users\/([^/]+)$/)[1]) };
-  else if (match(/^\/api\/users\/([^/]+)$/) && method === 'DELETE') descriptor = { action: 'user.delete', targetType: 'user', targetId: decodeURIComponent(match(/^\/api\/users\/([^/]+)$/)[1]) };
-  else if (match(/^\/api\/users\/([^/]+)\/reset-password$/) && method === 'POST') descriptor = { action: 'user.password_reset', targetType: 'user', targetId: decodeURIComponent(match(/^\/api\/users\/([^/]+)\/reset-password$/)[1]), suppressSnapshots: true };
-  else if (match(/^\/api\/users\/([^/]+)\/status$/) && method === 'PATCH') descriptor = { action: input.active ? 'user.enable' : 'user.disable', targetType: 'user', targetId: decodeURIComponent(match(/^\/api\/users\/([^/]+)\/status$/)[1]) };
-  else if (match(/^\/api\/users\/([^/]+)\/group$/) && method === 'PATCH') descriptor = { action: 'user.group_change', targetType: 'user', targetId: decodeURIComponent(match(/^\/api\/users\/([^/]+)\/group$/)[1]) };
+  else if (match(/^\/api\/users\/([^/]+)$/) && method === 'PATCH') descriptor = { action: 'user.update', targetType: 'user', targetId: decodePathSegment(match(/^\/api\/users\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/users\/([^/]+)$/) && method === 'DELETE') descriptor = { action: 'user.delete', targetType: 'user', targetId: decodePathSegment(match(/^\/api\/users\/([^/]+)$/)[1]) };
+  else if (match(/^\/api\/users\/([^/]+)\/reset-password$/) && method === 'POST') descriptor = { action: 'user.password_reset', targetType: 'user', targetId: decodePathSegment(match(/^\/api\/users\/([^/]+)\/reset-password$/)[1]), suppressSnapshots: true };
+  else if (match(/^\/api\/users\/([^/]+)\/status$/) && method === 'PATCH') descriptor = { action: input.active ? 'user.enable' : 'user.disable', targetType: 'user', targetId: decodePathSegment(match(/^\/api\/users\/([^/]+)\/status$/)[1]) };
+  else if (match(/^\/api\/users\/([^/]+)\/group$/) && method === 'PATCH') descriptor = { action: 'user.group_change', targetType: 'user', targetId: decodePathSegment(match(/^\/api\/users\/([^/]+)\/group$/)[1]) };
   else if (pathName === '/api/owner/transfer' && method === 'POST') descriptor = { action: 'owner.transfer', targetType: 'user', targetId: String(input.targetUserId ?? '') };
   else if (pathName === '/api/password' && method === 'POST') descriptor = { action: 'account.password_change', targetType: 'user', targetId: actor.id, suppressSnapshots: true };
-  else if (pathName === '/api/profile' && method === 'PATCH' && isSystemAdmin(actor)) descriptor = { action: 'user.profile_update', targetType: 'user', targetId: actor.id };
+  else if (pathName === '/api/profile' && method === 'PATCH') descriptor = { action: 'user.profile_update', targetType: 'user', targetId: actor.id };
   else if (pathName === '/api/admin/database-restore/authorize' && method === 'POST') descriptor = { action: 'database.restore_authorize', targetType: 'database', targetId: 'primary', suppressSnapshots: true };
   if (!descriptor) return null;
 
@@ -2876,9 +3080,9 @@ const auditActionLabels = Object.freeze({
   'settings.update': '修改实验室与品牌设置', 'group.create': '新增组织分组', 'group.update': '修改组织分组', 'group.delete': '删除组织分组',
   'tag.create': '新增成员标签', 'tag.update': '修改成员标签', 'tag.delete': '删除成员标签',
   'material.create': '新增耗材档案', 'material.update': '修改耗材档案', 'material.archive': '归档耗材档案', 'material.restore': '恢复耗材档案', 'material.delete': '永久删除耗材档案',
-  'inventory_status.create': '新增库存状态', 'inventory_status.update': '修改库存状态', 'inventory_unit.create': '新增库存单元', 'inventory_unit.update': '补录库存单元信息', 'inventory_unit.archive': '归档库存单元', 'inventory_unit.restore': '恢复库存单元',
+  'inventory_status.create': '新增库存状态', 'inventory_status.update': '修改库存状态', 'inventory_unit.create': '新增库存单元', 'inventory_unit.archive': '归档库存单元', 'inventory_unit.restore': '恢复库存单元',
   'inventory_anomaly.resolve': '修复库存位置异常', 'user.create': '新增成员账号', 'user.update': '修改成员账号', 'user.delete': '删除成员账号',
-  'user.password_reset': '重置成员密码', 'user.enable': '启用成员账号', 'user.disable': '停用成员账号', 'user.group_change': '调整成员分组', 'user.profile_update': '修改管理员个人资料',
+  'user.password_reset': '重置成员密码', 'user.enable': '启用成员账号', 'user.disable': '停用成员账号', 'user.group_change': '调整成员分组', 'user.profile_update': '修改个人资料',
   'owner.transfer': '转移系统所有权', 'account.password_change': '修改自己的密码', 'database.restore_authorize': '授权数据库恢复',
   'database.backup_download': '下载数据库备份', 'database.restore': '恢复主数据库',
   'stocktake.create': '创建盘点任务', 'stocktake.count_update': '登记盘点数量', 'stocktake.complete': '完成盘点任务', 'stocktake.cancel': '取消盘点任务',
@@ -2908,11 +3112,154 @@ async function finalizeManagementAudit(request, _url, context, payload) {
   });
 }
 
+function hasRequestHeader(headers, name) {
+  const wanted = String(name).toLowerCase();
+  return Object.keys(headers ?? {}).some((candidate) => candidate.toLowerCase() === wanted);
+}
+
+function hasSharedSelector(request, url, kind) {
+  if (kind === 'slug') {
+    return hasRequestHeader(request?.headers, 'x-okk-team-slug')
+      || url.searchParams.has('teamSlug') || url.searchParams.has('team_slug');
+  }
+  return hasRequestHeader(request?.headers, 'x-okk-team-id')
+    || url.searchParams.has('teamId') || url.searchParams.has('team_id');
+}
+
+function sharedHostApiPath(pathname) {
+  const value = String(pathname ?? '');
+  if (!value.startsWith('/api/') || value.startsWith('/api/shared/')) return null;
+  if (['/api/health', '/api/public-settings'].includes(value)) return null;
+  if (value === '/api/admin/maintenance-status') return '/api/shared/admin/maintenance-status';
+  const roots = [
+    '/api/bootstrap', '/api/settings', '/api/brand-icon', '/api/materials', '/api/transactions', '/api/import',
+    '/api/inventory-statuses', '/api/inventory-units', '/api/inventory-events',
+    '/api/inventory-anomalies', '/api/stocktakes', '/api/audit-logs',
+    '/api/groups', '/api/tags', '/api/users', '/api/profile', '/api/password', '/api/local-auth',
+  ];
+  if (!roots.some((root) => value === root || value.startsWith(`${root}/`))) return null;
+  return `/api/shared${value.slice(4)}`;
+}
+
 const server = createServer(async (request, response) => {
   try {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host ?? `${host}:${port}`}`);
+    const url = parseRequestUrl(request);
+    if (url.pathname === '/auth/fine/start' && request.method === 'GET') {
+      return sendFineOAuthLogin(response, request);
+    }
+    if (url.pathname === '/auth/fine/callback' && request.method === 'GET') {
+      return await handleFineOAuthCallback(request, response, url);
+    }
+    if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
+      if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
+      return await handleFineOAuthLogout(request, response);
+    }
+    if (url.pathname === '/api/auth/status' && request.method === 'GET') {
+      const localHostSlug = sharedPostgresRuntime?.resolveTeamSlugFromHost(request) ?? '';
+      if (localHostSlug && ['lab', 'either'].includes(sharedPostgresRuntime?.localAuthMode)) {
+        const localToken = cookieValue(request, sharedPostgresRuntime.localAuthCookieName);
+        const status = await sharedPostgresRuntime.localAuthStatus({
+          teamSlug: localHostSlug,
+          token: localToken,
+        });
+        return sendJson(response, 200, {
+          enabled: true,
+          authenticated: status.authenticated || (sharedPostgresRuntime.localAuthMode === 'either' && !localToken && await hasFineSession(request)),
+          user: status.user,
+        });
+      }
+      return sendJson(response, 200, {
+        enabled: fineOAuthEnabled,
+        authenticated: await hasFineSession(request),
+      });
+    }
+    const authRequest = fineOAuthBearerRequest(request);
+    const hostTeamSlug = sharedPostgresRuntime?.resolveTeamSlugFromHost(authRequest) ?? '';
+    if (hostTeamSlug && ['lab', 'either'].includes(sharedPostgresRuntime?.localAuthMode)
+      && url.pathname === '/api/login' && request.method === 'POST') {
+      const input = await readJsonBody(request);
+      const attempt = loginAttemptState(request, input.username, hostTeamSlug);
+      if (attempt.limited) {
+        return sendJson(response, 429, { error: '登录尝试过多，请 15 分钟后再试' }, { 'Retry-After': String(attempt.retryAfterSeconds) });
+      }
+      const password = String(input.password ?? '');
+      if (password.length > 128) {
+        loginProtection.recordFailure(attempt);
+        return sendJson(response, 401, { error: '账号或密码不正确' });
+      }
+      const result = await sharedPostgresRuntime.localLogin({
+        teamSlug: hostTeamSlug,
+        username: String(input.username ?? '').trim(),
+        password,
+        sourceIp: clientAddress(request),
+        userAgent: String(request.headers['user-agent'] ?? '').slice(0, 500),
+      });
+      if (!result) {
+        loginProtection.recordFailure(attempt);
+        return sendJson(response, 401, { error: '账号或密码不正确' });
+      }
+      loginProtection.resetAccount(attempt);
+      const maxAge = Math.max(1, Math.floor((result.expiresAt.getTime() - Date.now()) / 1000));
+      return sendJson(response, 200, { user: result.user }, {
+        'Set-Cookie': `${sharedPostgresRuntime.localAuthCookieName}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secureCookieSuffix(request)}`,
+      });
+    }
+    if (hostTeamSlug && ['lab', 'either'].includes(sharedPostgresRuntime?.localAuthMode)
+      && url.pathname === '/api/logout' && request.method === 'POST') {
+      if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
+      const localToken = cookieValue(request, sharedPostgresRuntime.localAuthCookieName);
+      await sharedPostgresRuntime.localLogout({ teamSlug: hostTeamSlug, token: localToken });
+      const clearCookies = [`${sharedPostgresRuntime.localAuthCookieName}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureCookieSuffix(request)}`];
+      const { cookies, complete } = await endFineSession(request);
+      return sendJson(response, 200, { ok: true, revocationComplete: complete }, { 'Set-Cookie': [...clearCookies, ...cookies] });
+    }
+    if (hostTeamSlug && url.pathname === '/api/health' && request.method === 'GET') {
+      return handleApi(request, response, url);
+    }
+    const mappedSharedPath = hostTeamSlug ? sharedHostApiPath(url.pathname) : null;
+    if (url.pathname.startsWith('/api/shared/') || mappedSharedPath) {
+      if (!sharedPostgresRuntime) return sendJson(response, 404, { error: '共享库存入口未启用' });
+      const mutatesSharedState = ['POST', 'PATCH', 'DELETE'].includes(request.method ?? '');
+      if (mutatesSharedState && !allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
+      const body = mutatesSharedState ? await readJsonBody(request) : {};
+      const sharedUrl = mappedSharedPath ? new URL(`${mappedSharedPath}${url.search}`, url) : url;
+      const hasTeamId = hasSharedSelector(authRequest, sharedUrl, 'id');
+      const hasTeamSlug = hasSharedSelector(authRequest, sharedUrl, 'slug');
+      if (hasTeamId && hasTeamSlug) return sendJson(response, 400, { error: '团队标识只能使用一种格式' });
+      const bootstrapAuthMode = url.pathname.includes('/local-auth/') ? 'fine' : undefined;
+      const routedRequest = mappedSharedPath ? Object.create(authRequest) : authRequest;
+      if (mappedSharedPath) routedRequest.url = `${sharedUrl.pathname}${sharedUrl.search}`;
+      let result;
+      if (hasTeamSlug) {
+        const teamSlug = sharedPostgresRuntime.resolveTeamSlug(routedRequest, sharedUrl);
+        if (hostTeamSlug && hostTeamSlug !== teamSlug) {
+          return sendJson(response, 400, { error: '团队域名与请求中的团队标识不一致' });
+        }
+        result = await sharedPostgresRuntime.handle(routedRequest, { teamSlug, body, trustProxy, authMode: bootstrapAuthMode });
+      } else if (hostTeamSlug) {
+        result = await sharedPostgresRuntime.handle(routedRequest, { teamSlug: hostTeamSlug, body, trustProxy, authMode: bootstrapAuthMode });
+      } else {
+        result = await sharedPostgresRuntime.handle(routedRequest, {
+          teamId: sharedPostgresRuntime.resolveTeamId(routedRequest, sharedUrl), body, trustProxy, authMode: bootstrapAuthMode,
+        });
+      }
+      if (Buffer.isBuffer(result.body)) {
+        return sendBytes(request, response, result.status, result.body, result.headers);
+      }
+      const responseHeaders = { ...(result.headers ?? {}) };
+      if (result.body?.reauthenticate === true) {
+        responseHeaders['Set-Cookie'] = sharedPostgresRuntime.localAuthCookieName + '=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' + secureCookieSuffix(request);
+      }
+      return sendJson(response, result.status, result.body, responseHeaders);
+    }
+    if (hostTeamSlug && url.pathname.startsWith('/api/')) {
+      return sendJson(response, 404, { error: '该 OKK Lab 子域只提供共享 PostgreSQL 工作台接口' });
+    }
     if (maintenanceMode && url.pathname !== '/api/health') {
       return sendJson(response, 503, { error: '系统正在恢复数据库，请稍后重试' }, { 'Retry-After': '5' });
+    }
+    if (instanceEntitlementExpired() && url.pathname !== '/api/health') {
+      return sendJson(response, 402, { error: '该库存实例已到期，请联系管理员续期' }, { 'Cache-Control': 'no-store' });
     }
     if (url.pathname === '/api/admin/database-backup' && request.method === 'GET') {
       return await enqueueMutation(() => handleDatabaseBackup(request, response));
@@ -2961,13 +3308,22 @@ const server = createServer(async (request, response) => {
     else if (request.method === 'GET' || request.method === 'HEAD') await serveStatic(request, response, url);
     else sendJson(response, 405, { error: '请求方法不支持' });
   } catch (error) {
+    if (isResponseClosedError(error)) return;
     console.error(error);
+    if (!responseCanWrite(response)) return;
     if (isDatabaseBusy(error)) {
       return sendJson(response, 503, { error: '当前登记较多，数据库正在处理其他提交；本次操作未保存，请稍后重试' }, { 'Retry-After': '2' });
     }
     sendJson(response, error.statusCode ?? 500, { error: error.statusCode ? error.message : '服务器内部错误' });
   }
 });
+
+// Keep the public HTTP boundary explicit instead of inheriting Node defaults.
+// The request timeout still allows the supported database upload limit while
+// preventing a slow client from holding a connection forever.
+server.requestTimeout = requestTimeoutMs;
+server.headersTimeout = headersTimeoutMs;
+server.keepAliveTimeout = keepAliveTimeoutMs;
 
 const auditTargetTypes = new Set(['settings', 'group', 'tag', 'user', 'material', 'inventory_status', 'inventory_unit', 'inventory_anomaly', 'stocktake', 'database']);
 const auditSensitiveKey = /password|passwordHash|salt|token|session|brandIcon|database|backup|body|file/i;
@@ -3070,9 +3426,10 @@ function shutdown(signal) {
     process.exit(1);
   }, 15_000);
   forceExit.unref();
-  server.close(() => {
+  server.close(async () => {
     clearTimeout(forceExit);
     try { storage.close(); } catch (error) { console.error(error); }
+    try { await sharedPostgresRuntime?.close(); } catch (error) { console.error(error); }
     process.exit(0);
   });
 }

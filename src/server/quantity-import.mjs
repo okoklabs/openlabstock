@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_EXPIRY_WARNING_DAYS } from './inventory-expiry.mjs';
 
 export function normalizedMaterialName(value) {
   return String(value ?? '')
@@ -63,7 +64,8 @@ export function planQuantityImport({ rows, materials, user, group, occurredAt = 
       updatedAt: occurredAt,
     } : {
       id: createId(), name: raw.name, category: raw.category || '未分类', quantity: raw.quantity,
-      safetyStock: raw.safetyStock, unit: raw.unit || '件', spec: raw.spec, trackingMode: 'quantity',
+      safetyStock: raw.safetyStock, expiryWarningDays: DEFAULT_EXPIRY_WARNING_DAYS,
+      unit: raw.unit || '件', spec: raw.spec, trackingMode: 'quantity',
       positionCodeHelp: '', usageContextHelp: '', active: true, updatedAt: occurredAt,
     };
     materialChanges.push(material);

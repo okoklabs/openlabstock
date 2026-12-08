@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./public/icons/labstock-192-v1.png" alt="OpenLabStock logo" width="88" />
+  <img src="./public/icons/openlabstock-192-v1.png" alt="OpenLabStock logo" width="88" />
   <h1>OpenLabStock</h1>
   <h2>Inventory that keeps up with the laboratory bench</h2>
   <p>Manage ordinary consumables and track high-value or reusable lab items in the same workspace, with checkouts, QR registration, stocktakes, and item history.</p>
@@ -8,10 +8,9 @@
   <p>
     <a href="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml"><img src="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml/badge.svg" alt="Quality workflow" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-0b7a63" alt="AGPL-3.0-only license" /></a>
-    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.23.4-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.23.4 or newer" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.12 or newer" />
     <img src="https://img.shields.io/badge/status-public_preview-e6a23c" alt="Public preview status" />
   </p>
-  <p><a href="#quick-start"><strong>Quick start</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases"><strong>Releases</strong></a> · <a href="./DEPLOYMENT.md"><strong>Deployment</strong></a> · <a href="./CONTRIBUTING.md"><strong>Contributing</strong></a></p>
 </div>
 
 ## Deployment options
@@ -69,6 +68,8 @@ QR codes bind immutable material or inventory-unit UUIDs rather than editable na
 
 Teams can begin with ordinary quantity inventory and enable state or unit tracking only where physical traceability is worth the effort.
 
+Expiry dates are optional per inventory unit. Each material has its own advance-warning window, defaulting to 30 days; units without an expiry date never generate expiry alerts. Expired quantity remains traceable but is excluded from usable stock and cannot be received, used, or checked out until it is disposed of or corrected by an administrator.
+
 ### When is item-level tracking worth the effort?
 
 Use item or lot tracking when at least one of these conditions applies:
@@ -111,18 +112,15 @@ OpenLabStock currently targets a single laboratory or organization. It is not in
 
 ## Quick start
 
-Choose a target first. End users do not need to run tests or production dependency audits before trying the application; those commands belong to development and release gates.
-
-### Local trial
-
-Requirements: Node.js `>=22.23.4` and the repository-declared pnpm version. These commands build and start a local demo instance:
+Requirements: Node.js `>=22.12.0` and the repository-declared pnpm version.
 
 ```bash
 git clone https://github.com/okoklabs/openlabstock.git
 cd openlabstock
-corepack enable
-pnpm install --frozen-lockfile
-pnpm run dev
+corepack pnpm install --frozen-lockfile
+corepack pnpm run verify:quick
+corepack pnpm run build
+corepack pnpm run start
 ```
 
 Open <http://127.0.0.1:4388/>. A local non-production database includes two demonstration accounts:
@@ -130,54 +128,71 @@ Open <http://127.0.0.1:4388/>. A local non-production database includes two demo
 - System owner: `admin` / `admin123`
 - Member: `student` / `demo123`
 
-Production mode never creates these demo credentials. Runtime data defaults to the Git-ignored `data/` directory.
-
-### Single-host production
-
-For a Linux server, use the single-instance Docker route. For production, download the matching production archive and manifest from [GitHub Releases](https://github.com/okoklabs/openlabstock/releases), verify the SHA-256, and extract the fixed version instead of deploying `main` or a working branch. See [`DEPLOYMENT.md`](./DEPLOYMENT.md#获取固定版本) for the complete download and verification commands:
-
-```bash
-sudo install -d -m 755 /opt/openlabstock-docker
-sudo tar -xzf OpenLabStock-production-YYYYMMDD-rN.tar.gz -C /opt/openlabstock-docker
-cd /opt/openlabstock-docker
-sudo bash deploy/docker/openlabstock.sh init
-```
-
-After the script prints the initial `admin` password, sign in and change it immediately. Operators with an existing systemd service, reverse proxy, or manual directory policy should use the systemd route in [`DEPLOYMENT.md`](./DEPLOYMENT.md).
-
-### Choose an installation path
-
-| Goal | Recommended entry | Best for |
-| --- | --- | --- |
-| Local trial or development | The `pnpm run dev` path above | Exploring the workflow or changing code |
-| One Linux server | [`deploy/docker/README.md`](./deploy/docker/README.md) and Docker `init` | Teams that want generated initial credentials, persistent volumes, and scripted updates/rollback |
-| Existing systemd and reverse proxy | [`DEPLOYMENT.md`](./DEPLOYMENT.md) and [`deploy/systemd/README.md`](./deploy/systemd/README.md) | Operators who keep the application, SQLite data, and backups separate |
-
-The project is still a public preview; move to a stable release after a clean Linux installation, upgrade, backup, restore, and rollback rehearsal has passed. Production should use a fixed GitHub Release artifact and SHA-256 manifest, not an arbitrary working branch.
+Production mode never creates these demo credentials. A first production start requires an independent owner password through the documented environment variable.
 
 ## Deployment and verification
 
 - [Deployment overview](./DEPLOYMENT.md)
 - [Docker deployment](./deploy/docker/README.md)
+- [Windows operations wizard](./deploy/windows/README.md): double-click `OpenLabStock-Operations.cmd` in the repository root.
 - [Production package contract](./deploy/PRODUCTION.md)
-- [Documentation map](./docs/DOCUMENTATION.md)
+- [AI / maintainer handoff backup](./docs/HANDOFF_BACKUP.md)
+- [Release and naming convention](./docs/RELEASE_NAMING.md)
+- [Instance management and scaling](./docs/INSTANCE_MANAGEMENT_AND_SCALE.md)
+- [Public repository publishing](./docs/PUBLIC_PUBLISH.md)
 - [System architecture](./docs/BUILD_ARCHITECTURE.md)
 - [Inventory tracking model](./docs/INVENTORY_TRACKING.md)
 - [QR workflow](./docs/QR_CODE_WORKFLOW.md)
 
+For contributors, the repository also provides one cross-platform workflow entry point. On Windows, double-click `OpenLabStock-Developer.cmd`; if dependencies are not installed yet, it runs `corepack pnpm install --frozen-lockfile` automatically. From a terminal use:
+
 ```bash
-pnpm run verify:auto     # Select the smallest sufficient gate from the actual changes
-pnpm run verify:status   # Show reusable evidence before a release
-pnpm run release:prepare -- --next # Bump, verify, package, and smoke-test
+corepack pnpm run developer                 # menu
+corepack pnpm run developer -- doctor       # check Node, Git, Corepack, and dependencies
+corepack pnpm run developer -- status       # versions and verification evidence
+corepack pnpm run developer -- check        # risk-based verification
+corepack pnpm run developer -- release      # bump, verify, and build a production package
+corepack pnpm run developer -- public-check # public-boundary scan
+corepack pnpm run developer -- handoff      # maintainer / AI handoff archive
 ```
 
-With no repository changes, `verify:auto` repeats nothing. Runtime changes rerun type checks, the build, and regression tests; license checks rerun only when dependency or license inputs change, and the production dependency audit is reused for 24 hours while dependencies remain unchanged. `release:prepare -- --next` increments the day's revision and creates both the archive and manifest; retry without `--next` after a failure.
+Choose one path for the task at hand; do not run every command for every change:
+
+| Goal | Shortest path |
+| --- | --- |
+| Daily code change | `corepack pnpm run developer -- check` |
+| Verified production package | `corepack pnpm run developer -- release` |
+| Review public contents | `corepack pnpm run developer -- public-check` or `public-prepare` |
+| Push a public sync branch | `corepack pnpm run developer -- public-publish --message "summary" --push --yes --ack-history-review` |
+| Tag the merged public release | `corepack pnpm run developer -- release-tag` |
+| Handoff or maintenance snapshot | `corepack pnpm run developer -- maintenance` |
+
+`public-check` and `public-prepare` are read-only. A public sync branch is created and pushed only when `public-publish` receives all explicit confirmation flags.
+
+`release` only creates a verified artifact. It does not upload, deploy, or push GitHub automatically. Public synchronization remains an explicit `public-publish` action. After that pull request is merged, `release-tag` verifies the public `main` version, every public source file, the local archive checksum, and the source fingerprint before it can push the one matching tag. Production updates use the operations wizard or `deploy/openlabstock.sh`.
+
+Production archives and manifests are written as a pair to the sibling `openlabstock-releases/` directory by default, keeping generated release files outside the source repository.
+
+The shortest safe release path has four explicit stages: run `release`, run `public-publish` and merge the GitHub pull request, run `release-tag` to tag that exact public `main` commit, then update production from the fixed release. The boundaries are intentional: repetitive checks are automated, while public review, tag creation, and production switching remain explicit approvals.
+
+When a production package already exists locally, pressing Enter at the wizard's package prompt reuses the newest matching archive and manifest. Type `BUILD` only when a new revision is actually needed.
+
+```bash
+corepack pnpm run verify:quick   # Public boundary, Astro types, and regression tests
+corepack pnpm run verify         # Full build, tests, audit, and release verification
+corepack pnpm run verify:auto    # Risk-based checks with reusable verification evidence
+corepack pnpm run verify:status  # Show worktree, HEAD, public-main, and local-tag versions
+corepack pnpm run check:docs     # Markdown local-link validation
+corepack pnpm run maintenance:all # One command for separate code-handoff and SQLite backups
+```
+
+On Windows, double-click `public-publish.cmd` to run the same audited public-sync workflow with a second confirmation. It never pushes the private `origin` remote or force-pushes.
 
 ## Project status and license
 
-OpenLabStock can be presented, demonstrated, and tested publicly as a **Public Preview**. The application is functional and regression-tested, but clean Linux installation, upgrade, backup, restore, rollback, and real-device checks are not all complete, so it should not yet be described as Stable or ready for critical production data without evaluation. Use synthetic data first and review the [roadmap](./ROADMAP.md) and [current tasks](./TODO.md). The CLA is an external-code-contribution and future commercial-relicensing gate; it does not prevent users from viewing, evaluating, or self-hosting the AGPL application.
+OpenLabStock is currently in public preview. The application is functional and regression-tested, while clean Linux deployment, restore/rollback exercises, and real-device mobile checks remain in progress. Review the [roadmap](./ROADMAP.md) and [current tasks](./TODO.md) before production planning.
 
-Source code is licensed under [GNU AGPL v3.0 only](./LICENSE), SPDX `AGPL-3.0-only`. Third-party components retain their own licenses; see [NOTICE](./NOTICE) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md). A separate commercial license is planned but is **not currently available**, and the draft [CLA](./CLA.md) is **not active**.
+Source code is licensed under [GNU AGPL v3.0 only](./LICENSE), SPDX `AGPL-3.0-only`. Third-party components retain their own licenses; see [NOTICE](./NOTICE) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md). A separate commercial license is planned but is **not currently available**. The [Individual CLA v1.0](./CLA.md) became active on 2026-09-03 for copyrightable external contributions; it does not itself sell a commercial license or cover contributions owned by an employer, school, or other organization.
 
 - [Contributing](./CONTRIBUTING.md)
 - [Security policy](./SECURITY.md)

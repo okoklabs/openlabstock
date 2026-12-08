@@ -9,7 +9,7 @@ export function encodeRecordCursor(cursor) {
   return cursor ? Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url') : '';
 }
 
-export function decodeRecordCursor(value) {
+export function decodeRecordCursor(value, { allowMicroseconds = false } = {}) {
   if (!value) return null;
   if (String(value).length > 500) throw badRequest('记录分页游标无效，请重新打开记录页');
   try {
@@ -17,7 +17,8 @@ export function decodeRecordCursor(value) {
     const occurredAt = String(cursor.occurredAt ?? '');
     const id = String(cursor.id ?? '');
     const sourceOrder = Number(cursor.sourceOrder);
-    if (!occurredAt || new Date(occurredAt).toISOString() !== occurredAt || ![1, 2].includes(sourceOrder) || !id || id.length > 200) {
+    const millisecondTime = allowMicroseconds ? occurredAt.replace(/(\.\d{3})\d{3}Z$/u, '$1Z') : occurredAt;
+    if (!occurredAt || new Date(occurredAt).toISOString() !== millisecondTime || ![1, 2].includes(sourceOrder) || !id || id.length > 200) {
       throw new Error('invalid');
     }
     return { occurredAt, sourceOrder, id };
@@ -26,7 +27,7 @@ export function decodeRecordCursor(value) {
   }
 }
 
-export function recordPageOptions(url, { userId, canViewAll }) {
+export function recordPageOptions(url, { userId, canViewAll, allowMicroseconds = false }) {
   const requestedPageSize = Number(url.searchParams.get('pageSize') ?? DEFAULT_RECORD_PAGE_SIZE);
   if (!Number.isInteger(requestedPageSize) || requestedPageSize < 1 || requestedPageSize > MAXIMUM_RECORD_PAGE_SIZE) {
     throw badRequest(`每页记录数必须是 1-${MAXIMUM_RECORD_PAGE_SIZE} 的整数`);
@@ -45,12 +46,22 @@ export function recordPageOptions(url, { userId, canViewAll }) {
       throw badRequest('记录时间范围无效');
     }
   }
+  const to = String(url.searchParams.get('to') ?? '');
+  if (to) {
+    try {
+      if (new Date(to).toISOString() !== to) throw new Error('invalid');
+    } catch {
+      throw badRequest('记录时间范围无效');
+    }
+  }
+  if (from && to && from > to) throw badRequest('记录起始时间不能晚于结束时间');
   return {
     pageSize: requestedPageSize,
     query,
     type,
     from,
+    to,
     userId: !canViewAll || scope === 'mine' ? userId : '',
-    cursor: decodeRecordCursor(url.searchParams.get('cursor')),
+    cursor: decodeRecordCursor(url.searchParams.get('cursor'), { allowMicroseconds }),
   };
 }

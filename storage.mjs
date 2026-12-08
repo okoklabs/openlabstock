@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 const DATABASE_FILE = 'labstock.sqlite';
 const LEGACY_FILE = 'store.json';
-export const CURRENT_SCHEMA_VERSION = 16;
+export const CURRENT_SCHEMA_VERSION = 17;
 const REQUIRED_TABLES = ['metadata', 'settings', 'groups', 'users', 'materials', 'transactions', 'sessions'];
 const ENHANCED_INVENTORY_TABLES = ['inventory_statuses', 'inventory_units', 'inventory_unit_balances', 'inventory_events'];
 
@@ -31,7 +31,10 @@ function createSchema(database) {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       app_name TEXT NOT NULL,
       lab_name TEXT NOT NULL,
-      brand_icon TEXT NOT NULL DEFAULT ''
+      brand_icon TEXT NOT NULL DEFAULT '',
+      show_out_of_stock_alerts INTEGER NOT NULL DEFAULT 1 CHECK (show_out_of_stock_alerts IN (0, 1)),
+      show_low_stock_alerts INTEGER NOT NULL DEFAULT 1 CHECK (show_low_stock_alerts IN (0, 1)),
+      show_expiry_alerts INTEGER NOT NULL DEFAULT 1 CHECK (show_expiry_alerts IN (0, 1))
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS groups (
@@ -67,9 +70,9 @@ function createSchema(database) {
       category TEXT NOT NULL,
       quantity REAL NOT NULL CHECK (quantity >= 0),
       safety_stock REAL NOT NULL CHECK (safety_stock >= 0),
+      expiry_warning_days INTEGER NOT NULL DEFAULT 30 CHECK (expiry_warning_days >= 0 AND expiry_warning_days <= 3650),
       unit TEXT NOT NULL,
       spec TEXT NOT NULL DEFAULT '',
-      expiry_warning_days INTEGER NOT NULL DEFAULT 30 CHECK (expiry_warning_days >= 0),
       tracking_mode TEXT NOT NULL DEFAULT 'quantity' CHECK (tracking_mode IN ('quantity', 'stateful', 'tracked')),
       position_code_help TEXT NOT NULL DEFAULT '',
       usage_context_help TEXT NOT NULL DEFAULT '',
@@ -302,6 +305,15 @@ function migrateSchema(database) {
   if (!userColumns.some((column) => column.name === 'note')) {
     database.exec("ALTER TABLE users ADD COLUMN note TEXT NOT NULL DEFAULT ''");
   }
+  const settingsColumns = database.prepare('PRAGMA table_info(settings)').all();
+  const settingsColumnMigrations = [
+    ['show_out_of_stock_alerts', "ALTER TABLE settings ADD COLUMN show_out_of_stock_alerts INTEGER NOT NULL DEFAULT 1 CHECK (show_out_of_stock_alerts IN (0, 1))"],
+    ['show_low_stock_alerts', "ALTER TABLE settings ADD COLUMN show_low_stock_alerts INTEGER NOT NULL DEFAULT 1 CHECK (show_low_stock_alerts IN (0, 1))"],
+    ['show_expiry_alerts', "ALTER TABLE settings ADD COLUMN show_expiry_alerts INTEGER NOT NULL DEFAULT 1 CHECK (show_expiry_alerts IN (0, 1))"],
+  ];
+  for (const [columnName, sql] of settingsColumnMigrations) {
+    if (!settingsColumns.some((column) => column.name === columnName)) database.exec(sql);
+  }
   const materialColumns = database.prepare('PRAGMA table_info(materials)').all();
   if (!materialColumns.some((column) => column.name === 'tracking_mode')) {
     database.exec("ALTER TABLE materials ADD COLUMN tracking_mode TEXT NOT NULL DEFAULT 'quantity' CHECK (tracking_mode IN ('quantity', 'stateful', 'tracked'))");
@@ -316,9 +328,8 @@ function migrateSchema(database) {
     database.exec("ALTER TABLE materials ADD COLUMN usage_context_help TEXT NOT NULL DEFAULT ''");
   }
   if (!materialColumns.some((column) => column.name === 'expiry_warning_days')) {
-    database.exec("ALTER TABLE materials ADD COLUMN expiry_warning_days INTEGER NOT NULL DEFAULT 30 CHECK (expiry_warning_days >= 0)");
+    database.exec('ALTER TABLE materials ADD COLUMN expiry_warning_days INTEGER NOT NULL DEFAULT 30 CHECK (expiry_warning_days >= 0 AND expiry_warning_days <= 3650)');
   }
-  database.exec('UPDATE materials SET expiry_warning_days = 30 WHERE expiry_warning_days IS NULL OR expiry_warning_days < 0');
   const inventoryUnitColumns = database.prepare('PRAGMA table_info(inventory_units)').all();
   if (inventoryUnitColumns.length && !inventoryUnitColumns.some((column) => column.name === 'expiry_date')) {
     database.exec("ALTER TABLE inventory_units ADD COLUMN expiry_date TEXT NOT NULL DEFAULT ''");
@@ -470,9 +481,6 @@ function migrateSchema(database) {
     SET source_type = 'inventory_adjustment'
     WHERE counterparty = 'Excel 批量导入';
   `);
-  if (previousSchemaVersion < 12) {
-    database.prepare("UPDATE settings SET app_name = 'OpenLabStock' WHERE app_name = 'SYSULab'").run();
-  }
   database.exec(`
     CREATE TABLE IF NOT EXISTS audit_logs (
       id TEXT PRIMARY KEY,
@@ -575,6 +583,9 @@ export function validateBackupDatabase(databasePath, { clearSessions = false } =
     if (schemaVersion >= 15 && !database.prepare('PRAGMA table_info(inventory_units)').all().some((column) => column.name === 'expiry_date')) {
       throw new Error('数据库缺少库存单元有效期字段');
     }
+    if (schemaVersion >= 17 && !database.prepare('PRAGMA table_info(materials)').all().some((column) => column.name === 'expiry_warning_days')) {
+      throw new Error('数据库缺少耗材临期提醒天数字段');
+    }
 
     const settings = database.prepare('SELECT COUNT(*) AS count FROM settings').get().count;
     const groups = database.prepare('SELECT COUNT(*) AS count FROM groups').get().count;
@@ -602,7 +613,11 @@ export function validateBackupDatabase(databasePath, { clearSessions = false } =
 }
 
 function rowsToStore(database, { includeHistory = true } = {}) {
-  const settings = database.prepare('SELECT app_name, lab_name, brand_icon FROM settings WHERE id = 1').get();
+  const settings = database.prepare(`
+    SELECT app_name, lab_name, brand_icon,
+      show_out_of_stock_alerts, show_low_stock_alerts, show_expiry_alerts
+    FROM settings WHERE id = 1
+  `).get();
   const ownerUserId = database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get()?.value ?? '';
   const tagIdsByUser = new Map();
   for (const row of database.prepare('SELECT user_id, tag_id FROM user_tags ORDER BY tag_id').all()) {
@@ -611,7 +626,16 @@ function rowsToStore(database, { includeHistory = true } = {}) {
     tagIdsByUser.set(row.user_id, tagIds);
   }
   return {
-    settings: settings ? { appName: settings.app_name, labName: settings.lab_name, brandIcon: settings.brand_icon } : {},
+    settings: settings ? {
+      appName: settings.app_name,
+      labName: settings.lab_name,
+      brandIcon: settings.brand_icon,
+      alertPreferences: {
+        showOutOfStock: Boolean(settings.show_out_of_stock_alerts),
+        showLowStock: Boolean(settings.show_low_stock_alerts),
+        showExpiry: Boolean(settings.show_expiry_alerts),
+      },
+    } : {},
     groups: database.prepare('SELECT id, name, is_default FROM groups').all().map((row) => ({
       id: row.id,
       name: row.name,
@@ -635,15 +659,15 @@ function rowsToStore(database, { includeHistory = true } = {}) {
       lastLoginAt: row.last_login_at,
       isOwner: row.id === ownerUserId,
     })),
-    materials: database.prepare('SELECT id, name, category, quantity, safety_stock, unit, spec, expiry_warning_days, tracking_mode, position_code_help, usage_context_help, active, updated_at FROM materials').all().map((row) => ({
+    materials: database.prepare('SELECT id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, active, updated_at FROM materials').all().map((row) => ({
       id: row.id,
       name: row.name,
       category: row.category,
       quantity: row.quantity,
       safetyStock: row.safety_stock,
+      expiryWarningDays: row.expiry_warning_days,
       unit: row.unit,
       spec: row.spec,
-      expiryWarningDays: row.expiry_warning_days,
       trackingMode: row.tracking_mode,
       positionCodeHelp: row.position_code_help,
       usageContextHelp: row.usage_context_help,
@@ -690,10 +714,34 @@ function rowsToStore(database, { includeHistory = true } = {}) {
   };
 }
 
+function healthCheck(database) {
+  const schemaVersion = Number(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value ?? 0);
+  const quickCheck = String(database.prepare('PRAGMA quick_check(1)').get()?.quick_check ?? 'unknown');
+  const foreignKeyViolations = database.prepare('PRAGMA foreign_key_check').all();
+  return {
+    schemaVersion,
+    integrity: quickCheck,
+    foreignKeys: foreignKeyViolations.length === 0,
+  };
+}
+
 function rowsToSettings(database) {
-  const settings = database.prepare('SELECT app_name, lab_name, brand_icon FROM settings WHERE id = 1').get();
+  const settings = database.prepare(`
+    SELECT app_name, lab_name, brand_icon,
+      show_out_of_stock_alerts, show_low_stock_alerts, show_expiry_alerts
+    FROM settings WHERE id = 1
+  `).get();
   return settings
-    ? { appName: settings.app_name, labName: settings.lab_name, brandIcon: settings.brand_icon }
+    ? {
+      appName: settings.app_name,
+      labName: settings.lab_name,
+      brandIcon: settings.brand_icon,
+      alertPreferences: {
+        showOutOfStock: Boolean(settings.show_out_of_stock_alerts),
+        showLowStock: Boolean(settings.show_low_stock_alerts),
+        showExpiry: Boolean(settings.show_expiry_alerts),
+      },
+    }
     : null;
 }
 
@@ -704,9 +752,9 @@ function materialFromRow(row) {
     category: row.category,
     quantity: row.quantity,
     safetyStock: row.safety_stock,
+    expiryWarningDays: row.expiry_warning_days,
     unit: row.unit,
     spec: row.spec,
-    expiryWarningDays: row.expiry_warning_days,
     trackingMode: row.tracking_mode,
     positionCodeHelp: row.position_code_help,
     usageContextHelp: row.usage_context_help,
@@ -717,7 +765,7 @@ function materialFromRow(row) {
 
 function rowsToMaterials(database) {
   return database.prepare(`
-    SELECT id, name, category, quantity, safety_stock, unit, spec, expiry_warning_days, tracking_mode,
+    SELECT id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode,
       position_code_help, usage_context_help, active, updated_at
     FROM materials
   `).all().map(materialFromRow);
@@ -878,12 +926,12 @@ function recordQuantityTransaction(database, mutation) {
   if (createdMaterial) {
     database.prepare(`
       INSERT INTO materials (
-        id, name, category, quantity, safety_stock, unit, spec, expiry_warning_days, tracking_mode,
+        id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode,
         position_code_help, usage_context_help, active, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      material.id, material.name, material.category, material.quantity, material.safetyStock,
-      material.unit, material.spec, material.expiryWarningDays ?? 30, material.trackingMode, material.positionCodeHelp ?? '',
+      material.id, material.name, material.category, material.quantity, material.safetyStock, material.expiryWarningDays ?? 30,
+      material.unit, material.spec, material.trackingMode, material.positionCodeHelp ?? '',
       material.usageContextHelp ?? '', Number(material.active !== false), material.updatedAt,
     );
   } else {
@@ -906,13 +954,12 @@ function recordQuantityImport(database, mutation) {
   const materialIds = new Set();
   const upsertMaterial = database.prepare(`
     INSERT INTO materials (
-      id, name, category, quantity, safety_stock, unit, spec, expiry_warning_days, tracking_mode,
+      id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode,
       position_code_help, usage_context_help, active, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name, category = excluded.category, quantity = excluded.quantity,
-      safety_stock = excluded.safety_stock, unit = excluded.unit, spec = excluded.spec,
-      expiry_warning_days = excluded.expiry_warning_days,
+      safety_stock = excluded.safety_stock, expiry_warning_days = excluded.expiry_warning_days, unit = excluded.unit, spec = excluded.spec,
       position_code_help = excluded.position_code_help, usage_context_help = excluded.usage_context_help,
       updated_at = excluded.updated_at
     WHERE materials.active = 1 AND materials.tracking_mode = 'quantity'
@@ -923,8 +970,8 @@ function recordQuantityImport(database, mutation) {
     }
     materialIds.add(material.id);
     const result = upsertMaterial.run(
-      material.id, material.name, material.category, material.quantity, material.safetyStock,
-      material.unit, material.spec, material.expiryWarningDays ?? 30, material.trackingMode, material.positionCodeHelp ?? '',
+      material.id, material.name, material.category, material.quantity, material.safetyStock, material.expiryWarningDays ?? 30,
+      material.unit, material.spec, material.trackingMode, material.positionCodeHelp ?? '',
       material.usageContextHelp ?? '', Number(material.active !== false), material.updatedAt,
     );
     if (result.changes !== 1) throw new Error('Quantity import material changed before it could be recorded');
@@ -1225,16 +1272,20 @@ function cancelStocktake(database, mutation) {
   if (result.changes !== 1) throw new Error('Stocktake changed before cancellation');
 }
 
-function readStoreSnapshot(database) {
+function readStoreSnapshot(database, options = {}) {
   database.exec('BEGIN');
+  let transactionActive = true;
   try {
     database.prepare('SELECT 1 FROM metadata LIMIT 1').get();
     const exportedAt = new Date().toISOString();
-    const store = rowsToStore(database);
+    const store = rowsToStore(database, options);
     database.exec('COMMIT');
+    transactionActive = false;
     return { store, exportedAt };
   } catch (error) {
-    database.exec('ROLLBACK');
+    if (transactionActive) {
+      try { database.exec('ROLLBACK'); } catch {}
+    }
     throw error;
   }
 }
@@ -1243,7 +1294,7 @@ function escapedLikeTerm(value) {
   return `%${String(value).replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
 }
 
-function recordSourceWhere({ sourceOrder, userId = '', query = '', type = 'all', from = '', cursor = null, includeCursor = false }) {
+function recordSourceWhere({ sourceOrder, userId = '', query = '', type = 'all', from = '', to = '', cursor = null, includeCursor = false }) {
   const conditions = [];
   const parameters = [];
   const transactionSource = sourceOrder === 2;
@@ -1262,6 +1313,10 @@ function recordSourceWhere({ sourceOrder, userId = '', query = '', type = 'all',
   if (from) {
     conditions.push('occurred_at >= ?');
     parameters.push(from);
+  }
+  if (to) {
+    conditions.push('occurred_at <= ?');
+    parameters.push(to);
   }
   if (query) {
     const searchable = transactionSource
@@ -1370,8 +1425,19 @@ function replaceStore(database, store) {
     DELETE FROM settings;
   `);
 
-  database.prepare('INSERT INTO settings (id, app_name, lab_name, brand_icon) VALUES (1, ?, ?, ?)')
-    .run(store.settings.appName, store.settings.labName, store.settings.brandIcon);
+  database.prepare(`
+    INSERT INTO settings (
+      id, app_name, lab_name, brand_icon,
+      show_out_of_stock_alerts, show_low_stock_alerts, show_expiry_alerts
+    ) VALUES (1, ?, ?, ?, ?, ?, ?)
+  `).run(
+    store.settings.appName,
+    store.settings.labName,
+    store.settings.brandIcon,
+    Number(store.settings.alertPreferences?.showOutOfStock !== false),
+    Number(store.settings.alertPreferences?.showLowStock !== false),
+    Number(store.settings.alertPreferences?.showExpiry !== false),
+  );
 
   const insertGroup = database.prepare('INSERT INTO groups (id, name, is_default) VALUES (?, ?, ?)');
   for (const group of store.groups) insertGroup.run(group.id, group.name, Number(group.isDefault));
@@ -1392,13 +1458,13 @@ function replaceStore(database, store) {
   }
 
   const insertMaterial = database.prepare(`
-    INSERT INTO materials (id, name, category, quantity, safety_stock, unit, spec, expiry_warning_days, tracking_mode, position_code_help, usage_context_help, active, updated_at)
+    INSERT INTO materials (id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, active, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const material of store.materials) {
     insertMaterial.run(
-      material.id, material.name, material.category, material.quantity, material.safetyStock, material.unit,
-      material.spec, material.expiryWarningDays ?? 30, material.trackingMode, material.positionCodeHelp ?? '', material.usageContextHelp ?? '',
+      material.id, material.name, material.category, material.quantity, material.safetyStock, material.expiryWarningDays ?? 30, material.unit,
+      material.spec, material.trackingMode, material.positionCodeHelp ?? '', material.usageContextHelp ?? '',
       Number(material.active !== false), material.updatedAt,
     );
   }
@@ -1465,9 +1531,26 @@ function changed(before, after, fields) {
 }
 
 function syncStore(database, before, after) {
-  if (changed(before.settings, after.settings, ['appName', 'labName', 'brandIcon'])) {
-    database.prepare('UPDATE settings SET app_name = ?, lab_name = ?, brand_icon = ? WHERE id = 1')
-      .run(after.settings.appName, after.settings.labName, after.settings.brandIcon);
+  const beforeAlerts = before.settings.alertPreferences ?? {};
+  const afterAlerts = after.settings.alertPreferences ?? {};
+  const settingsChanged = changed(before.settings, after.settings, ['appName', 'labName', 'brandIcon'])
+    || beforeAlerts.showOutOfStock !== afterAlerts.showOutOfStock
+    || beforeAlerts.showLowStock !== afterAlerts.showLowStock
+    || beforeAlerts.showExpiry !== afterAlerts.showExpiry;
+  if (settingsChanged) {
+    database.prepare(`
+      UPDATE settings
+      SET app_name = ?, lab_name = ?, brand_icon = ?,
+        show_out_of_stock_alerts = ?, show_low_stock_alerts = ?, show_expiry_alerts = ?
+      WHERE id = 1
+    `).run(
+      after.settings.appName,
+      after.settings.labName,
+      after.settings.brandIcon,
+      Number(afterAlerts.showOutOfStock !== false),
+      Number(afterAlerts.showLowStock !== false),
+      Number(afterAlerts.showExpiry !== false),
+    );
   }
 
   const oldGroups = new Map(before.groups.map((group) => [group.id, group]));
@@ -1545,28 +1628,28 @@ function syncStore(database, before, after) {
   const oldMaterials = new Map(before.materials.map((material) => [material.id, material]));
   const nextMaterials = new Map(after.materials.map((material) => [material.id, material]));
   const upsertMaterial = database.prepare(`
-    INSERT INTO materials (id, name, category, quantity, safety_stock, unit, spec, expiry_warning_days, tracking_mode, position_code_help, usage_context_help, active, updated_at)
+    INSERT INTO materials (id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, active, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       category = excluded.category,
       quantity = excluded.quantity,
       safety_stock = excluded.safety_stock,
+      expiry_warning_days = excluded.expiry_warning_days,
       unit = excluded.unit,
       spec = excluded.spec,
-      expiry_warning_days = excluded.expiry_warning_days,
       tracking_mode = excluded.tracking_mode,
       position_code_help = excluded.position_code_help,
       usage_context_help = excluded.usage_context_help,
       active = excluded.active,
       updated_at = excluded.updated_at
   `);
-  const materialFields = ['name', 'category', 'quantity', 'safetyStock', 'unit', 'spec', 'expiryWarningDays', 'trackingMode', 'positionCodeHelp', 'usageContextHelp', 'active', 'updatedAt'];
+  const materialFields = ['name', 'category', 'quantity', 'safetyStock', 'expiryWarningDays', 'unit', 'spec', 'trackingMode', 'positionCodeHelp', 'usageContextHelp', 'active', 'updatedAt'];
   for (const material of after.materials) {
     if (!changed(oldMaterials.get(material.id), material, materialFields)) continue;
     upsertMaterial.run(
-      material.id, material.name, material.category, material.quantity, material.safetyStock,
-      material.unit, material.spec, material.expiryWarningDays ?? 30, material.trackingMode, material.positionCodeHelp ?? '', material.usageContextHelp ?? '',
+      material.id, material.name, material.category, material.quantity, material.safetyStock, material.expiryWarningDays ?? 30,
+      material.unit, material.spec, material.trackingMode, material.positionCodeHelp ?? '', material.usageContextHelp ?? '',
       Number(material.active !== false), material.updatedAt,
     );
   }
@@ -1683,12 +1766,22 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
   const databasePath = path.join(dataDir, DATABASE_FILE);
   const legacyPath = path.join(dataDir, LEGACY_FILE);
   const writeDatabase = new DatabaseSync(databasePath);
-  configure(writeDatabase, busyTimeoutMs);
-  createSchema(writeDatabase);
+  let writeDatabaseClosed = false;
+  let writeTransactionActive = false;
+  let closeReadDatabase = () => {};
+  const closeWriteDatabase = () => {
+    if (writeDatabaseClosed) return;
+    writeDatabaseClosed = true;
+    try { writeDatabase.close(); } catch {}
+  };
+
+  try {
+    configure(writeDatabase, busyTimeoutMs);
+    createSchema(writeDatabase);
 
   let migratedLegacy = false;
-  writeDatabase.exec('BEGIN IMMEDIATE');
-  try {
+    writeDatabase.exec('BEGIN IMMEDIATE');
+    writeTransactionActive = true;
     const initialized = writeDatabase.prepare("SELECT value FROM metadata WHERE key = 'initialized'").get();
     if (!initialized) {
       const hasLegacy = await exists(legacyPath);
@@ -1712,148 +1805,174 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       if (owner) writeDatabase.prepare("INSERT INTO metadata (key, value) VALUES ('owner_user_id', ?)").run(owner.id);
     }
     writeDatabase.exec('COMMIT');
+    writeTransactionActive = false;
+
+    if (migratedLegacy) {
+      const archivePath = path.join(dataDir, `store.migrated-${new Date().toISOString().replace(/[-:.]/g, '')}.json`);
+      await rename(legacyPath, archivePath);
+      console.log(`Migrated legacy JSON data to SQLite: ${archivePath}`);
+    }
+
+    const readDatabase = new DatabaseSync(databasePath, { readOnly: true });
+    let readDatabaseClosed = false;
+    closeReadDatabase = () => {
+      if (readDatabaseClosed) return;
+      readDatabaseClosed = true;
+      try { readDatabase.close(); } catch {}
+    };
+    try {
+      configure(readDatabase, busyTimeoutMs);
+    } catch (error) {
+      closeReadDatabase();
+      throw error;
+    }
+
+    let transactionSnapshot = null;
+
+    const readView = {
+      readStore: () => readStoreSnapshot(readDatabase).store,
+      readCurrentInventoryStore: () => readStoreSnapshot(readDatabase, { includeHistory: false }).store,
+      readStoreSnapshot: () => readStoreSnapshot(readDatabase),
+      healthCheck: () => healthCheck(readDatabase),
+      readSettings: () => rowsToSettings(readDatabase),
+      readMaterials: () => rowsToMaterials(readDatabase),
+      readGroup: (groupId) => rowToGroup(readDatabase, groupId),
+      readActiveUser: (userId) => rowToActiveUser(readDatabase, userId),
+      readActiveUserByUsername: (username) => rowToActiveUserByUsername(readDatabase, username),
+      readTransaction: (transactionId) => rowToTransaction(readDatabase, transactionId),
+      hasTransactionCorrection: (transactionId) => hasTransactionCorrection(readDatabase, transactionId),
+      queryTransactions: (options) => queryTransactions(readDatabase, options),
+      queryInventoryEvents: (options) => queryInventoryEvents(readDatabase, options),
+      queryRecordPage: (options) => queryRecordPage(readDatabase, options),
+      queryAuditLogs: (options) => queryAuditLogs(readDatabase, options),
+      queryStocktakes: () => queryStocktakes(readDatabase),
+      readStocktake: (stocktakeId) => readStocktake(readDatabase, stocktakeId),
+      getSession: (token) => readDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
+    };
+
+    const writeView = {
+      readStore: () => {
+        const current = rowsToStore(writeDatabase);
+        transactionSnapshot = structuredClone(current);
+        return current;
+      },
+      healthCheck: () => healthCheck(writeDatabase),
+      readCurrentInventoryStore: () => {
+        const current = rowsToStore(writeDatabase, { includeHistory: false });
+        transactionSnapshot = structuredClone(current);
+        return current;
+      },
+      readSettings: () => rowsToSettings(writeDatabase),
+      readMaterials: () => rowsToMaterials(writeDatabase),
+      readGroup: (groupId) => rowToGroup(writeDatabase, groupId),
+      readActiveUser: (userId) => rowToActiveUser(writeDatabase, userId),
+      readActiveUserByUsername: (username) => rowToActiveUserByUsername(writeDatabase, username),
+      readTransaction: (transactionId) => rowToTransaction(writeDatabase, transactionId),
+      hasTransactionCorrection: (transactionId) => hasTransactionCorrection(writeDatabase, transactionId),
+      queryTransactions: (options) => queryTransactions(writeDatabase, options),
+      queryInventoryEvents: (options) => queryInventoryEvents(writeDatabase, options),
+      queryRecordPage: (options) => queryRecordPage(writeDatabase, options),
+      queryAuditLogs: (options) => queryAuditLogs(writeDatabase, options),
+      queryStocktakes: () => queryStocktakes(writeDatabase),
+      readStocktake: (stocktakeId) => readStocktake(writeDatabase, stocktakeId),
+      writeStore: (command) => {
+        if (!command || typeof command !== 'object') throw new Error('Invalid write command');
+        if (command.operation === 'syncStore') {
+          if (!transactionSnapshot) throw new Error('Store was not read inside the current transaction');
+          if (!command.store || typeof command.store !== 'object') throw new Error('Invalid Store sync command');
+          syncStore(writeDatabase, transactionSnapshot, command.store);
+          transactionSnapshot = structuredClone(command.store);
+          return;
+        }
+        if (command.operation === 'quantityTransaction') {
+          recordQuantityTransaction(writeDatabase, command);
+          return;
+        }
+        if (command.operation === 'quantityImport') {
+          recordQuantityImport(writeDatabase, command);
+          return;
+        }
+        if (command.operation === 'auditLog') {
+          insertAuditLog(writeDatabase, command.log);
+          return;
+        }
+        if (command.operation === 'stocktakeCreate') {
+          createStocktake(writeDatabase, command.stocktake, command.items);
+          return;
+        }
+        if (command.operation === 'stocktakeItemUpdate') {
+          updateStocktakeItem(writeDatabase, command);
+          return;
+        }
+        if (command.operation === 'stocktakeComplete') {
+          completeStocktake(writeDatabase, command);
+          return;
+        }
+        if (command.operation === 'stocktakeCancel') {
+          cancelStocktake(writeDatabase, command);
+          return;
+        }
+        throw new Error('Unsupported write command');
+      },
+      getSession: (token) => writeDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
+      createSession: (token, userId, expiresAt) => {
+        writeDatabase.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
+        writeDatabase.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+          .run(tokenHash(token), userId, expiresAt);
+      },
+      deleteSession: (token) => writeDatabase.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token)),
+      clearSessionsForUser: (userId, exceptToken = '') => {
+        if (exceptToken) {
+          writeDatabase.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(userId, tokenHash(exceptToken));
+        } else {
+          writeDatabase.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+        }
+      },
+      updateUserLastLogin: (userId, occurredAt) => {
+        const result = writeDatabase.prepare('UPDATE users SET last_login_at = ? WHERE id = ? AND active = 1').run(occurredAt, userId);
+        if (result.changes !== 1) throw new Error('Active user changed before login completed');
+      },
+    };
+
+    return {
+      databasePath,
+      readView,
+      writeView,
+      beginWrite: () => {
+        transactionSnapshot = null;
+        writeDatabase.exec('BEGIN IMMEDIATE');
+        writeTransactionActive = true;
+      },
+      commitWrite: () => {
+        writeDatabase.exec('COMMIT');
+        writeTransactionActive = false;
+        transactionSnapshot = null;
+      },
+      rollbackWrite: () => {
+        try { writeDatabase.exec('ROLLBACK'); } finally {
+          writeTransactionActive = false;
+          transactionSnapshot = null;
+        }
+      },
+      createBackup: (destinationPath) => {
+        writeDatabase.exec(`VACUUM INTO ${quoteSqlString(destinationPath)}`);
+      },
+      close: () => {
+        if (writeTransactionActive) {
+          try { writeDatabase.exec('ROLLBACK'); } catch {}
+          writeTransactionActive = false;
+          transactionSnapshot = null;
+        }
+        closeReadDatabase();
+        closeWriteDatabase();
+      },
+    };
   } catch (error) {
-    writeDatabase.exec('ROLLBACK');
-    writeDatabase.close();
+    if (writeTransactionActive) {
+      try { writeDatabase.exec('ROLLBACK'); } catch {}
+    }
+    closeReadDatabase();
+    closeWriteDatabase();
     throw error;
   }
-
-  if (migratedLegacy) {
-    const archivePath = path.join(dataDir, `store.migrated-${new Date().toISOString().replace(/[-:.]/g, '')}.json`);
-    await rename(legacyPath, archivePath);
-    console.log(`Migrated legacy JSON data to SQLite: ${archivePath}`);
-  }
-
-  const readDatabase = new DatabaseSync(databasePath, { readOnly: true });
-  configure(readDatabase, busyTimeoutMs);
-
-  let transactionSnapshot = null;
-
-  const readView = {
-    readStore: () => rowsToStore(readDatabase),
-    readCurrentInventoryStore: () => rowsToStore(readDatabase, { includeHistory: false }),
-    readStoreSnapshot: () => readStoreSnapshot(readDatabase),
-    readSettings: () => rowsToSettings(readDatabase),
-    readMaterials: () => rowsToMaterials(readDatabase),
-    readGroup: (groupId) => rowToGroup(readDatabase, groupId),
-    readActiveUser: (userId) => rowToActiveUser(readDatabase, userId),
-    readActiveUserByUsername: (username) => rowToActiveUserByUsername(readDatabase, username),
-    readTransaction: (transactionId) => rowToTransaction(readDatabase, transactionId),
-    hasTransactionCorrection: (transactionId) => hasTransactionCorrection(readDatabase, transactionId),
-    queryTransactions: (options) => queryTransactions(readDatabase, options),
-    queryInventoryEvents: (options) => queryInventoryEvents(readDatabase, options),
-    queryRecordPage: (options) => queryRecordPage(readDatabase, options),
-    queryAuditLogs: (options) => queryAuditLogs(readDatabase, options),
-    queryStocktakes: () => queryStocktakes(readDatabase),
-    readStocktake: (stocktakeId) => readStocktake(readDatabase, stocktakeId),
-    getSession: (token) => readDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
-  };
-
-  const writeView = {
-    readStore: () => {
-      const current = rowsToStore(writeDatabase);
-      transactionSnapshot = structuredClone(current);
-      return current;
-    },
-    readCurrentInventoryStore: () => {
-      const current = rowsToStore(writeDatabase, { includeHistory: false });
-      transactionSnapshot = structuredClone(current);
-      return current;
-    },
-    readSettings: () => rowsToSettings(writeDatabase),
-    readMaterials: () => rowsToMaterials(writeDatabase),
-    readGroup: (groupId) => rowToGroup(writeDatabase, groupId),
-    readActiveUser: (userId) => rowToActiveUser(writeDatabase, userId),
-    readActiveUserByUsername: (username) => rowToActiveUserByUsername(writeDatabase, username),
-    readTransaction: (transactionId) => rowToTransaction(writeDatabase, transactionId),
-    hasTransactionCorrection: (transactionId) => hasTransactionCorrection(writeDatabase, transactionId),
-    queryTransactions: (options) => queryTransactions(writeDatabase, options),
-    queryInventoryEvents: (options) => queryInventoryEvents(writeDatabase, options),
-    queryRecordPage: (options) => queryRecordPage(writeDatabase, options),
-    queryAuditLogs: (options) => queryAuditLogs(writeDatabase, options),
-    queryStocktakes: () => queryStocktakes(writeDatabase),
-    readStocktake: (stocktakeId) => readStocktake(writeDatabase, stocktakeId),
-    writeStore: (command) => {
-      if (!command || typeof command !== 'object') throw new Error('Invalid write command');
-      if (command.operation === 'syncStore') {
-        if (!transactionSnapshot) throw new Error('Store was not read inside the current transaction');
-        if (!command.store || typeof command.store !== 'object') throw new Error('Invalid Store sync command');
-        syncStore(writeDatabase, transactionSnapshot, command.store);
-        transactionSnapshot = structuredClone(command.store);
-        return;
-      }
-      if (command.operation === 'quantityTransaction') {
-        recordQuantityTransaction(writeDatabase, command);
-        return;
-      }
-      if (command.operation === 'quantityImport') {
-        recordQuantityImport(writeDatabase, command);
-        return;
-      }
-      if (command.operation === 'auditLog') {
-        insertAuditLog(writeDatabase, command.log);
-        return;
-      }
-      if (command.operation === 'stocktakeCreate') {
-        createStocktake(writeDatabase, command.stocktake, command.items);
-        return;
-      }
-      if (command.operation === 'stocktakeItemUpdate') {
-        updateStocktakeItem(writeDatabase, command);
-        return;
-      }
-      if (command.operation === 'stocktakeComplete') {
-        completeStocktake(writeDatabase, command);
-        return;
-      }
-      if (command.operation === 'stocktakeCancel') {
-        cancelStocktake(writeDatabase, command);
-        return;
-      }
-      throw new Error('Unsupported write command');
-    },
-    getSession: (token) => writeDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
-    createSession: (token, userId, expiresAt) => {
-      writeDatabase.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
-      writeDatabase.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
-        .run(tokenHash(token), userId, expiresAt);
-    },
-    deleteSession: (token) => writeDatabase.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token)),
-    clearSessionsForUser: (userId, exceptToken = '') => {
-      if (exceptToken) {
-        writeDatabase.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(userId, tokenHash(exceptToken));
-      } else {
-        writeDatabase.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-      }
-    },
-    updateUserLastLogin: (userId, occurredAt) => {
-      const result = writeDatabase.prepare('UPDATE users SET last_login_at = ? WHERE id = ? AND active = 1').run(occurredAt, userId);
-      if (result.changes !== 1) throw new Error('Active user changed before login completed');
-    },
-  };
-
-  return {
-    databasePath,
-    readView,
-    writeView,
-    beginWrite: () => {
-      transactionSnapshot = null;
-      writeDatabase.exec('BEGIN IMMEDIATE');
-    },
-    commitWrite: () => {
-      writeDatabase.exec('COMMIT');
-      transactionSnapshot = null;
-    },
-    rollbackWrite: () => {
-      writeDatabase.exec('ROLLBACK');
-      transactionSnapshot = null;
-    },
-    createBackup: (destinationPath) => {
-      writeDatabase.exec(`VACUUM INTO ${quoteSqlString(destinationPath)}`);
-    },
-    close: () => {
-      readDatabase.close();
-      writeDatabase.close();
-    },
-  };
 }

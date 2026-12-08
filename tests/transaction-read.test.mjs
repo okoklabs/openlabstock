@@ -17,9 +17,14 @@ function dependencies(overrides = {}) {
 
 test('记录读取控制器使用同一快照生成完整导出', () => {
   const store = { users: [admin], transactions: [{ id: 'record-1' }] };
+  let exportFilter;
   const result = readTransactionsResponse(dependencies({
-    url: new URL('http://localhost/api/transactions?mode=export'),
+    url: new URL('http://localhost/api/transactions?mode=export&from=2026-08-01T00:00:00.000Z&to=2026-08-31T23:59:59.999Z&type=use&scope=mine&q=probe'),
     view: { readStoreSnapshot: () => ({ store, exportedAt: '2026-08-14T12:00:00.000Z' }) },
+    formatExportSnapshot: (snapshot, user, exportedAt, filter) => {
+      exportFilter = filter;
+      return { marker: 'snapshot', store: snapshot, user, exportedAt };
+    },
   }));
 
   assert.equal(result.statusCode, 200);
@@ -27,6 +32,15 @@ test('记录读取控制器使用同一快照生成完整导出', () => {
   assert.equal(result.body.store, store);
   assert.equal(result.body.user, admin);
   assert.equal(result.body.exportedAt, '2026-08-14T12:00:00.000Z');
+  assert.deepEqual(exportFilter, {
+    pageSize: 60,
+    query: 'probe',
+    type: 'use',
+    from: '2026-08-01T00:00:00.000Z',
+    to: '2026-08-31T23:59:59.999Z',
+    userId: admin.id,
+    cursor: null,
+  });
 });
 
 test('记录读取控制器保持分页筛选、成员范围与游标协议', () => {

@@ -14,31 +14,30 @@
 
 1. [`deploy/docker/README.md`](../deploy/docker/README.md)：可复用 Docker 部署流程。
 2. [`deploy/PRODUCTION.md`](../deploy/PRODUCTION.md)：发布包运行约定。
-3. [`QR_CODE_WORKFLOW.md`](./QR_CODE_WORKFLOW.md) 与 [`PWA_MOBILE_APP.md`](./PWA_MOBILE_APP.md)：专项部署条件和验收。
+3. [`deploy/systemd/README.md`](../deploy/systemd/README.md) 与 [`deploy/windows/README.md`](../deploy/windows/README.md)：首次安装、更新、备份、回滚和 Windows 双击运维入口。
+4. [`HANDOFF_BACKUP.md`](./HANDOFF_BACKUP.md)：代码、文档、Git 历史和开发上下文的离线交接；与业务数据库备份分离。
+5. [`RELEASE_NAMING.md`](./RELEASE_NAMING.md)：版本、发布物、镜像、备份和交接包的命名契约。
+6. [`PUBLIC_PUBLISH.md`](./PUBLIC_PUBLISH.md)：公开仓库边界检查、发布清单和安全推送。
+7. [`QR_CODE_WORKFLOW.md`](./QR_CODE_WORKFLOW.md) 与 [`PWA_MOBILE_APP.md`](./PWA_MOBILE_APP.md)：专项部署条件和验收。
 
 ### 开发者与 AI
 
-1. 首次进入先读 [`AGENTS.md`](../AGENTS.md)、[`README.md`](../README.md) 和 [`TODO.md`](../TODO.md)：掌握硬约束、产品入口和当前未交付事项。
-2. 架构、API、数据库或权限改动再读 [`BUILD_ARCHITECTURE.md`](./BUILD_ARCHITECTURE.md)。
-3. 验证、发布或回滚时再读 [`ENGINEERING_WORKFLOW.md`](./ENGINEERING_WORKFLOW.md)。
-4. 产品方向变化时读 [`ROADMAP.md`](../ROADMAP.md)；需要成熟产品依据时读 [`PRODUCT_REVIEW.md`](../PRODUCT_REVIEW.md)。
-
-同一任务内不要反复读取未变化的长文档。上下文恢复时先看 `git status`、最近提交和 `TODO.md`，再从最后一个未完成步骤继续；修改完成后运行 `pnpm run verify:auto`，正式发布前才查看 `pnpm run verify:status`。
-
-`AGENTS.md` 在 AI 辅助开发的公共项目中是可选但有价值的约束入口；本项目保留它，是为了让外部维护者和 AI 在修改库存、权限、迁移或界面时遵守同一组不可破坏规则。它不记录聊天内容、临时思考、生产拓扑或凭据。只做用户部署或使用时可以跳过该文件，从 [`README.md`](../README.md) 开始。
-
-### 文档取舍
-
-根目录的 README、许可证、贡献、安全、行为准则、治理和支持文件是公共项目的必要入口；部署、架构、工程工作流和库存模型是本应用运行与维护所必需的领域文档。`PRODUCT_REVIEW.md`、二维码/PWA 专项文档以及 CLA 说明不是普通用户的必读内容，但各自记录了不可由 README 替代的研究依据、设备验收边界或法律流程，因此暂时保留并从入口文档链接。不要为了“看起来更短”删除这些有唯一事实的文件。
-
-本仓库不新增生产运维手册、客户资料、内部决策、签署记录或聊天/AI 逐字稿；这类内容应进入私有运营或合规系统。公开 `AGENTS.md` 只保留可复用的工程约束，私有环境另行维护私有 `AGENTS.md`。
+1. [`AGENTS.md`](../AGENTS.md)：数据、权限、界面和发布硬约束。
+2. [`BUILD_ARCHITECTURE.md`](./BUILD_ARCHITECTURE.md)：当前技术架构和数据模型。
+3. [`DEPLOYMENT_MODES.md`](./DEPLOYMENT_MODES.md)：自部署与 OKK 云托管的目标代码边界和验收顺序。
+3. [`ENGINEERING_WORKFLOW.md`](./ENGINEERING_WORKFLOW.md)：开发、验证、发布和回滚的唯一流程。
+4. [`INSTANCE_MANAGEMENT_AND_SCALE.md`](./INSTANCE_MANAGEMENT_AND_SCALE.md)：多实例、后台和未来 SaaS 的扩展边界。
+5. [`ADMIN_CONSOLE_DECISION.md`](./ADMIN_CONSOLE_DECISION.md)：是否建设实例管理后台，以及控制面与业务应用的权限边界。
+6. [`TODO.md`](../TODO.md)：当前短期收件箱；不是全部需求数据库。
+7. [`ROADMAP.md`](../ROADMAP.md)：阶段方向和触发条件；不是交付承诺。
+8. [`PRODUCT_REVIEW.md`](../PRODUCT_REVIEW.md)：成熟产品先例与业务取舍。
 
 ### 项目治理者
 
 1. [`REPOSITORY_GOVERNANCE.md`](./REPOSITORY_GOVERNANCE.md)：公共应用仓库、私有运营仓库、任务系统和信息边界。
 2. [`GOVERNANCE.md`](../GOVERNANCE.md)、[`CONTRIBUTING.md`](../CONTRIBUTING.md)与 [`SECURITY.md`](../SECURITY.md)：公共治理、贡献和漏洞报告入口。
 3. [`CHANGELOG.md`](../CHANGELOG.md)：用户可感知的已发布变化。
-4. [`CLA.md`](../CLA.md)、[`legal/CLA_GUIDE.zh-CN.md`](./legal/CLA_GUIDE.zh-CN.md)与 [`CLA_ASSISTANT_SETUP.md`](./CLA_ASSISTANT_SETUP.md)：个人贡献授权候选文本、中文解释和签署系统启用门禁。
+4. [`CLA.md`](../CLA.md)、[`legal/CLA_GUIDE.zh-CN.md`](./legal/CLA_GUIDE.zh-CN.md)与 [`CLA_ASSISTANT_SETUP.md`](./CLA_ASSISTANT_SETUP.md)：已启用的个人贡献授权文本、中文解释和签署系统维护门禁。
 
 ## 单一事实来源
 
@@ -48,9 +47,13 @@
 | 当前短期工作 | `TODO.md` / 对应 Issue | 长期愿望、已完成版本流水账 |
 | 产品方向与触发条件 | `ROADMAP.md` | 具体实现步骤、确定发布日期 |
 | 用户可感知的发布变化 | `CHANGELOG.md` / GitHub Release | 完整测试输出、服务器操作记录 |
+| 版本与发布物命名 | `RELEASE_NAMING.md` | 各部署文档自行定义另一套格式 |
 | 架构和数据模型 | `BUILD_ARCHITECTURE.md` | 临时调试过程 |
 | 验证和发布门禁 | `ENGINEERING_WORKFLOW.md` | 在其他文档复制另一套命令 |
 | 通用部署方式 | `DEPLOYMENT.md`、`deploy/` | 客户、IP、凭据和真实备份 |
+| 代码与 AI 交接备份 | `HANDOFF_BACKUP.md` | 业务数据库、环境变量、个人数据 |
+| 公开源码上传 | `PUBLIC_PUBLISH.md`、`scripts/public-publish.mjs` | 生产包、数据库、凭据、私有历史 |
+| 维护命令入口 | `scripts/maintenance.mjs`、`package.json` | 任意 shell、生产拓扑和凭据 |
 | 当前环境运维 | 私有运营仓库 | 公共应用仓库 |
 | 开源许可证与第三方通知 | `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` | 商业合同、CLA 签署记录 |
 | 社区治理与报告入口 | `GOVERNANCE.md`、`CONTRIBUTING.md`、`SECURITY.md` | 私密事件、举报人身份 |

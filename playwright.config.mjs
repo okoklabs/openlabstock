@@ -16,6 +16,7 @@ export default defineConfig({
   },
   projects: [
     { name: 'desktop', use: { viewport: { width: 1440, height: 900 } } },
+    { name: 'tablet-900x1200', use: { viewport: { width: 900, height: 1200 }, isMobile: true, hasTouch: true } },
     { name: 'mobile-390x844', use: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
   ],
 });

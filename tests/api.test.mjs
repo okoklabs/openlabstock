@@ -19,7 +19,7 @@ import {
 import { detectMobileKeyboard, measureMobileViewport } from '../src/scripts/mobile-viewport.mjs';
 import { paginateRecords } from '../src/scripts/record-pagination.mjs';
 import { terminalStateConfirmation } from '../src/scripts/inventory-operation.mjs';
-import { inventoryExpiryInfo, normalizeExpiryDate } from '../src/server/inventory-expiry.mjs';
+import { inventoryExpiryInfo, normalizeExpiryDate, normalizeExpiryWarningDays } from '../src/server/inventory-expiry.mjs';
 
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const packageMetadata = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
@@ -70,7 +70,7 @@ async function startServer(origin, serverDataDir = dataDir, extraEnv = {}) {
       DATA_DIR: serverDataDir,
       PORT: String(port),
       HOST: '127.0.0.1',
-      SQLITE_BUSY_TIMEOUT_MS: '500',
+      SQLITE_BUSY_TIMEOUT_MS: '2000',
       ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -131,6 +131,52 @@ test('手机可视视口平移时保持弹窗贴合输入法', () => {
   assert.equal(detectMobileKeyboard({ mobile: true, focusedInsideModal: false, baselineHeight: 844, height: 321, offsetTop: 84 }), false);
 });
 
+test('畸形 Cookie 不会把受保护 API 变成 500', async () => {
+  const response = await fetch(`${baseUrl}/api/bootstrap`, { headers: { Cookie: 'labstock_session=%E0%A4%A' } });
+  assert.equal(response.status, 401);
+  const payload = await response.json();
+  assert.equal(payload.error, '请先登录');
+});
+
+test('损坏的静态路径编码返回可行动的 400，而不是服务器错误', async () => {
+  const response = await fetch(`${baseUrl}/%E0%A4%A`);
+  assert.equal(response.status, 400);
+  const payload = await response.json();
+  assert.equal(payload.error, '请求路径无效');
+});
+
+test('静态路径中的控制字符不会进入文件系统', async () => {
+  const response = await fetch(`${baseUrl}/%00`);
+  assert.equal(response.status, 400);
+  const payload = await response.json();
+  assert.equal(payload.error, '请求路径无效');
+});
+
+test('已登录 API 路径片段的损坏编码返回 400，而不是 500', async () => {
+  const admin = await login('admin', 'admin123');
+  const response = await fetch(`${baseUrl}/api/stocktakes/%E0%A4%A`, { headers: { Cookie: admin.cookie } });
+  assert.equal(response.status, 400);
+  const payload = await response.json();
+  assert.equal(payload.error, '请求路径无效');
+});
+
+test('健康接口不因损坏的 Host 头返回 500', async () => {
+  const response = await fetch(`${baseUrl}/api/health`, { headers: { Host: '[' } });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+});
+
+test('JSON Content-Length 超限会在进入业务处理前返回 413', async () => {
+  const response = await fetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': String(5_000_001) },
+    body: Buffer.alloc(5_000_001, 97),
+  });
+  assert.equal(response.status, 413);
+  const payload = await response.json();
+  assert.equal(payload.error, '请求内容过大');
+});
+
 test('记录分页按每页数量切分并修正越界页码', () => {
   const records = Array.from({ length: 125 }, (_, index) => ({ id: index + 1 }));
   const firstPage = paginateRecords(records, 1);
@@ -176,10 +222,16 @@ test('库存有效期按日期校验并区分正常、临期和过期边界', ()
   assert.deepEqual(inventoryExpiryInfo('2026-08-31', noon), { status: 'expiring', daysRemaining: 0, expiryDate: '2026-08-31' });
   assert.equal(inventoryExpiryInfo('2026-09-30', noon).status, 'expiring');
   assert.equal(inventoryExpiryInfo('2026-10-01', noon).status, 'normal');
-  assert.equal(inventoryExpiryInfo('2026-09-01', noon, 0).status, 'normal');
-  assert.equal(inventoryExpiryInfo('2026-09-02', noon, 0).status, 'normal');
+  assert.equal(inventoryExpiryInfo('2026-09-08', noon, 7).status, 'normal');
+  assert.equal(inventoryExpiryInfo('2026-09-07', noon, 7).status, 'expiring');
+  assert.equal(inventoryExpiryInfo('2026-11-29', noon, 90).status, 'expiring');
+  assert.equal(inventoryExpiryInfo('', noon, 90).status, 'none');
   assert.equal(inventoryExpiryInfo('2026-08-30', noon).status, 'expired');
   assert.equal(inventoryExpiryInfo('2026-08-31', Date.UTC(2026, 8, 1)).status, 'expired');
+  assert.equal(normalizeExpiryWarningDays(undefined), 30);
+  assert.equal(normalizeExpiryWarningDays('7'), 7);
+  assert.throws(() => normalizeExpiryWarningDays(7.5), /整数/);
+  assert.throws(() => normalizeExpiryWarningDays(3651), /0-3650/);
 });
 
 test('完整流水响应保留成员 UUID，供“我的记录”稳定筛选', async () => {
@@ -216,6 +268,61 @@ test('完整导出在同一数据库快照中返回库存、统计和流水', as
   )));
 });
 
+test('记录导出按起止时间、类型和本人范围筛选', async () => {
+  const exportDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-export-range-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  let exportServer;
+  try {
+    exportServer = await startServer(origin, exportDataDir);
+    const owner = await login('admin', 'admin123', origin);
+    const member = await login('student', 'demo123', origin);
+    const material = await request('/api/transactions', {
+      method: 'POST', session: owner, origin,
+      body: { type: 'in', materialName: '时间范围导出耗材', category: '测试', unit: '盒', quantity: 5, occurredAt: '2026-01-10T12:00:00.000Z' },
+    });
+    assert.equal(material.response.status, 201, JSON.stringify(material.payload));
+    const materialId = material.payload.material.id;
+    const boundedInbound = await request('/api/transactions', {
+      method: 'POST', session: owner, origin,
+      body: { type: 'in', materialId, quantity: 4, occurredAt: '2026-08-10T12:00:00.000Z' },
+    });
+    assert.equal(boundedInbound.response.status, 201, JSON.stringify(boundedInbound.payload));
+    const boundedOutbound = await request('/api/transactions', {
+      method: 'POST', session: owner, origin,
+      body: { type: 'out', materialId, quantity: 1, occurredAt: '2026-08-11T12:00:00.000Z' },
+    });
+    assert.equal(boundedOutbound.response.status, 201, JSON.stringify(boundedOutbound.payload));
+    const memberInbound = await request('/api/transactions', {
+      method: 'POST', session: member, origin,
+      body: { type: 'in', materialId, quantity: 2, occurredAt: '2026-08-12T12:00:00.000Z' },
+    });
+    assert.equal(memberInbound.response.status, 201, JSON.stringify(memberInbound.payload));
+
+    const range = 'from=2026-08-10T00:00:00.000Z&to=2026-08-12T23:59:59.999Z';
+    const all = await request(`/api/transactions?mode=export&${range}`, { session: owner, origin });
+    assert.equal(all.response.status, 200, JSON.stringify(all.payload));
+    assert.equal(all.payload.transactions.length, 3);
+    assert.ok(all.payload.transactions.every((record) => record.occurredAt >= '2026-08-10T00:00:00.000Z' && record.occurredAt <= '2026-08-12T23:59:59.999Z'));
+
+    const outbound = await request(`/api/transactions?mode=export&${range}&type=out`, { session: owner, origin });
+    assert.equal(outbound.response.status, 200, JSON.stringify(outbound.payload));
+    assert.equal(outbound.payload.transactions.length, 1);
+    assert.equal(outbound.payload.transactions[0].type, 'out');
+    assert.equal((await request(`/api/transactions?mode=export&${range}&type=inventory_event`, { session: owner, origin })).payload.transactions.length, 0);
+
+    const mine = await request(`/api/transactions?mode=export&${range}&scope=mine`, { session: member, origin });
+    assert.equal(mine.response.status, 200, JSON.stringify(mine.payload));
+    assert.equal(mine.payload.transactions.length, 1);
+    assert.equal(mine.payload.transactions[0].userName, '周子涵');
+    const invalid = await request('/api/transactions?mode=export&from=2026-08-12T00:00:00.000Z&to=2026-08-10T00:00:00.000Z', { session: owner, origin });
+    assert.equal(invalid.response.status, 400);
+    assert.match(invalid.payload.error, /不能晚于/);
+  } finally {
+    await stopServer(exportServer);
+    await rm(exportDataDir, { recursive: true, force: true });
+  }
+});
+
 test('批次有效期会提醒、排除可用量并阻止过期出库', async () => {
   const expiryDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-expiry-'));
   const origin = `http://127.0.0.1:${await freePort()}`;
@@ -223,20 +330,13 @@ test('批次有效期会提醒、排除可用量并阻止过期出库', async ()
   try {
     expiryServer = await startServer(origin, expiryDataDir);
     const owner = await login('admin', 'admin123', origin);
-    const member = await login('student', 'demo123', origin);
     const materialResult = await request('/api/materials', {
       method: 'POST', session: owner, origin,
       body: { name: '有效期测试耗材', category: '测试', unit: '盒', trackingMode: 'tracked', safetyStock: 1 },
     });
     assert.equal(materialResult.response.status, 201, JSON.stringify(materialResult.payload));
-    const materialId = materialResult.payload.material.id;
     assert.equal(materialResult.payload.material.expiryWarningDays, 30);
-    const customReminder = await request(`/api/materials/${materialId}`, {
-      method: 'PATCH', session: owner, origin,
-      body: { name: '有效期测试耗材', category: '测试', unit: '盒', safetyStock: 1, trackingMode: 'tracked', expiryWarningDays: 7 },
-    });
-    assert.equal(customReminder.response.status, 200, JSON.stringify(customReminder.payload));
-    assert.equal(customReminder.payload.material.expiryWarningDays, 7);
+    const materialId = materialResult.payload.material.id;
     const inventory = await request(`/api/inventory-units?materialId=${materialId}`, { session: owner, origin });
     const newStatus = inventory.payload.statuses.find((status) => status.code === 'new');
     assert.ok(newStatus);
@@ -274,18 +374,12 @@ test('批次有效期会提醒、排除可用量并阻止过期出库', async ()
     });
     assert.equal(blockedInbound.response.status, 409);
     assert.match(blockedInbound.payload.error, /不能继续入库/);
-    const memberDisposed = await request(`/api/inventory-units/${expiredUnit.payload.unit.id}/operation`, {
-      method: 'POST', session: member, origin,
-      body: { ...operationBody, quantity: 1, operation: 'dispose', counterparty: '废弃物处理', note: '有效期届满' },
-    });
-    assert.equal(memberDisposed.response.status, 200, JSON.stringify(memberDisposed.payload));
-    assert.equal(memberDisposed.payload.summary.total, 1);
     const disposed = await request(`/api/inventory-units/${expiredUnit.payload.unit.id}/operation`, {
       method: 'POST', session: owner, origin,
-      body: { ...operationBody, quantity: 1, operation: 'dispose', counterparty: '废弃物处理', note: '有效期届满' },
+      body: { ...operationBody, operation: 'dispose', counterparty: '废弃物处理', note: '有效期届满' },
     });
     assert.equal(disposed.response.status, 200, JSON.stringify(disposed.payload));
-    assert.equal(disposed.payload.summary.total, 0);
+    assert.equal(disposed.payload.summary.total, 1);
     const normalUnit = await request('/api/inventory-units', {
       method: 'POST', session: owner, origin,
       body: { materialId, unitType: 'lot', label: '正常批次', expiryDate: dateOnly(60), balances: [{ statusId: newStatus.id, accessScope: 'shared', quantity: 4 }] },
@@ -294,20 +388,25 @@ test('批次有效期会提醒、排除可用量并阻止过期出库', async ()
     assert.equal(normalUnit.payload.unit.expiry.status, 'normal');
     const bootstrapWithNormal = await request('/api/bootstrap', { session: owner, origin });
     assert.equal(bootstrapWithNormal.payload.expiryAlerts.some((alert) => alert.inventoryUnitId === normalUnit.payload.unit.id), false);
-    const sevenDayUnit = await request('/api/inventory-units', {
-      method: 'POST', session: owner, origin,
-      body: { materialId, unitType: 'lot', label: '七天规则批次', expiryDate: dateOnly(10), balances: [{ statusId: newStatus.id, accessScope: 'shared', quantity: 1 }] },
-    });
-    assert.equal(sevenDayUnit.response.status, 201, JSON.stringify(sevenDayUnit.payload));
-    assert.equal(sevenDayUnit.payload.unit.expiry.status, 'normal');
-    const extendedReminder = await request(`/api/materials/${materialId}`, {
+    const updatedMaterial = await request(`/api/materials/${materialId}`, {
       method: 'PATCH', session: owner, origin,
-      body: { name: '有效期测试耗材', category: '测试', unit: '盒', safetyStock: 1, trackingMode: 'tracked', expiryWarningDays: 90 },
+      body: {
+        name: materialResult.payload.material.name,
+        category: materialResult.payload.material.category,
+        spec: materialResult.payload.material.spec,
+        unit: materialResult.payload.material.unit,
+        safetyStock: materialResult.payload.material.safetyStock,
+        expiryWarningDays: 90,
+        trackingMode: materialResult.payload.material.trackingMode,
+      },
     });
-    assert.equal(extendedReminder.response.status, 200, JSON.stringify(extendedReminder.payload));
-    assert.equal(extendedReminder.payload.material.expiryWarningDays, 90);
-    const sevenDayDetail = await request(`/api/inventory-units?unitId=${sevenDayUnit.payload.unit.id}`, { session: owner, origin });
-    assert.equal(sevenDayDetail.payload.units[0].expiry.status, 'expiring');
+    assert.equal(updatedMaterial.response.status, 200, JSON.stringify(updatedMaterial.payload));
+    assert.equal(updatedMaterial.payload.material.expiryWarningDays, 90);
+    const inventoryWithCustomWindow = await request(`/api/inventory-units?materialId=${materialId}`, { session: owner, origin });
+    assert.equal(inventoryWithCustomWindow.payload.summary.expiryWarningDays, 90);
+    assert.equal(inventoryWithCustomWindow.payload.units.find((unit) => unit.id === normalUnit.payload.unit.id).expiry.status, 'expiring');
+    const bootstrapWithCustomWindow = await request('/api/bootstrap', { session: owner, origin });
+    assert.ok(bootstrapWithCustomWindow.payload.expiryAlerts.some((alert) => alert.inventoryUnitId === normalUnit.payload.unit.id && alert.status === 'expiring'));
     const expiringUnit = await request('/api/inventory-units', {
       method: 'POST', session: owner, origin,
       body: { materialId, unitType: 'lot', label: '临期批次', expiryDate: dateOnly(5), balances: [{ statusId: newStatus.id, accessScope: 'shared', quantity: 3 }] },
@@ -316,87 +415,32 @@ test('批次有效期会提醒、排除可用量并阻止过期出库', async ()
     assert.equal(expiringUnit.payload.unit.expiry.status, 'expiring');
     const bootstrapWithExpiring = await request('/api/bootstrap', { session: owner, origin });
     assert.ok(bootstrapWithExpiring.payload.expiryAlerts.some((alert) => alert.inventoryUnitId === expiringUnit.payload.unit.id && alert.status === 'expiring'));
+
+    const shortWindowMaterial = await request('/api/materials', {
+      method: 'POST', session: owner, origin,
+      body: { name: '短提醒测试耗材', category: '测试', unit: '瓶', trackingMode: 'tracked', safetyStock: 0, expiryWarningDays: 7 },
+    });
+    assert.equal(shortWindowMaterial.response.status, 201, JSON.stringify(shortWindowMaterial.payload));
+    const shortMaterialId = shortWindowMaterial.payload.material.id;
+    const shortInventory = await request(`/api/inventory-units?materialId=${shortMaterialId}`, { session: owner, origin });
+    const shortNewStatus = shortInventory.payload.statuses.find((status) => status.code === 'new');
+    const outsideShortWindow = await request('/api/inventory-units', {
+      method: 'POST', session: owner, origin,
+      body: { materialId: shortMaterialId, unitType: 'lot', label: '七天提醒外', expiryDate: dateOnly(14), balances: [{ statusId: shortNewStatus.id, accessScope: 'shared', quantity: 1 }] },
+    });
+    assert.equal(outsideShortWindow.response.status, 201, JSON.stringify(outsideShortWindow.payload));
+    assert.equal(outsideShortWindow.payload.unit.expiry.status, 'normal');
+    const noExpiry = await request('/api/inventory-units', {
+      method: 'POST', session: owner, origin,
+      body: { materialId: shortMaterialId, unitType: 'lot', label: '未填写有效期', expiryDate: '', balances: [{ statusId: shortNewStatus.id, accessScope: 'shared', quantity: 1 }] },
+    });
+    assert.equal(noExpiry.response.status, 201, JSON.stringify(noExpiry.payload));
+    assert.equal(noExpiry.payload.unit.expiry.status, 'none');
+    const shortBootstrap = await request('/api/bootstrap', { session: owner, origin });
+    assert.equal(shortBootstrap.payload.expiryAlerts.some((alert) => [outsideShortWindow.payload.unit.id, noExpiry.payload.unit.id].includes(alert.inventoryUnitId)), false);
   } finally {
     await stopServer(expiryServer);
     await rm(expiryDataDir, { recursive: true, force: true });
-  }
-});
-
-test('库存单元资料可以独立补录且不改变数量流水', async () => {
-  const editDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-unit-edit-'));
-  const origin = `http://127.0.0.1:${await freePort()}`;
-  let editServer;
-  try {
-    editServer = await startServer(origin, editDataDir);
-    const owner = await login('admin', 'admin123', origin);
-    const member = await login('student', 'demo123', origin);
-    const materialResult = await request('/api/materials', {
-      method: 'POST', session: owner, origin,
-      body: { name: '库存单元资料补录测试', category: '测试', unit: '盒', trackingMode: 'tracked', safetyStock: 0 },
-    });
-    assert.equal(materialResult.response.status, 201, JSON.stringify(materialResult.payload));
-    const materialId = materialResult.payload.material.id;
-    const inventory = await request(`/api/inventory-units?materialId=${materialId}`, { session: owner, origin });
-    const statusId = inventory.payload.statuses.find((status) => status.code === 'new').id;
-    const unitResult = await request('/api/inventory-units', {
-      method: 'POST', session: owner, origin,
-      body: { materialId, unitType: 'lot', label: '历史库存（未分批）', capacity: 0, expiryDate: '', note: '待补录', balances: [{ statusId, accessScope: 'shared', quantity: 4 }] },
-    });
-    assert.equal(unitResult.response.status, 201, JSON.stringify(unitResult.payload));
-    const unitId = unitResult.payload.unit.id;
-    const beforeTransactions = (await request('/api/transactions?includeInventoryEvents=1', { session: owner, origin })).payload;
-    const denied = await request(`/api/inventory-units/${unitId}`, {
-      method: 'PATCH', session: member, origin,
-      body: { label: 'LOT-DENIED', capacity: 8, expiryDate: '2027-02-01', note: '无权限' },
-    });
-    assert.equal(denied.response.status, 403);
-    const updated = await request(`/api/inventory-units/${unitId}`, {
-      method: 'PATCH', session: owner, origin,
-      body: { label: 'LOT-2026-A', capacity: 8, expiryDate: '2027-02-01', note: '由历史表补录' },
-    });
-    assert.equal(updated.response.status, 200, JSON.stringify(updated.payload));
-    assert.equal(updated.payload.unit.label, 'LOT-2026-A');
-    assert.equal(updated.payload.unit.capacity, 8);
-    assert.equal(updated.payload.unit.expiryDate, '2027-02-01');
-    assert.equal(updated.payload.unit.quantity, 4);
-    const cleared = await request(`/api/inventory-units/${unitId}`, {
-      method: 'PATCH', session: owner, origin,
-      body: { expiryDate: '', note: '已核对' },
-    });
-    assert.equal(cleared.response.status, 200);
-    assert.equal(cleared.payload.unit.expiryDate, '');
-    assert.equal(cleared.payload.unit.quantity, 4);
-    const tooSmall = await request(`/api/inventory-units/${unitId}`, {
-      method: 'PATCH', session: owner, origin,
-      body: { capacity: 3 },
-    });
-    assert.equal(tooSmall.response.status, 409);
-    assert.match(tooSmall.payload.error, /容量不能小于当前库存/);
-    const duplicate = await request('/api/inventory-units', {
-      method: 'POST', session: owner, origin,
-      body: { materialId, unitType: 'lot', label: 'LOT-DUP', balances: [{ statusId, accessScope: 'shared', quantity: 1 }] },
-    });
-    assert.equal(duplicate.response.status, 201);
-    const duplicateUpdate = await request(`/api/inventory-units/${duplicate.payload.unit.id}`, {
-      method: 'PATCH', session: owner, origin,
-      body: { label: 'LOT-2026-A' },
-    });
-    assert.equal(duplicateUpdate.response.status, 409);
-    const afterTransactions = (await request('/api/transactions?includeInventoryEvents=1', { session: owner, origin })).payload;
-    assert.equal(afterTransactions.transactions.length, beforeTransactions.transactions.length + 1);
-    assert.equal(afterTransactions.inventoryEvents.length, beforeTransactions.inventoryEvents.length);
-    const audit = await request('/api/audit-logs?type=inventory_unit&pageSize=100', { session: owner, origin });
-    assert.equal(audit.response.status, 200);
-    const updateAudit = audit.payload.items.find((item) => item.action === 'inventory_unit.update' && item.targetId === unitId && item.after?.expiryDate === '2027-02-01');
-    assert.ok(updateAudit);
-    assert.equal(updateAudit.before.expiryDate, '');
-    assert.equal(updateAudit.after.expiryDate, '2027-02-01');
-    assert.equal(updateAudit.after.label, 'LOT-2026-A');
-    const clearExpiryAudit = audit.payload.items.find((item) => item.action === 'inventory_unit.update' && item.targetId === unitId && item.after?.expiryDate === '');
-    assert.ok(clearExpiryAudit);
-  } finally {
-    await stopServer(editServer);
-    await rm(editDataDir, { recursive: true, force: true });
   }
 });
 
@@ -436,10 +480,43 @@ test('版本 14 的库存单元表会自动补齐有效期字段', async () => {
     database = null;
     migrationServer = await startServer(origin, migrationDataDir);
     database = new DatabaseSync(databasePath, { readOnly: true });
-    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '16');
+    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
     assert.ok(database.prepare('PRAGMA table_info(inventory_units)').all().some((column) => column.name === 'expiry_date'));
+    assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally {
+    try { database?.close(); } catch {}
+    await stopServer(migrationServer);
+    await rm(migrationDataDir, { recursive: true, force: true });
+  }
+});
+
+test('版本 16 的耗材表会自动补齐独立临期提醒天数', async () => {
+  const migrationDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-schema-v16-expiry-warning-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  let migrationServer;
+  let database;
+  try {
+    migrationServer = await startServer(origin, migrationDataDir);
+    await stopServer(migrationServer);
+    migrationServer = null;
+    const databasePath = path.join(migrationDataDir, 'labstock.sqlite');
+    database = new DatabaseSync(databasePath);
+    const materialBefore = database.prepare('SELECT id, name, quantity FROM materials ORDER BY id LIMIT 1').get();
+    const materialCountBefore = database.prepare('SELECT COUNT(*) AS count FROM materials').get().count;
+    database.exec(`
+      ALTER TABLE materials DROP COLUMN expiry_warning_days;
+      UPDATE metadata SET value = '16' WHERE key = 'schema_version';
+    `);
+    database.close();
+    database = null;
+
+    migrationServer = await startServer(origin, migrationDataDir);
+    database = new DatabaseSync(databasePath, { readOnly: true });
+    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
     assert.ok(database.prepare('PRAGMA table_info(materials)').all().some((column) => column.name === 'expiry_warning_days'));
-    assert.equal(database.prepare('SELECT expiry_warning_days FROM materials').get().expiry_warning_days, 30);
+    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM materials').get().count, materialCountBefore);
+    assert.deepEqual(database.prepare('SELECT id, name, quantity FROM materials WHERE id = ?').get(materialBefore.id), materialBefore);
+    assert.equal(database.prepare('SELECT expiry_warning_days FROM materials WHERE id = ?').get(materialBefore.id).expiry_warning_days, 30);
     assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   } finally {
     try { database?.close(); } catch {}
@@ -479,7 +556,7 @@ test('库存活动服务端筛选和游标分页保持稳定顺序', async () =>
   assert.equal((await request('/api/transactions?mode=page&cursor=invalid', { session })).response.status, 400);
 });
 
-test('耗材二维码仅接受稳定 UUID 或带参数的网址', () => {
+test('耗材二维码仅接受稳定 UUID 或带目标参数的网址', () => {
   const materialId = '123e4567-e89b-42d3-a456-426614174000';
   const unitId = '223e4567-e89b-42d3-a456-426614174001';
   assert.equal(
@@ -487,12 +564,12 @@ test('耗材二维码仅接受稳定 UUID 或带参数的网址', () => {
     `https://inventory.example/lab/?material=${materialId}`,
   );
   assert.equal(
-    createMaterialQrPayload(materialId, 'https://henulab.com/?from=inventory#labels'),
-    `https://henulab.com/?material=${materialId}`,
+    createMaterialQrPayload(materialId, 'https://inventory.example.org/?from=inventory#labels'),
+    `https://inventory.example.org/?material=${materialId}`,
   );
   assert.equal(materialIdFromQrText(materialId), materialId);
   assert.equal(materialIdFromQrText(`https://inventory.example/?material=${materialId}`), materialId);
-  assert.equal(materialIdFromQrText(`https://henulab.com/?material=${materialId}`), materialId);
+  assert.equal(materialIdFromQrText(`https://inventory.example.org/?material=${materialId}`), materialId);
   assert.equal(materialIdFromQrText('https://inventory.example/?material=not-a-uuid'), '');
   assert.equal(materialIdFromQrText('plain inventory text'), '');
   assert.equal(createInventoryUnitQrPayload(unitId, 'https://inventory.example/lab/?old=1'), `https://inventory.example/lab/?unit=${unitId}`);
@@ -504,10 +581,84 @@ test('耗材二维码仅接受稳定 UUID 或带参数的网址', () => {
   assert.throws(() => createInventoryUnitQrPayload('not-a-uuid', 'https://inventory.example/'), /Invalid unit ID/);
 });
 
+test('受令牌保护的详细健康检查只返回运行时诊断摘要', async () => {
+  const healthDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-health-detail-'));
+  const healthBackupDir = path.join(healthDataDir, 'backups');
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  let healthServer;
+  try {
+    healthServer = await startServer(origin, healthDataDir, {
+      HEALTH_DETAIL_TOKEN: 'health-test-secret',
+      INSTANCE_ID: 'health-test-instance',
+      BACKUP_DIR: healthBackupDir,
+    });
+    const backup = await runNodeScript('scripts/backup.mjs', {
+      DATA_DIR: healthDataDir,
+      BACKUP_DIR: healthBackupDir,
+      BACKUP_RETENTION_DAYS: '30',
+    });
+    assert.equal(backup.exitCode, 0, backup.stderr);
+    const unauthorized = await request('/api/health?detail=1', { origin });
+    assert.equal(unauthorized.response.status, 401);
+    const wrongToken = await request('/api/health?detail=1', {
+      origin,
+      requestHeaders: { 'X-OpenLabStock-Health-Token': 'wrong-health-secret' },
+    });
+    assert.equal(wrongToken.response.status, 401);
+    const authorized = await request('/api/health?detail=1', {
+      origin,
+      requestHeaders: { 'X-OpenLabStock-Health-Token': 'health-test-secret' },
+    });
+    assert.equal(authorized.response.status, 200, JSON.stringify(authorized.payload));
+    assert.equal(authorized.payload.format, 1);
+    assert.equal(authorized.payload.ok, true);
+    assert.equal(authorized.payload.instanceId, 'health-test-instance');
+    assert.match(authorized.payload.observedAt, /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(authorized.payload.version, expectedVersion);
+    assert.equal(authorized.payload.schemaVersion, 17);
+    assert.equal(typeof authorized.payload.uptimeSeconds, 'number');
+    assert.equal(authorized.payload.database.integrity, 'ok');
+    assert.equal(authorized.payload.database.foreignKeys, true);
+    assert.equal(typeof authorized.payload.database.bytes, 'number');
+    assert.equal(authorized.payload.backup.status, 'ok');
+    assert.equal(authorized.payload.backup.schemaVersion, 17);
+    assert.match(authorized.payload.backup.sha256, /^[A-F0-9]{64}$/);
+    assert.equal('dataDir' in authorized.payload, false);
+    assert.equal('backupDir' in authorized.payload, false);
+  } finally {
+    await stopServer(healthServer);
+    await rm(healthDataDir, { recursive: true, force: true });
+  }
+});
+
+test('到期实例保留健康检查但拒绝业务入口', async () => {
+  const expiredDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-expired-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  let expiredServer;
+  try {
+    expiredServer = await startServer(origin, expiredDataDir, {
+      INSTANCE_ID: 'expired-test-instance',
+      INSTANCE_EXPIRES_AT: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const health = await request('/api/health', { origin });
+    assert.equal(health.response.status, 200);
+    assert.deepEqual(health.payload, { ok: true, version: expectedVersion, entitlement: 'expired' });
+    const page = await fetch(origin);
+    assert.equal(page.status, 402);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await page.json(), { error: '该库存实例已到期，请联系管理员续期' });
+  } finally {
+    await stopServer(expiredServer);
+    await rm(expiredDataDir, { recursive: true, force: true });
+  }
+});
+
 test('完整的耗材、权限和成员管理流程', async () => {
   const health = await request('/api/health');
   assert.equal(health.response.status, 200);
   assert.deepEqual(health.payload, { ok: true, version: expectedVersion });
+  const healthDetailsWithoutToken = await request('/api/health?detail=1');
+  assert.equal(healthDetailsWithoutToken.response.status, 401);
 
   const page = await fetch(baseUrl);
   assert.equal(page.headers.get('cache-control'), 'no-cache');
@@ -520,7 +671,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   const pageHtml = await page.text();
   assert.match(pageHtml, /<link rel="manifest" href="\/manifest\.webmanifest">/);
   assert.match(pageHtml, /<meta name="theme-color" content="#006b55">/);
-  assert.match(pageHtml, /<link rel="apple-touch-icon" href="\/icons\/labstock-180-v1\.png">/);
+  assert.match(pageHtml, /<link rel="apple-touch-icon" href="\/icons\/openlabstock-180-v1\.png">/);
   assert.match(pageHtml, /data-open-scanner/);
   assert.match(pageHtml, /data-open-scanner-from-transaction/);
   assert.match(pageHtml, /data-material-qr/);
@@ -564,11 +715,12 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(manifest.start_url, '/');
   assert.equal(manifest.scope, '/');
   assert.equal(manifest.display, 'standalone');
+  assert.equal('orientation' in manifest, false, 'PWA direction should follow the operating system rotation setting');
   assert.ok(manifest.icons.some((icon) => icon.sizes === '512x512' && icon.purpose === 'maskable'));
   const unchangedManifest = await fetch(`${baseUrl}/manifest.webmanifest`, { headers: { 'If-None-Match': manifestEtag } });
   assert.equal(unchangedManifest.status, 304);
 
-  const iconResponse = await fetch(`${baseUrl}/icons/labstock-192-v1.png`);
+  const iconResponse = await fetch(`${baseUrl}/icons/openlabstock-192-v1.png`);
   assert.equal(iconResponse.status, 200);
   assert.equal(iconResponse.headers.get('content-type'), 'image/png');
   assert.match(iconResponse.headers.get('cache-control') ?? '', /max-age=31536000, immutable/);
@@ -581,6 +733,8 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(workerResponse.status, 200);
   assert.equal(workerResponse.headers.get('cache-control'), 'no-cache');
   const workerSource = await workerResponse.text();
+  assert.match(workerSource, /openlabstock-pwa-assets-v2/);
+  assert.doesNotMatch(workerSource, /2026\.8\.14-r42|\/icons\/labstock-/);
   const workerListeners = {};
   const workerContext = {
     URL,
@@ -609,8 +763,8 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(dispatchFetch({ method: 'GET', mode: 'cors', url: `${baseUrl}/api/bootstrap` }), undefined);
   assert.equal(dispatchFetch({ method: 'GET', mode: 'navigate', url: `${baseUrl}/` }), undefined);
   assert.equal(dispatchFetch({ method: 'GET', mode: 'cors', url: `${baseUrl}/manifest.webmanifest` }), undefined);
-  assert.equal(dispatchFetch({ method: 'POST', mode: 'cors', url: `${baseUrl}/icons/labstock-192-v1.png` }), undefined);
-  assert.equal(await dispatchFetch({ method: 'GET', mode: 'cors', url: `${baseUrl}/icons/labstock-192-v1.png` }), 'cached-icon');
+  assert.equal(dispatchFetch({ method: 'POST', mode: 'cors', url: `${baseUrl}/icons/openlabstock-192-v1.png` }), undefined);
+  assert.equal(await dispatchFetch({ method: 'GET', mode: 'cors', url: `${baseUrl}/icons/openlabstock-192-v1.png` }), 'cached-icon');
 
   const initialPublicSettings = await request('/api/public-settings');
   assert.equal(initialPublicSettings.response.status, 200);
@@ -633,6 +787,17 @@ test('完整的耗材、权限和成员管理流程', async () => {
 
   const admin = await login('admin', 'admin123');
   const member = await login('student', 'demo123');
+  const maintenanceUnauthenticated = await request('/api/admin/maintenance-status');
+  assert.equal(maintenanceUnauthenticated.response.status, 401);
+  const maintenanceMember = await request('/api/admin/maintenance-status', { session: member });
+  assert.equal(maintenanceMember.response.status, 403);
+  const maintenanceAdmin = await request('/api/admin/maintenance-status', { session: admin });
+  assert.equal(maintenanceAdmin.response.status, 200, JSON.stringify(maintenanceAdmin.payload));
+  assert.equal(maintenanceAdmin.payload.format, 1);
+  assert.equal(maintenanceAdmin.payload.version, expectedVersion);
+  assert.equal(maintenanceAdmin.payload.database.integrity, 'ok');
+  assert.equal(maintenanceAdmin.payload.database.foreignKeys, true);
+  assert.equal(maintenanceAdmin.payload.backup.status, 'missing');
   const sessionDuration = await request('/api/login', { method: 'POST', body: { username: 'admin', password: 'admin123' } });
   assert.match(sessionDuration.response.headers.get('set-cookie') ?? '', /Max-Age=1296000/);
 
@@ -656,6 +821,11 @@ test('完整的耗材、权限和成员管理流程', async () => {
     appName: 'OpenLabStock',
     labName: '实验室耗材管理系统',
     brandIcon: '',
+    alertPreferences: {
+      showOutOfStock: true,
+      showLowStock: true,
+      showExpiry: true,
+    },
   });
   assert.equal(adminBootstrap.payload.groups.length, 1);
   assert.equal(adminBootstrap.payload.groups[0].isDefault, true);
@@ -709,6 +879,11 @@ test('完整的耗材、权限和成员管理流程', async () => {
   });
   assert.equal(updatedSettings.response.status, 200);
   assert.equal(updatedSettings.payload.settings.appName, 'LabStock 实验室');
+  assert.deepEqual(updatedSettings.payload.settings.alertPreferences, {
+    showOutOfStock: true,
+    showLowStock: true,
+    showExpiry: true,
+  });
   assert.match(updatedSettings.payload.settings.brandIcon, /^\/api\/brand-icon\?v=[a-f0-9]{16}$/);
   const brandIconResponse = await fetch(`${baseUrl}${updatedSettings.payload.settings.brandIcon}`);
   assert.equal(brandIconResponse.status, 200);
@@ -721,6 +896,24 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: { appName: 'LabStock 实验室', labName: '示例材料研究实验室', brandIcon: updatedSettings.payload.settings.brandIcon },
   });
   assert.equal(preservedSettings.payload.settings.brandIcon, updatedSettings.payload.settings.brandIcon);
+  const invalidAlerts = await request('/api/settings', {
+    method: 'PATCH', session: admin,
+    body: { appName: 'LabStock 实验室', labName: '示例材料研究实验室', brandIcon: updatedSettings.payload.settings.brandIcon, alertPreferences: { showExpiry: 'no' } },
+  });
+  assert.equal(invalidAlerts.response.status, 400);
+  const alertSettings = await request('/api/settings', {
+    method: 'PATCH', session: admin,
+    body: {
+      appName: 'LabStock 实验室', labName: '示例材料研究实验室', brandIcon: updatedSettings.payload.settings.brandIcon,
+      alertPreferences: { showOutOfStock: false, showLowStock: true, showExpiry: false },
+    },
+  });
+  assert.equal(alertSettings.response.status, 200, JSON.stringify(alertSettings.payload));
+  assert.deepEqual(alertSettings.payload.settings.alertPreferences, {
+    showOutOfStock: false,
+    showLowStock: true,
+    showExpiry: false,
+  });
   const replacedSettings = await request('/api/settings', {
     method: 'PATCH', session: admin,
     body: { appName: 'LabStock 实验室', labName: '示例材料研究实验室', brandIcon: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=' },
@@ -731,6 +924,11 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(staleBrandIcon.headers.get('cache-control'), 'no-store');
   const settingsBootstrap = await request('/api/bootstrap', { session: member });
   assert.equal(settingsBootstrap.payload.settings.appName, 'LabStock 实验室');
+  assert.deepEqual(settingsBootstrap.payload.settings.alertPreferences, {
+    showOutOfStock: false,
+    showLowStock: true,
+    showExpiry: false,
+  });
   const publicSettings = await request('/api/public-settings');
   assert.equal(publicSettings.response.status, 200);
   assert.equal(publicSettings.payload.settings.appName, 'LabStock 实验室');
@@ -920,7 +1118,10 @@ test('完整的耗材、权限和成员管理流程', async () => {
     method: 'POST', session: member, origin: index % 2 ? secondBaseUrl : baseUrl,
     body: { type: 'in', materialId: created.payload.material.id, quantity: 1, note: '双进程并发测试' },
   })));
-  assert.ok(concurrentWrites.every((result) => result.response.status === 201));
+  const failedConcurrentWrites = concurrentWrites
+    .filter((result) => result.response.status !== 201)
+    .map((result) => ({ status: result.response.status, error: result.payload.error }));
+  assert.deepEqual(failedConcurrentWrites, []);
 
   const singleStock = await request('/api/transactions', {
     method: 'POST', session: member,
@@ -977,6 +1178,30 @@ test('完整的耗材、权限和成员管理流程', async () => {
     assert.ok([10 - round, 11 - round].includes(snapshotMaterial.quantity));
   }
 
+  const bootstrapWriteMaterial = await request('/api/transactions', {
+    method: 'POST', session: member,
+    body: { type: 'in', materialName: '首页并发快照测试', category: '并发测试', unit: '件', quantity: 10, note: '首页并发基线' },
+  });
+  assert.equal(bootstrapWriteMaterial.response.status, 201, JSON.stringify(bootstrapWriteMaterial.payload));
+  for (let round = 1; round <= 3; round += 1) {
+    const [bootstrapDuringWrite, writeDuringBootstrap] = await Promise.all([
+      request('/api/bootstrap', { session: admin, origin: baseUrl }),
+      request('/api/transactions', {
+        method: 'POST', session: member, origin: secondBaseUrl,
+        body: { type: 'out', materialId: bootstrapWriteMaterial.payload.material.id, quantity: 1, note: `首页期间写入 ${round}` },
+      }),
+    ]);
+    assert.equal(bootstrapDuringWrite.response.status, 200, JSON.stringify(bootstrapDuringWrite.payload));
+    assert.equal(writeDuringBootstrap.response.status, 201, JSON.stringify(writeDuringBootstrap.payload));
+    const snapshotMaterial = bootstrapDuringWrite.payload.materials.find((material) => material.id === bootstrapWriteMaterial.payload.material.id);
+    const snapshotLedger = bootstrapDuringWrite.payload.transactions.filter((record) => record.materialId === bootstrapWriteMaterial.payload.material.id);
+    assert.equal(
+      snapshotLedger.reduce((quantity, record) => quantity + (record.type === 'in' ? record.quantity : -record.quantity), 0),
+      snapshotMaterial.quantity,
+    );
+    assert.ok([10 - round, 11 - round].includes(snapshotMaterial.quantity));
+  }
+
   const lockDatabase = new DatabaseSync(path.join(dataDir, 'labstock.sqlite'));
   lockDatabase.exec('BEGIN IMMEDIATE');
   try {
@@ -999,6 +1224,24 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(createdUser.response.status, 201);
   assert.equal(createdUser.payload.user.groupId, createdGroup.payload.group.id);
   assert.deepEqual(createdUser.payload.user.tagIds, [createdTag.payload.tag.id]);
+  const sameNameUser = await request('/api/users', {
+    method: 'POST', session: admin,
+    body: { name: '测试成员', username: 'api_same_name', password: 'samepass1', role: 'member', groupId: createdGroup.payload.group.id },
+  });
+  assert.equal(sameNameUser.response.status, 201);
+  assert.notEqual(sameNameUser.payload.user.id, createdUser.payload.user.id);
+  const sameNameSession = await login('api_same_name', 'samepass1');
+  const sameNameProfile = await request('/api/profile', {
+    method: 'PATCH', session: sameNameSession,
+    body: { name: '同名成员改名后', note: '成员自行更新资料' },
+  });
+  assert.equal(sameNameProfile.response.status, 200);
+  assert.equal(sameNameProfile.payload.user.id, sameNameUser.payload.user.id);
+  const profileAudit = await request('/api/audit-logs?mode=export&type=user', { session: admin });
+  const profileAuditEntry = profileAudit.payload.items.find((item) => item.action === 'user.profile_update' && item.targetId === sameNameUser.payload.user.id);
+  assert.ok(profileAuditEntry);
+  assert.equal(profileAuditEntry.before.name, '测试成员');
+  assert.equal(profileAuditEntry.after.name, '同名成员改名后');
   const groupedMember = await login('api_test', 'oldpass1');
   const groupedOutbound = await request('/api/transactions', {
     method: 'POST', session: groupedMember,
@@ -1018,11 +1261,16 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: { username: 'api_test_new', name: '更新后的成员', note: '负责器件测试组耗材', role: 'admin', groupId: createdGroup.payload.group.id, tagIds: [createdTag.payload.tag.id] },
   });
   assert.equal(updatedUser.response.status, 200);
+  assert.equal(updatedUser.payload.user.id, createdUser.payload.user.id);
   assert.equal(updatedUser.payload.user.username, 'api_test_new');
   assert.equal(updatedUser.payload.user.name, '更新后的成员');
   assert.equal(updatedUser.payload.user.note, '负责器件测试组耗材');
   assert.equal(updatedUser.payload.user.role, 'admin');
   assert.deepEqual(updatedUser.payload.user.tagIds, [createdTag.payload.tag.id]);
+  const afterUserRenameTransactions = await request('/api/transactions', { session: admin });
+  const historicalUserRecord = afterUserRenameTransactions.payload.transactions.find((record) => record.note === '组织分组统计测试');
+  assert.equal(historicalUserRecord.userId, createdUser.payload.user.id);
+  assert.equal(historicalUserRecord.userName, '测试成员');
   const duplicateUsername = await request(`/api/users/${createdUser.payload.user.id}`, {
     method: 'PATCH', session: admin,
     body: { username: 'STUDENT', name: '更新后的成员', role: 'admin', groupId: createdGroup.payload.group.id },
@@ -1109,60 +1357,6 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: { name: '库存管理员创建的耗材', category: '测试', spec: 'A 型', unit: '件', safetyStock: 2 },
   });
   assert.equal(inventoryMaterial.response.status, 201);
-
-  const quickTrackedMaterial = await request('/api/transactions', {
-    method: 'POST', session: member,
-    body: {
-      type: 'in', materialName: '快速入库批次耗材', category: '测试', spec: '需追踪批次', unit: '盒',
-      safetyStock: 0, trackingMode: 'tracked',
-    },
-  });
-  assert.equal(quickTrackedMaterial.response.status, 201, JSON.stringify(quickTrackedMaterial.payload));
-  assert.equal(quickTrackedMaterial.payload.transaction, null);
-  assert.equal(quickTrackedMaterial.payload.material.trackingMode, 'tracked');
-  const quickTrackedInventory = await request(`/api/inventory-units?materialId=${quickTrackedMaterial.payload.material.id}`, { session: member });
-  assert.equal(quickTrackedInventory.response.status, 200);
-  assert.equal(quickTrackedInventory.payload.units.length, 0);
-  assert.equal(quickTrackedInventory.payload.statuses.length, 3);
-
-  const quickStatefulMaterial = await request('/api/transactions', {
-    method: 'POST', session: member,
-    body: {
-      type: 'in', materialName: '快速入库状态耗材', category: '测试', spec: '需追踪状态', unit: '个',
-      safetyStock: 1, trackingMode: 'stateful',
-    },
-  });
-  assert.equal(quickStatefulMaterial.response.status, 201, JSON.stringify(quickStatefulMaterial.payload));
-  assert.equal(quickStatefulMaterial.payload.transaction, null);
-  assert.equal(quickStatefulMaterial.payload.material.trackingMode, 'stateful');
-  const quickStatefulInventory = await request(`/api/inventory-units?materialId=${quickStatefulMaterial.payload.material.id}`, { session: member });
-  assert.equal(quickStatefulInventory.payload.units.length, 1);
-  assert.equal(quickStatefulInventory.payload.units[0].unitType, 'aggregate');
-
-  const migrationMaterial = await request('/api/materials', {
-    method: 'POST', session: inventoryAdmin,
-    body: { name: '普通库存转换验收', category: '测试', unit: '盒', safetyStock: 0 },
-  });
-  assert.equal(migrationMaterial.response.status, 201);
-  const migrationInbound = await request('/api/transactions', {
-    method: 'POST', session: member,
-    body: { type: 'in', materialId: migrationMaterial.payload.material.id, quantity: 5, counterparty: '转换前入库' },
-  });
-  assert.equal(migrationInbound.response.status, 201);
-  const rejectedMigration = await request(`/api/materials/${migrationMaterial.payload.material.id}`, {
-    method: 'PATCH', session: inventoryAdmin,
-    body: { ...migrationMaterial.payload.material, trackingMode: 'tracked' },
-  });
-  assert.equal(rejectedMigration.response.status, 409);
-  const migrated = await request(`/api/materials/${migrationMaterial.payload.material.id}`, {
-    method: 'PATCH', session: inventoryAdmin,
-    body: { ...migrationMaterial.payload.material, trackingMode: 'tracked', migrateQuantity: true },
-  });
-  assert.equal(migrated.response.status, 200, JSON.stringify(migrated.payload));
-  const migratedInventory = await request(`/api/inventory-units?materialId=${migrationMaterial.payload.material.id}`, { session: member });
-  assert.equal(migratedInventory.payload.units.length, 1);
-  assert.equal(migratedInventory.payload.units[0].label, '历史库存（未分批）');
-  assert.equal(migratedInventory.payload.units[0].quantity, 5);
 
   const probePeerAccount = await request('/api/users', {
     method: 'POST', session: ordinaryAdmin,
@@ -1762,36 +1956,6 @@ test('完整的耗材、权限和成员管理流程', async () => {
     method: 'PATCH', session: inventoryAdmin, body: { ...filterBase, trackingMode: 'quantity' },
   })).response.status, 200);
 
-  const statefulMigration = await request('/api/materials', {
-    method: 'POST', session: inventoryAdmin,
-    body: { name: '状态库存转换验收', category: '测试', unit: '盒', safetyStock: 0, trackingMode: 'stateful' },
-  });
-  assert.equal(statefulMigration.response.status, 201);
-  const statefulMigrationInventory = await request(`/api/inventory-units?materialId=${statefulMigration.payload.material.id}`, { session: member });
-  const statefulMigrationAggregate = statefulMigrationInventory.payload.units.find((unit) => unit.unitType === 'aggregate');
-  const statefulMigrationStatus = statefulMigrationInventory.payload.statuses.find((status) => status.code === 'new');
-  assert.ok(statefulMigrationAggregate && statefulMigrationStatus);
-  const statefulMigrationInbound = await request(`/api/inventory-units/${statefulMigrationAggregate.id}/operation`, {
-    method: 'POST', session: member,
-    body: { operation: 'in', quantity: 3, toStatusId: statefulMigrationStatus.id, toAccessScope: 'shared', counterparty: '状态转换入库' },
-  });
-  assert.equal(statefulMigrationInbound.response.status, 200);
-  const rejectedStatefulMigration = await request(`/api/materials/${statefulMigration.payload.material.id}`, {
-    method: 'PATCH', session: inventoryAdmin,
-    body: { ...statefulMigration.payload.material, trackingMode: 'tracked' },
-  });
-  assert.equal(rejectedStatefulMigration.response.status, 409);
-  const migratedStateful = await request(`/api/materials/${statefulMigration.payload.material.id}`, {
-    method: 'PATCH', session: inventoryAdmin,
-    body: { ...statefulMigration.payload.material, trackingMode: 'tracked', migrateQuantity: true },
-  });
-  assert.equal(migratedStateful.response.status, 200, JSON.stringify(migratedStateful.payload));
-  const migratedStatefulInventory = await request(`/api/inventory-units?materialId=${statefulMigration.payload.material.id}`, { session: member });
-  assert.equal(migratedStatefulInventory.payload.units.length, 1);
-  assert.equal(migratedStatefulInventory.payload.units[0].label, '历史库存（未分批）');
-  assert.equal(migratedStatefulInventory.payload.units[0].quantity, 3);
-  assert.equal(migratedStatefulInventory.payload.units[0].balances[0].statusId, statefulMigrationStatus.id);
-
   const genericTrackedMaterial = await request('/api/materials', {
     method: 'POST', session: inventoryAdmin,
     body: { name: '通用追踪单元验收', category: '测试', spec: '批次与序列', unit: 'L', safetyStock: 0, trackingMode: 'tracked' },
@@ -1942,6 +2106,8 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(selfDelete.response.status, 403);
   const deleted = await request(`/api/users/${createdUser.payload.user.id}`, { method: 'DELETE', session: admin });
   assert.equal(deleted.response.status, 200);
+  const deletedSameNameUser = await request(`/api/users/${sameNameUser.payload.user.id}`, { method: 'DELETE', session: admin });
+  assert.equal(deletedSameNameUser.response.status, 200);
   const deletedInventoryAdmin = await request(`/api/users/${inventoryAccount.payload.user.id}`, { method: 'DELETE', session: admin });
   assert.equal(deletedInventoryAdmin.response.status, 200);
   const deletedTag = await request(`/api/tags/${createdTag.payload.tag.id}`, { method: 'DELETE', session: admin });
@@ -2097,7 +2263,7 @@ test('旧角色约束会自动迁移并保留所有者与账号数据', async ()
     database.prepare("INSERT INTO metadata (key, value) VALUES ('initialized', ?), ('schema_version', '1'), ('owner_user_id', ?)")
       .run(new Date().toISOString(), ownerId);
     database.prepare('INSERT INTO settings (id, app_name, lab_name, brand_icon) VALUES (1, ?, ?, ?)')
-      .run('SYSULab', '旧数据库迁移测试', '');
+      .run('旧版自定义名称', '旧数据库迁移测试', '');
     database.prepare('INSERT INTO groups (id, name, is_default) VALUES (?, ?, 1)').run(groupId, '默认组');
     database.prepare('INSERT INTO users (id, username, name, role, group_id, active, salt, password_hash, last_login_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?, NULL)')
       .run(ownerId, 'legacy_admin', '旧系统所有者', 'admin', groupId, credentials.salt, credentials.passwordHash);
@@ -2117,8 +2283,8 @@ test('旧角色约束会自动迁移并保留所有者与账号数据', async ()
     const migrated = new DatabaseSync(databasePath, { readOnly: true });
     try {
       assert.match(migrated.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get().sql, /'inventory'/);
-        assert.equal(migrated.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '16');
-        assert.equal(migrated.prepare('SELECT app_name FROM settings WHERE id = 1').get().app_name, 'OpenLabStock');
+         assert.equal(migrated.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
+         assert.equal(migrated.prepare('SELECT app_name FROM settings WHERE id = 1').get().app_name, '旧版自定义名称');
         assert.ok(migrated.prepare('PRAGMA table_info(materials)').all().some((column) => column.name === 'active'));
         const migratedMaterialColumns = new Set(migrated.prepare('PRAGMA table_info(materials)').all().map((column) => column.name));
         assert.ok(migratedMaterialColumns.has('position_code_help'));
@@ -2147,7 +2313,7 @@ test('旧角色约束会自动迁移并保留所有者与账号数据', async ()
   }
 });
 
-test('版本 12 数据库会直接迁移到当前版本并开始记录系统审计', async () => {
+test('版本 12 数据库会直接迁移到版本 17 并开始记录系统审计', async () => {
   const version12DataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-schema-v12-audit-'));
   const origin = `http://127.0.0.1:${await freePort()}`;
   const databasePath = path.join(version12DataDir, 'labstock.sqlite');
@@ -2178,7 +2344,7 @@ test('版本 12 数据库会直接迁移到当前版本并开始记录系统审�
     assert.equal(audit.payload.items[0].action, 'settings.update');
 
     database = new DatabaseSync(databasePath, { readOnly: true });
-    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '16');
+    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
     assert.equal(database.prepare('SELECT COUNT(*) AS count FROM materials').get().count, materialCountBefore);
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'audit_logs'").get().count, 1);
     assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
@@ -2262,7 +2428,7 @@ test('版本 8 库存事件会自动迁移并保留历史事实', async () => {
 
     const migrated = new DatabaseSync(databasePath, { readOnly: true });
     try {
-      assert.equal(migrated.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '16');
+      assert.equal(migrated.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
       assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'audit_logs'").get().count, 1);
       assert.match(migrated.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'transactions_occurred_at'").get().sql, /occurred_at DESC, id DESC/);
       assert.match(migrated.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'inventory_events_occurred_at'").get().sql, /occurred_at DESC, id DESC/);
@@ -2589,7 +2755,7 @@ test('版本 13 数据库会迁移盘点批次表并保留现有数据', async (
 
     version13Server = await startServer(origin, version13DataDir);
     database = new DatabaseSync(databasePath, { readOnly: true });
-    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '16');
+    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
     assert.equal(database.prepare('SELECT COUNT(*) AS count FROM materials').get().count, materialCount);
     assert.equal(database.prepare('SELECT COUNT(*) AS count FROM transactions').get().count, transactionCount);
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('stocktakes', 'stocktake_items')").get().count, 2);

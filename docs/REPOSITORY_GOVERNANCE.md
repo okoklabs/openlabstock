@@ -1,6 +1,6 @@
 # 仓库与文档治理
 
-状态：已采用。最后更新：2026-09-02。
+状态：已采用。最后更新：2026-09-18。
 
 ## 1. 决策摘要
 
@@ -8,10 +8,12 @@
 
 | 仓库 | 可见性 | 主要职责 | 是否拥有应用源码 |
 | --- | --- | --- | --- |
-| GitHub `okoklabs/openlabstock` | Public | 可构建的 OpenLabStock 应用、公共文档、Issue、Release 和贡献治理 | 是，公开预览与稳定版均以此为唯一主仓 |
+| GitHub `okoklabs/openlabstock` | Public | 可构建的 OpenLabStock 应用、公共文档、Issue、Release 和贡献治理 | 是，公开后成为唯一主仓 |
 | 受控的私有运营仓库或系统 | Private | OpenLabStock 生产运维、客户实例、商业材料、私密安全事件和内部 AI 上下文 | 否，只引用发布版本或镜像 |
 
 `okoklabs/openlabstock` 是通用应用源码的唯一来源。通用应用改动必须在本仓库完成；私有运营仓库不得复制一套可独立演化的应用代码。
+
+运行方式也不是两套产品分叉：公共仓库提供无需 OKK 账号、订阅或控制面的单实验室部署；OKK 私有组合层负责身份、团队解析、权益和共享 PostgreSQL 装配。公共应用保留稳定、厂商中立的身份/租户/存储端口，私有端实现这些端口，不把 OKK 业务包进自部署发行物。具体目录和验收见[部署模式与代码边界](./DEPLOYMENT_MODES.md)。
 
 这不是“AI 版应用 + 开源版应用”两个产品。AI 可以参与两个仓库，但各自读取不同的 `AGENTS.md`，并遵守信息可见性边界。
 
@@ -25,6 +27,8 @@
 - 边界清楚的独立服务或扩展包。
 
 公共应用必须能够独立构建、测试和部署。不能依赖私有仓库中的隐藏源码才能完成基本库存功能。
+
+公开上传由仓库内的 `scripts/public-publish.mjs` 统一执行。它默认只接受公共仓库的规范地址，检查当前公开候选文件，并把源码快照、发布清单与 handoff 备份写在仓库外。真正上传时以既有公开主线为父提交创建独立同步分支，只复制通过审查的当前文件树，不直接推送本地私有历史，也不执行 force-push。生产包另由 tag 工作流生成，不作为源码提交的一部分。
 
 采用 AGPL 后，不能把同一应用的通用功能仅用“私有构建开关”隐藏起来并假定其天然不受许可证义务影响。需要闭源的商业控制面或集成应保持独立作品和清晰接口；具体衍生作品、网络使用和分发边界应由熟悉开源许可的律师审核。
 
@@ -152,18 +156,17 @@ openlabstock-operations/
 4. 每个公开发行物都应能追溯到本仓库提交，并包含对应许可证与第三方通知。
 5. 版权来源、历史开发证据、CLA 签署导出和法律意见由私有合规记录保存，不进入本仓库。
 
-本仓库已经包含标准 AGPL 原文、社区治理文件和依赖许可门禁，但这不等于 CLA 已生效或已经取得所有外部贡献的商业再许可权。启用 CLA 和接受外部版权性贡献前仍须完成 `CLA.md` 与 [`CLA Assistant 门禁`](./CLA_ASSISTANT_SETUP.md)中列明的审查和测试。
+本仓库已经包含标准 AGPL 原文、社区治理文件和依赖许可门禁，个人 CLA v1.0 也已于 2026-09-03 启用。但这不等于已经取得所有外部贡献的商业再许可权：只有通过对应协议修订的 `license/cla` 状态并确认贡献权属后才能合并，个人 CLA 不覆盖未经授权的组织所有贡献。签署系统维护与重新签署验收见 [`CLA Assistant 门禁`](./CLA_ASSISTANT_SETUP.md)。
 
 ## 9. 成熟项目对照
 
-2026-09-02 对公开仓库根结构和若干成熟项目进行了轻量核对：
+2026-08-14 对公开仓库根结构做了轻量核对：
 
 | 项目 | 根目录治理文档 | 对本项目的启示 |
 | --- | --- | --- |
 | [Snipe-IT](https://github.com/grokability/snipe-it) | README、LICENSE、CONTRIBUTING、SECURITY、CODE_OF_CONDUCT | 公共使用、许可、贡献和安全入口彼此独立 |
 | [InvenTree](https://github.com/inventree/InvenTree) | 上述文件以及 AGENTS、CHANGELOG，另有 `docs/` | AI/维护者规则可以公开；版本变化与开发文档各有入口 |
 | [eLabFTW](https://github.com/elabftw/elabftw) | README、LICENSE、CONTRIBUTING、SECURITY、CHANGELOG，另有 `documentation/` | 根目录保持项目治理入口，详细说明进入文档目录 |
-| [Home Assistant](https://github.com/home-assistant/core)、[Directus](https://github.com/directus/directus)、[Appwrite](https://github.com/appwrite/appwrite) | README、LICENSE、CONTRIBUTING、SECURITY、CODE_OF_CONDUCT，并公开 `AGENTS.md` 或同类 AI 维护规则 | AI 规则可以公开，但应只写可复用的工程约束；真实运维和敏感上下文仍放私有系统 |
 
 这些项目并不要求把生产拓扑、客户或商业材料放进公共应用仓库。OpenLabStock 应采用相同的职责分离，同时保留符合自身 SQLite、实验室权限和部署方式的文档内容。
 

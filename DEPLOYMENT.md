@@ -1,45 +1,34 @@
 # OpenLabStock 部署指南
 
+版本、生产包、镜像、备份和交接包的命名统一遵循[版本与命名规范](./docs/RELEASE_NAMING.md)。
+
 本文提供不依赖特定实验室、服务器或域名的部署基线。示例域名 `inventory.example.org` 必须替换为操作者自己的域名。不要把生产凭据、数据库或真实服务器清单写入仓库。
 
 ## 运行模型
 
-OpenLabStock 由两个部分组成：
+本指南用于单个实验室自行部署的 OpenLabStock：
 
 - Astro 构建到 `dist/` 的浏览器前端；
 - `server.mjs` 提供 Node API，并通过 `storage.mjs` 访问 SQLite。
 
 默认端口为 `4388`。生产环境建议保持单个 Node 进程，只监听 `127.0.0.1:4388`，再由 Caddy、Nginx 或其他受控反向代理提供 HTTPS。
 
-## 获取固定版本
+此部署模式使用本地账号和一份独立实验室数据库。请求不选择租户；需要多实验室托管的服务端身份、租户解析和数据库配置由托管方单独组装，本指南中的环境文件和生产包只覆盖单实验室运行。
 
-正式部署使用 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 中同一标签的生产包和 manifest，不直接部署 `main`。在 Release 页面复制版本标签，然后下载并校验：
-
-```bash
-RELEASE=YYYYMMDD-rN
-ARCHIVE="OpenLabStock-production-${RELEASE}.tar.gz"
-MANIFEST="OpenLabStock-production-${RELEASE}.manifest.txt"
-BASE_URL="https://github.com/okoklabs/openlabstock/releases/download/${RELEASE}"
-
-curl --fail --location --remote-name "${BASE_URL}/${ARCHIVE}"
-curl --fail --location --remote-name "${BASE_URL}/${MANIFEST}"
-EXPECTED="$(sed -n 's/^sha256: //p' "$MANIFEST")"
-test -n "$EXPECTED"
-printf '%s  %s\n' "$EXPECTED" "$ARCHIVE" | sha256sum --check -
-```
-
-只有看到校验结果为 `OK` 才继续解压。生产包不包含数据库、备份、环境变量或账号信息。
+此部署模式使用本地账号和一份独立实验室数据库。请求不选择租户；需要多实验室托管的服务端身份、租户解析和数据库配置由托管方单独组装，本指南中的环境文件和生产包只覆盖单实验室运行。
 
 ## 本机运行
 
-要求 Node.js `>=22.23.4` 与仓库声明的 pnpm 版本：
+要求 Node.js `>=22.12.0` 与仓库声明的 pnpm 版本：
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm run dev
+corepack pnpm install --frozen-lockfile
+corepack pnpm run verify
+corepack pnpm run build
+corepack pnpm run start
 ```
 
-打开 <http://127.0.0.1:4388/>。本机试用不需要先执行完整测试、许可证检查或依赖审计；这些属于贡献和发布门禁。本机开发数据默认写入 `data/`，该目录已被 Git 忽略。
+打开 <http://127.0.0.1:4388/>。本机开发数据默认写入 `data/`，该目录已被 Git 忽略。
 
 ## 生产目录
 
@@ -74,6 +63,12 @@ TRUST_PROXY=1
 COOKIE_SECURE=1
 ```
 
+HTTP 边界默认允许请求最长 300 秒、请求头最长 60 秒，并在空闲 5 秒后关闭 keep-alive 连接。只有在反向代理和大文件上传确有需要时，才通过 `HTTP_REQUEST_TIMEOUT_MS`、`HTTP_HEADERS_TIMEOUT_MS` 和 `HTTP_KEEP_ALIVE_TIMEOUT_MS` 调整；程序会拒绝超出安全范围、非整数或“请求头超时长于总请求超时”的配置。JSON 请求体上限固定为 5,000,000 字节，数据库恢复文件上限由 `DATABASE_UPLOAD_MAX_BYTES` 控制。
+
+API 的资源 ID 只接受一个安全路径片段。损坏的百分号编码、控制字符以及解码后包含 `/` 或 `\` 的片段会返回 400“请求路径无效”，不会进入数据库查询或文件系统路径解析。
+
+请求目标解析使用内部固定基准，不依赖客户端 `Host` 头；反向代理仍应传递正确的 Host 和协议头供同源校验使用，但异常 Host 不会改变应用路由。
+
 `INITIAL_ADMIN_PASSWORD` 只用于空库创建第一个系统所有者。首次启动成功并修改密码后，应从环境文件移除该明文值。
 
 ## systemd
@@ -89,22 +84,6 @@ curl --fail --show-error http://127.0.0.1:4388/api/health
 ```
 
 服务以无登录权限的 `openlabstock` 用户运行，只允许写入数据目录。
-
-### 自动更新与回滚
-
-生产包包含 [`deploy/systemd/update-openlabstock.sh`](./deploy/systemd/update-openlabstock.sh)。
-它会先生成 SQLite 一致性备份，再校验压缩包、原子切换程序目录并等待候选版本的健康检查；
-启动或健康检查失败时自动恢复上一程序目录，并保留失败目录供排查：
-
-```bash
-sudo bash /opt/openlabstock/deploy/systemd/update-openlabstock.sh \
-  update /home/maintainer/OpenLabStock-production-YYYYMMDD-rN.tar.gz \
-  --sha256 PUBLISH_MANIFEST_SHA256
-sudo bash /opt/openlabstock/deploy/systemd/update-openlabstock.sh status
-sudo bash /opt/openlabstock/deploy/systemd/update-openlabstock.sh rollback
-```
-
-回滚只切换程序，不自动恢复数据库；确认稳定后可用 `prune 30 --yes` 清理超过 30 天的旧程序目录。
 
 ## HTTPS 反向代理
 
@@ -136,6 +115,29 @@ Docker 路线见 [`deploy/docker/README.md`](./deploy/docker/README.md)。默认
 
 ## 备份和恢复
 
+OpenLabStock 把业务数据备份和项目交接备份分开处理：
+
+- `corepack pnpm run backup` 保护 SQLite 业务数据，包含成员、账号、库存和流水，只交给获准的运维人员；
+- `corepack pnpm run handoff` 保护网站代码、完整 Git 历史、当前开发改动、公共文档和交接说明，默认不包含数据库、环境变量、日志或应用中的成员/库存数据。完整 Git 历史仍可能包含提交者姓名、邮箱或历史内容，因此只应交给可信维护者或受控 AI 环境。
+
+在开发仓库根目录生成项目交接包：
+
+```bash
+corepack pnpm run handoff
+```
+
+也可以从统一维护入口运行同一套交接逻辑：
+
+```bash
+corepack pnpm run maintenance -- handoff
+```
+
+`corepack pnpm run maintenance -- database` 只执行 SQLite 业务数据备份，不会把数据库并入项目交接包。
+
+如果需要在交接或重大变更前一次完成两类备份，可运行 `corepack pnpm run maintenance:all`。它仍会把代码交接包与 SQLite 业务备份分别写出、分别校验，不会把数据库放入 handoff，也不会上传任何公开仓库。
+
+默认输出到仓库同级的 `openlabstock-handoffs/`，并生成同名 `.sha256` 文件。另一台电脑可以先执行 `corepack pnpm run handoff:inspect -- <包路径>` 验证，再执行 `corepack pnpm run handoff:restore -- <包路径> --target <空目录>` 恢复。Windows 维护者也可以双击根目录的 `handoff-backup.cmd`。完整流程见 [`docs/HANDOFF_BACKUP.md`](./docs/HANDOFF_BACKUP.md)。
+
 一致性备份：
 
 ```bash
@@ -145,7 +147,13 @@ sudo -u openlabstock env \
   /usr/bin/node /opt/openlabstock/scripts/backup.mjs
 ```
 
+脚本会先写入临时快照，完成 SQLite 完整性、外键、初始化标记和结构版本校验后，再原子改名为 `.sqlite`，并生成同名 `.sqlite.json` 清单。清单包含生成时间、文件大小、SHA-256、结构版本和校验结果，适合在异机同步后做完整性复核；`.partial-*` 文件不应作为备份使用。
+
+新备份统一命名为 `openlabstock-database-YYYYMMDDTHHMMSSmmmZ.sqlite`。实时数据库仍保持兼容名称 `labstock.sqlite`，已有 `labstock-<UTC 时间戳>.sqlite` 备份不需要改名，运维脚本会继续识别。
+
 备份必须同步到另一台机器、对象存储或独立磁盘；同一服务器上的第二份文件不能覆盖整机故障。定期执行恢复演练，不能只确认备份文件存在。
+
+标准 systemd 部署可选择启用仓库提供的每日备份 timer，详见 [`deploy/systemd/README.md`](./deploy/systemd/README.md)。它默认不随首次安装开启，启用前应先确定异机同步和保留策略。
 
 网页数据库恢复仅适用于单个 Node/systemd 实例。恢复前必须一致性备份、确认没有第二个写进程，并使用系统所有者密码完成二次授权。
 

@@ -10,17 +10,19 @@ test('记录页 URL 只携带当前筛选、时间范围与游标', () => {
     scope: 'mine',
     query: '2-3',
     from: '2026-07-15T12:00:00.000Z',
+    to: '2026-07-31T23:59:59.999Z',
   });
-  assert.equal(url, '/api/transactions?mode=page&pageSize=25&type=use&scope=mine&q=2-3&from=2026-07-15T12%3A00%3A00.000Z&cursor=next-page');
+  assert.equal(url, '/api/transactions?mode=page&pageSize=25&type=use&scope=mine&q=2-3&from=2026-07-15T12%3A00%3A00.000Z&to=2026-07-31T23%3A59%3A59.999Z&cursor=next-page');
 });
 
 test('记录页状态集中维护游标历史、翻页和范围重置', () => {
   const state = createRecordPageState({ pageSize: 2 });
-  state.reset({ from: '2026-08-01T00:00:00.000Z', scope: 'mine' });
+  state.reset({ from: '2026-08-01T00:00:00.000Z', to: '2026-08-31T23:59:59.999Z', scope: 'mine' });
   state.applyResult({ items: ['a', 'b'], total: 5, hasMore: true, nextCursor: 'cursor-2' });
 
   assert.deepEqual(state.summary(), { from: 1, to: 2, totalPages: 3 });
   assert.equal(state.currentCursor(), '');
+  assert.equal(state.to, '2026-08-31T23:59:59.999Z');
   assert.equal(state.next(), true);
   assert.equal(state.page, 2);
   assert.equal(state.currentCursor(), 'cursor-2');

@@ -25,6 +25,7 @@ test('数量导入先规划完整批次并生成差额流水', () => {
   assert.equal(result.adjustments, 1);
   assert.equal(result.materials[0].quantity, 8);
   assert.equal(result.materials[1].unit, '件');
+  assert.equal(result.materials[1].expiryWarningDays, 30);
   assert.equal(result.transactions[0].sourceType, 'inventory_adjustment');
   assert.equal(result.transactions[0].quantity, 3);
 });

@@ -284,56 +284,40 @@ curl -I https://www.openlabstock.com
 
 ## 发布或更新网页
 
-网页内容变化不需要重启或重载 Caddy，只需替换 `/var/www/openlabstock` 中的静态文件。
+网页内容变化不需要重启或重载 Caddy。请先在项目根目录生成带 UTC 时间戳的官网包，再使用仓库内的发布脚本完成 SHA-256 校验、暂存、原子切换、线上首页校验和失败回滚。不要直接使用 `scp -r` 覆盖正在服务的目录。
 
-建议先在本机打开 `index.html`，检查桌面和 `390 x 844` 手机视口，再把四项静态内容打成一个独立压缩包。官网页面会链接公开应用仓库；应用本身仍按应用仓库的 Release 和部署文档更新，不能把宣传页压缩包当成应用发布包。
-
-在仓库根目录的 PowerShell 中制作并上传：
+在项目根目录执行：
 
 ```powershell
-tar -czf OpenLabStock-website-YYYYMMDD-rN.tar.gz -C .\openlabstock-landing index.html styles.css script.js assets
-scp -P 22 .\OpenLabStock-website-YYYYMMDD-rN.tar.gz <SSH_USER>@<SERVER_IP>:/tmp/
+corepack pnpm run website:package
 ```
 
-Windows 维护者也可以使用仓库内的 `publish-website.ps1`，把上传、远端校验、旧站备份、原子替换和 HTTPS 检查合并为一次操作：
+命令会把产物写入仓库同级的 `openlabstock-website-releases/`，文件名形如：
+
+```text
+openlabstock-website-20260919T120000000Z.tar.gz
+```
+
+然后使用生成的实际路径运行发布脚本。脚本会在需要时提示 SSH 密码：
+
+可先只在本机验包，不连接服务器：
 
 ```powershell
-pwsh -File .\openlabstock-landing\publish-website.ps1 `
-  -SshTarget <SSH_USER>@<SERVER_IP> `
-  -Archive .\OpenLabStock-website-YYYYMMDD-rN.tar.gz
+powershell -NoProfile -ExecutionPolicy Bypass -File .\openlabstock-landing\publish-website.ps1 `
+  -Archive '..\openlabstock-website-releases\openlabstock-website-20260919T120000000Z.tar.gz' `
+  -ValidateOnly
 ```
 
-脚本只发送静态网页压缩包，不读取或保存 SSH 密码；服务器端会把旧站保留为 `/var/www/openlabstock-backup-时间戳`。执行账号必须有权写入 `/var/www/openlabstock`，失败时不会替换旧站。
+验包通过后发布：
 
-登录服务器，在临时目录校验文件后同步到专用网页目录：
-
-```bash
-ssh <SSH_USER>@<SERVER_IP>
-
-set -euo pipefail
-ARCHIVE=/tmp/OpenLabStock-website-YYYYMMDD-rN.tar.gz
-STAGING="$(mktemp -d /tmp/openlabstock-site.XXXXXX)"
-BACKUP="/var/www/openlabstock-backup-$(date +%Y%m%d-%H%M%S)"
-
-tar -xzf "$ARCHIVE" -C "$STAGING"
-test -f "$STAGING/index.html"
-test -f "$STAGING/styles.css"
-test -f "$STAGING/script.js"
-test -d "$STAGING/assets"
-
-if [ -f /var/www/openlabstock/index.html ]; then
-  sudo cp -a /var/www/openlabstock "$BACKUP"
-fi
-sudo install -d -m 755 /var/www/openlabstock
-sudo rsync -av --delete "$STAGING/" /var/www/openlabstock/
-sudo chmod -R a+rX /var/www/openlabstock
-case "$STAGING" in
-  /tmp/openlabstock-site.*) rm -rf -- "$STAGING" ;;
-  *) echo "拒绝清理异常临时目录：$STAGING" >&2; exit 1 ;;
-esac
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\openlabstock-landing\publish-website.ps1 `
+  -SshTarget '<SSH_USER>@<SERVER_HOST>' `
+  -Archive '..\openlabstock-website-releases\openlabstock-website-20260919T120000000Z.tar.gz' `
+  -PublicUrl 'https://<PUBLIC_HOST>/'
 ```
 
-`--delete` 只允许用于已经确认的专用目录 `/var/www/openlabstock/`，不要改成其他服务器目录。若上线检查失败，把 `$BACKUP/` 同步回该目录即可恢复旧站。
+`<SSH_USER>`、`<SERVER_HOST>`、`<PUBLIC_HOST>` 和 `/var/www/openlabstock` 只应替换成部署者自己的值，不要写入公共仓库。`-ValidateOnly` 只执行本地归档、路径、链接和首页检查，不需要公网地址；正式发布时 `-PublicUrl` 是发布后的首页校验地址，必须与这次部署的公网域名一致。脚本失败会保留上一份网页并自动恢复；网页目录必须是专用目录，不能指向应用目录或数据库目录。
 
 ## 上线检查
 

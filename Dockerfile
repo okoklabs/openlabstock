@@ -34,8 +34,10 @@ WORKDIR /app
 RUN install -d -o node -g node -m 700 /var/lib/openlabstock /var/backups/openlabstock
 
 COPY package.json password.mjs server.mjs storage.mjs ./
+COPY --from=build /build/node_modules ./node_modules
 COPY scripts ./scripts
 COPY src/server ./src/server
+COPY src/storage ./src/storage
 COPY --from=build /build/dist ./dist
 
 USER node

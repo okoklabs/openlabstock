@@ -7,7 +7,7 @@ services:
       dockerfile: Dockerfile
       args:
         IMAGE_VERSION: ${OPENLABSTOCK_IMAGE_VERSION:-local}
-    image: openlabstock:${OPENLABSTOCK_IMAGE_TAG:-latest}
+    image: openlabstock:${OPENLABSTOCK_IMAGE_TAG:-local}
     restart: unless-stopped
     init: true
     read_only: true
@@ -19,11 +19,17 @@ services:
       PORT: 4388
       DATA_DIR: /var/lib/openlabstock
       BACKUP_DIR: /var/backups/openlabstock
+      INSTANCE_ID: ${INSTANCE_ID:-}
+      INSTANCE_EXPIRES_AT: ${INSTANCE_EXPIRES_AT:-}
+      HEALTH_DETAIL_TOKEN: ${HEALTH_DETAIL_TOKEN:-}
       TRUST_PROXY: ${TRUST_PROXY:-1}
       COOKIE_SECURE: ${COOKIE_SECURE:-1}
       SESSION_MAX_AGE_DAYS: ${SESSION_MAX_AGE_DAYS:-15}
       SQLITE_BUSY_TIMEOUT_MS: ${SQLITE_BUSY_TIMEOUT_MS:-10000}
       DATABASE_UPLOAD_MAX_BYTES: ${DATABASE_UPLOAD_MAX_BYTES:-104857600}
+      HTTP_REQUEST_TIMEOUT_MS: ${HTTP_REQUEST_TIMEOUT_MS:-300000}
+      HTTP_HEADERS_TIMEOUT_MS: ${HTTP_HEADERS_TIMEOUT_MS:-60000}
+      HTTP_KEEP_ALIVE_TIMEOUT_MS: ${HTTP_KEEP_ALIVE_TIMEOUT_MS:-5000}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
     volumes:
