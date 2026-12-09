@@ -1,11 +1,10 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
 
 const archivePath = path.resolve(process.argv[2] ?? '');
 if (!process.argv[2]) throw new Error('Usage: node scripts/release-smoke.mjs <archive.tar.gz>');
@@ -70,14 +69,7 @@ try {
   const extraction = spawnSync('tar', ['-xzf', archivePath, '-C', temporaryRoot], { encoding: 'utf8' });
   if (extraction.error) throw extraction.error;
   if (extraction.status !== 0) throw new Error(`tar extraction failed: ${extraction.stderr.trim()}`);
-  // Install only the public self-hosted production graph in the disposable
-  // smoke root, including its local workspace packages.
-  const packageManager = process.platform === 'win32' ? 'corepack.cmd' : 'corepack';
-  const install = spawnSync(packageManager, ['pnpm', 'install', '--prod', '--frozen-lockfile', '--ignore-scripts'], {
-    cwd: temporaryRoot, encoding: 'utf8', stdio: 'inherit', shell: process.platform === 'win32',
-  });
-  if (install.error) throw install.error;
-  if (install.status !== 0) throw new Error(`Packaged dependency install failed (${install.status})`);
+  // The native installer starts the unpacked application with Node alone.
   const packageMetadata = JSON.parse(readFileSync(path.join(temporaryRoot, 'package.json'), 'utf8'));
   const { CURRENT_SCHEMA_VERSION } = await import(pathToFileURL(path.join(temporaryRoot, 'storage.mjs')).href);
   const port = await reservePort();

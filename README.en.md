@@ -112,6 +112,8 @@ OpenLabStock currently targets a single laboratory or organization. It is not in
 
 ## Quick start
 
+To try the self-hosted preview, download `OpenLabStock-production-*.tar.gz` and its checksum manifest from [GitHub Releases](https://github.com/okoklabs/openlabstock/releases), then follow the [Docker installation guide](./deploy/docker/README.md#首次安装). Use the commands below to develop and test from source.
+
 Requirements: Node.js `>=22.12.0` and the repository-declared pnpm version.
 
 ```bash
@@ -190,7 +192,7 @@ On Windows, double-click `public-publish.cmd` to run the same audited public-syn
 
 ## Project status and license
 
-OpenLabStock is currently in public preview. The application is functional and regression-tested, while clean Linux deployment, restore/rollback exercises, and real-device mobile checks remain in progress. Review the [roadmap](./ROADMAP.md) and [current tasks](./TODO.md) before production planning.
+OpenLabStock is in public preview. Linux Docker checks for `20261209-r5` covered startup with an empty database, persistent volumes, backup, restore, upgrade, and image rollback. PWA installation, camera scanning, and on-screen keyboards still need testing on real mobile devices. Review the [roadmap](./ROADMAP.md) and [current tasks](./TODO.md) before production planning.
 
 Source code is licensed under [GNU AGPL v3.0 only](./LICENSE), SPDX `AGPL-3.0-only`. Third-party components retain their own licenses; see [NOTICE](./NOTICE) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md). A separate commercial license is planned but is **not currently available**. The [Individual CLA v1.0](./CLA.md) became active on 2026-09-03 for copyrightable external contributions; it does not itself sell a commercial license or cover contributions owned by an employer, school, or other organization.
 

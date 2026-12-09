@@ -180,7 +180,7 @@ validate_archive
 
 CURRENT_VERSION="$(tar -xOzf "$PACKAGE" package.json | "$NODE_BIN" -e 'let data=""; process.stdin.on("data", c => data += c); process.stdin.on("end", () => { const p=JSON.parse(data); process.stdout.write(String(p.version ?? "")); });')"
 [[ "$CURRENT_VERSION" == "$MANIFEST_VERSION" ]] || die "package.json 版本与 manifest 不一致：$CURRENT_VERSION != $MANIFEST_VERSION"
-tar -xOzf "$PACKAGE" server.mjs | "$NODE_BIN" --check - >/dev/null || die 'server.mjs 语法检查失败'
+tar -xOzf "$PACKAGE" server.mjs | "$NODE_BIN" --input-type=module --check - >/dev/null || die 'server.mjs 语法检查失败'
 
 if ! getent group "$SYSTEM_GROUP" >/dev/null 2>&1; then groupadd --system "$SYSTEM_GROUP"; fi
 if ! id "$SYSTEM_USER" >/dev/null 2>&1; then useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin --gid "$SYSTEM_GROUP" "$SYSTEM_USER"; fi

@@ -346,6 +346,7 @@ systemd_env() {
   export OPENLABSTOCK_BACKUP_DIR="$BACKUP_DIR"
   export OPENLABSTOCK_PORT="$PORT"
   export OPENLABSTOCK_LOCK_FILE="$LOCK_FILE"
+  export OPENLABSTOCK_UPDATE_SCRIPT="$UPDATE_SCRIPT"
   if [[ -n "$SYSTEM_USER" ]]; then export OPENLABSTOCK_SYSTEM_USER="$SYSTEM_USER"; fi
   if [[ -n "$SYSTEM_GROUP" ]]; then export OPENLABSTOCK_SYSTEM_GROUP="$SYSTEM_GROUP"; fi
   if [[ -n "$PUBLIC_HEALTH_URL" ]]; then export OPENLABSTOCK_PUBLIC_HEALTH_URL="$PUBLIC_HEALTH_URL"; fi
@@ -353,11 +354,10 @@ systemd_env() {
 
 systemd_action() {
   local source helper install_args=()
-  source="$(extract_release)"
-  helper="$source/deploy/systemd/update-openlabstock.sh"
   case "$ACTION" in
     install)
       [[ ! -e "$APP_DIR" ]] || die "已检测到程序目录：$APP_DIR；已有实例请使用 update"
+      source="$(extract_release)"
       systemd_env
       if [[ -n "$INSTANCE_ID" ]]; then
         install_args+=(--instance-id "$INSTANCE_ID")
@@ -371,6 +371,8 @@ systemd_action() {
       ;;
     update)
       [[ -d "$APP_DIR" ]] || die "找不到程序目录：$APP_DIR；首次部署请使用 install"
+      source="$(extract_release)"
+      helper="$source/deploy/systemd/update-openlabstock.sh"
       systemd_env
       bash "$helper" update "$PACKAGE" --manifest "$MANIFEST"
       log "已通过实例专属更新入口完成更新：$UPDATE_SCRIPT"
