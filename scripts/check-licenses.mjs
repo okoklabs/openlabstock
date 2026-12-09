@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runPackageCommand } from './package-manager.mjs';
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const metadata = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
@@ -22,6 +22,20 @@ const allowedExpressions = new Set([
   'Python-2.0',
 ]);
 
+const noticesText = readFileSync(path.join(rootDir, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+const auditedSection = /## Audited License Expressions\s+([\s\S]*?)\s+## Distribution Requirement/.exec(noticesText)?.[1] ?? '';
+const documentedExpressions = new Set(
+  [...auditedSection.matchAll(/^- `([^`]+)`$/gm)].map((match) => match[1]),
+);
+const undocumentedAllowlist = [...allowedExpressions].filter((expression) => !documentedExpressions.has(expression));
+const unreviewedNoticeEntries = [...documentedExpressions].filter((expression) => !allowedExpressions.has(expression));
+if (undocumentedAllowlist.length || unreviewedNoticeEntries.length) {
+  throw new Error([
+    undocumentedAllowlist.length ? `THIRD_PARTY_NOTICES.md is missing reviewed expression(s): ${undocumentedAllowlist.join(', ')}` : '',
+    unreviewedNoticeEntries.length ? `THIRD_PARTY_NOTICES.md contains expression(s) absent from the allowlist: ${unreviewedNoticeEntries.join(', ')}` : '',
+  ].filter(Boolean).join(' '));
+}
+
 if (metadata.license !== 'AGPL-3.0-only') {
   throw new Error(`package.json license must be AGPL-3.0-only, got ${metadata.license ?? '(missing)'}`);
 }
@@ -33,13 +47,13 @@ if (licenseHash !== officialAgplHash) {
   throw new Error(`LICENSE does not match the canonical GNU AGPL v3 text (${licenseHash})`);
 }
 
-const pnpmScript = process.env.npm_execpath ?? '';
-const command = pnpmScript ? process.execPath : (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
-const args = pnpmScript
-  ? [pnpmScript, 'licenses', 'list', '--prod', '--json']
-  : ['licenses', 'list', '--prod', '--json'];
-const result = spawnSync(command, args, { cwd: rootDir, encoding: 'utf8' });
-if (result.error) throw result.error;
+const result = runPackageCommand({
+  rootDir,
+  label: 'pnpm licenses',
+  args: ['licenses', 'list', '--prod', '--json'],
+  stdio: ['ignore', 'pipe', 'pipe'],
+  allowFailure: true,
+});
 if (result.status !== 0) {
   process.stderr.write(result.stderr || result.stdout);
   process.exit(result.status ?? 1);
@@ -70,3 +84,4 @@ for (const packages of Object.values(report)) {
 
 console.log(`License policy: AGPL-3.0-only; canonical text ${licenseHash}`);
 console.log(`Production dependency licenses: ${expressions.length} reviewed expressions, ${packagePaths} installed package paths`);
+console.log(`Third-party notice allowlist: ${documentedExpressions.size} expressions synchronized`);

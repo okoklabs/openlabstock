@@ -9,6 +9,7 @@ ENV PATH=${PNPM_HOME}:${PATH}
 
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/core/package.json ./packages/core/package.json
 RUN --mount=type=cache,id=openlabstock-pnpm,target=/pnpm/store \
     pnpm config set store-dir /pnpm/store && \
     pnpm install --frozen-lockfile
@@ -16,6 +17,7 @@ RUN --mount=type=cache,id=openlabstock-pnpm,target=/pnpm/store \
 COPY astro.config.mjs ./
 COPY public ./public
 COPY src ./src
+COPY packages/core ./packages/core
 RUN pnpm run build
 
 FROM ${NODE_IMAGE} AS runtime
@@ -34,8 +36,11 @@ WORKDIR /app
 RUN install -d -o node -g node -m 700 /var/lib/openlabstock /var/backups/openlabstock
 
 COPY package.json password.mjs server.mjs storage.mjs ./
+COPY --from=build /build/node_modules ./node_modules
 COPY scripts ./scripts
 COPY src/server ./src/server
+COPY src/storage ./src/storage
+COPY packages/core ./packages/core
 COPY --from=build /build/dist ./dist
 
 USER node

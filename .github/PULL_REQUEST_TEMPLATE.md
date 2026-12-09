@@ -13,7 +13,8 @@ Closes #
 
 ## 验证
 
-- [ ] `pnpm run verify:auto` 已通过；正式发布使用了 `release:prepare`
+- [ ] 已运行 `corepack pnpm run verify:auto`（纯文档可运行 `corepack pnpm run check:docs`）
+- [ ] 按风险矩阵需要时已运行 `corepack pnpm run verify`
 - [ ] 界面改动已检查桌面和 `390 x 844` 手机视口
 - [ ] 已增加或更新相应测试和文档
 
@@ -30,6 +31,6 @@ Closes #
 - [ ] 我是本改动的作者或已获得提交权限
 - [ ] 我没有在 PR 正文、评论或提交信息中粘贴法定姓名、私人邮箱或雇主授权材料
 
-> [`CLA.md`](../CLA.md) 为 `ACTIVE` 后，签署只能通过 CLA Assistant 完成，
-> `license/cla` 状态由服务自动更新；本模板勾选项不是签署。当前协议仍为
-> `NOT ACTIVE` 时，维护者不得合并外部版权性贡献。
+> [`CLA.md`](../CLA.md) 中的个人 CLA v1.0 已于 2026-09-03 启用。签署只能通过
+> CLA Assistant 完成，`license/cla` 状态由服务自动更新；本模板勾选项不是签署。
+> 公司、学校或其他组织拥有权利的贡献在提交前应联系维护者。

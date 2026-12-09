@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planQuantityImport } from '../src/server/quantity-import.mjs';
+import { planQuantityImport } from '@openlabstock/core/application/inventory/quantity-import';
 
 const user = { id: 'user-1', name: '测试成员' };
 const group = { id: 'group-1', name: '测试组' };
@@ -25,6 +25,7 @@ test('数量导入先规划完整批次并生成差额流水', () => {
   assert.equal(result.adjustments, 1);
   assert.equal(result.materials[0].quantity, 8);
   assert.equal(result.materials[1].unit, '件');
+  assert.equal(result.materials[1].expiryWarningDays, 30);
   assert.equal(result.transactions[0].sourceType, 'inventory_adjustment');
   assert.equal(result.transactions[0].quantity, 3);
 });
@@ -39,7 +40,7 @@ test('数量导入任一行冲突时不产生部分计划', () => {
   });
   assert.deepEqual(result, {
     ok: false,
-    status: 409,
+    reason: 'conflict',
     error: '耗材“测试 滤膜”可能与已有耗材“测试滤膜”重复，请统一名称后再导入',
   });
 });

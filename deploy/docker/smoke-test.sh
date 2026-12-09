@@ -140,7 +140,12 @@ COOKIE_SECURE=0
 SESSION_MAX_AGE_DAYS=15
 SQLITE_BUSY_TIMEOUT_MS=10000
 DATABASE_UPLOAD_MAX_BYTES=104857600
+HTTP_REQUEST_TIMEOUT_MS=300000
+HTTP_HEADERS_TIMEOUT_MS=60000
+HTTP_KEEP_ALIVE_TIMEOUT_MS=5000
 BACKUP_RETENTION_DAYS=30
+INSTANCE_ID=$PROJECT
+HEALTH_DETAIL_TOKEN=smoke-health-token
 OPENLABSTOCK_MEMORY_LIMIT=512m
 OPENLABSTOCK_CPU_LIMIT=1.0
 INITIAL_ADMIN_PASSWORD=$PASSWORD
@@ -162,6 +167,7 @@ binding="$(docker inspect -f '{{(index (index .NetworkSettings.Ports "4388/tcp")
 [[ "$binding" == 127.0.0.1:* ]] || die "端口没有限制在回环地址：$binding"
 [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "openlabstock:$INITIAL_TAG")" == 'smoke-initial' ]] || die '镜像版本标签不正确'
 compose exec -T app node -e "fetch('http://127.0.0.1:4388/api/health').then(async r=>{if(!r.ok)throw new Error(await r.text());return r.json()}).then(v=>console.log(JSON.stringify(v)))"
+compose exec -T app node -e "fetch('http://127.0.0.1:4388/api/health?detail=1',{headers:{'X-OpenLabStock-Health-Token':'smoke-health-token'}}).then(async r=>{const v=await r.json();if(!r.ok||v.instanceId!=='$PROJECT'||v.backup.status!=='missing')throw new Error(JSON.stringify(v));console.log(JSON.stringify(v))})"
 
 printf '3/7 校验非 root、只读根目录和安全限制\n'
 # The substitutions must run inside the container, not in the host shell.
@@ -183,10 +189,14 @@ api_check 0
 
 printf '6/7 生成备份并导出到临时宿主机目录\n'
 compose exec -T app node scripts/backup.mjs
-latest_backup="$(compose exec -T app sh -lc 'ls -1t /var/backups/openlabstock/labstock-*.sqlite | head -n 1' | tr -d '\r')"
+latest_backup="$(compose exec -T app sh -lc 'ls -1t /var/backups/openlabstock/openlabstock-database-*.sqlite /var/backups/openlabstock/labstock-*.sqlite 2>/dev/null | head -n 1' | tr -d '\r')"
 [[ -n "$latest_backup" ]] || die '备份卷内没有生成 SQLite 备份'
+compose exec -T app test -f "${latest_backup}.json" || die '备份卷内没有生成校验清单'
 compose cp "app:$latest_backup" "$EXPORT_DIR/"
+compose cp "app:${latest_backup}.json" "$EXPORT_DIR/"
 [[ -s "$EXPORT_DIR/$(basename "$latest_backup")" ]] || die '宿主机备份导出为空'
+[[ -s "$EXPORT_DIR/$(basename "${latest_backup}.json")" ]] || die '宿主机备份校验清单为空'
+compose exec -T app node -e "fetch('http://127.0.0.1:4388/api/health?detail=1',{headers:{'X-OpenLabStock-Health-Token':'smoke-health-token'}}).then(async r=>{const v=await r.json();if(!r.ok||v.backup.status!=='ok'||!v.backup.sha256)throw new Error(JSON.stringify(v));console.log(JSON.stringify(v))})"
 
 printf '7/7 模拟更新与镜像回滚，复核数据仍存在\n'
 replace_env OPENLABSTOCK_IMAGE_TAG "$CANDIDATE_TAG"

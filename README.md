@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./public/icons/labstock-192-v1.png" alt="OpenLabStock 标志" width="88" />
+  <img src="./public/icons/openlabstock-192-v1.png" alt="OpenLabStock 标志" width="88" />
   <h1>OpenLabStock</h1>
   <h2>让实验室库存真正跟得上实验台</h2>
   <p>从普通耗材到高价值、可复用或需逐件追踪的实验室物品，把出入库、扫码登记、盘点与追溯放进同一个工作台。</p>
@@ -7,10 +7,10 @@
   <p>
     <a href="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml"><img src="https://github.com/okoklabs/openlabstock/actions/workflows/quality.yml/badge.svg" alt="质量检查" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-0b7a63" alt="AGPL-3.0-only 许可证" /></a>
-    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.23.4-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.23.4 或更高版本" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.12 或更高版本" />
     <img src="https://img.shields.io/badge/status-public_preview-e6a23c" alt="公开预览状态" />
   </p>
-  <p><a href="#快速启动"><strong>快速启动</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases"><strong>发布版本</strong></a> · <a href="./DEPLOYMENT.md"><strong>部署文档</strong></a> · <a href="./CONTRIBUTING.md"><strong>参与贡献</strong></a></p>
+  <p><a href="#快速启动"><strong>快速启动</strong></a> · <a href="./DEPLOYMENT.md"><strong>部署文档</strong></a> · <a href="./ROADMAP.md"><strong>路线图</strong></a> · <a href="./CONTRIBUTING.md"><strong>参与贡献</strong></a></p>
 </div>
 
 ## 选择部署方式
@@ -19,6 +19,10 @@
 - **自行部署**。OpenLabStock 采用 AGPL-3.0-only 许可证。可在自己的服务器上运行并管理数据。[查看自部署指南](./DEPLOYMENT.md)
 
 ![OpenLabStock 产品封面：普通耗材按数量，高价值或可复用物品按单件](./docs/assets/openlabstock-readme-hero-v2.png)
+
+## 当前数据架构
+
+GitHub 源码提供单实验室自部署应用：本地账号、独立 SQLite 数据库和独立备份。OKK Lab 托管服务是另行运营的产品。公共版本的产品范围、两种模式的代码职责和建议目录结构见[部署模式与代码边界](./docs/DEPLOYMENT_MODES.md)。
 
 ## 实验室库存真正难的，不是做一张表
 
@@ -60,7 +64,7 @@
 <table>
   <tr>
     <td width="33%"><h3>出入库与领用</h3><p>入库、领用 / 使用、来源与去向、备注和发生时间统一生成流水。</p></td>
-    <td width="33%"><h3>库存不足提醒</h3><p>逐耗材设置安全库存线，在总览和库存页及时看到缺货或需要补货的品类。</p></td>
+    <td width="33%"><h3>安全库存预警</h3><p>逐耗材设置安全库存线，在总览和库存页及时看到需要补货的品类。</p></td>
     <td width="33%"><h3>搜索与我的记录</h3><p>搜索耗材、盒号、格位、状态或成员；成员可以快速回看自己的登记。</p></td>
   </tr>
   <tr>
@@ -70,7 +74,7 @@
   </tr>
 </table>
 
-此外还包括耗材归档与恢复、分页流水、库存不足与有效期预警、分组与成员标签、自定义品牌、二维码标签下载与打印、数据库完整性检查、PWA 和健康检查。
+此外还包括耗材归档与恢复、分页流水、库存预警、分组与成员标签、自定义品牌、二维码标签下载与打印、数据库完整性检查、PWA 和健康检查。
 
 ## 普通耗材保持简单，重点物品才追到单件
 
@@ -78,11 +82,11 @@
 | --- | --- | --- |
 | **普通数量** | 手套、枪头、试剂瓶、离心管 | 当前数量、安全库存、入库与领用流水 |
 | **按状态统计** | 可清洗滤芯、石英比色皿等需要区分状态但不需要盒号的物品 | 各状态、开放或自用范围下的数量 |
-| **按批次 / 单件管理** | 精密探针、参比电极、校准件、传感器模块、批次和序列化物品 | 盒号或单元、精确位置、状态、自用人、可选有效期和每次使用事件 |
+| **按库存单元追踪** | 精密探针、参比电极、校准件、传感器模块、批次和序列化物品 | 盒号或单元、精确位置、状态、自用人、可选有效期和每次使用事件 |
 
 这三种模型共用同一套成员、权限、流水、盘点、审计和备份能力。团队可以先从普通数量库存开始，只在确实需要时为某类耗材启用状态或单元追踪。
 
-批次级有效期按库存单元记录。系统提前 30 天提醒，过期数量仍保留在总库存和历史流水中，但不会计入开放可用库存；过期批次不能继续入库、使用或出库，需先登记处置或由管理员维护。
+批次级有效期按库存单元选填；未填写有效期的库存单元不会提醒。每种耗材可独立设置提前提醒天数，默认 30 天。过期数量仍保留在总库存和历史流水中，但不会计入开放可用库存；过期批次不能继续入库、使用或出库，需先登记处置或由管理员维护。
 
 ### 哪些物品值得逐件追踪
 
@@ -132,18 +136,15 @@ OpenLabStock 当前定位是单实验室或单组织的库存工作台，不试�
 
 ## 快速启动
 
-先选择你的目标。终端用户不需要先运行测试或生产依赖审计；这些命令属于开发与发布门禁。
-
-### 本机试用
-
-要求 Node.js `>=22.23.4`，以及仓库声明的 pnpm 版本。下面的命令会构建并启动本地演示实例：
+要求 Node.js `>=22.12.0`，以及仓库声明的 pnpm 版本。
 
 ```bash
 git clone https://github.com/okoklabs/openlabstock.git
 cd openlabstock
-corepack enable
-pnpm install --frozen-lockfile
-pnpm run dev
+corepack pnpm install --frozen-lockfile
+corepack pnpm run verify:quick
+corepack pnpm run build
+corepack pnpm run start
 ```
 
 打开 <http://127.0.0.1:4388/>。仅本地非生产数据库会创建两个演示账号：
@@ -151,67 +152,51 @@ pnpm run dev
 - 系统所有者：`admin` / `admin123`
 - 普通成员：`student` / `demo123`
 
-生产模式不会创建这些演示密码。运行数据默认保存在被 Git 忽略的 `data/` 目录。
-
-### 单机正式部署
-
-Linux 服务器优先使用 Docker 单实例路线。正式环境从 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 下载同一版本的生产包和 manifest，校验 SHA-256 后解压；不要直接部署 `main` 或临时工作分支。完整复制命令见 [`DEPLOYMENT.md`](./DEPLOYMENT.md#获取固定版本)：
-
-```bash
-sudo install -d -m 755 /opt/openlabstock-docker
-sudo tar -xzf OpenLabStock-production-YYYYMMDD-rN.tar.gz -C /opt/openlabstock-docker
-cd /opt/openlabstock-docker
-sudo bash deploy/docker/openlabstock.sh init
-```
-
-脚本输出初始 `admin` 密码后，登录并立即修改。已有 systemd、反向代理或需要手工控制目录的维护者，再阅读 [`DEPLOYMENT.md`](./DEPLOYMENT.md) 的 systemd 路线。
-
-#### 最短 Docker 安装路径
-
-下面是一条完整的首次安装路径。先把 `RELEASE` 改成 Releases 页面上要安装的固定标签；当前公开预览示例为 `20260902-r64`。安装过程不会自动追踪或替换到未知的最新版本：
-
-```bash
-RELEASE=20260902-r64
-BASE_URL="https://github.com/okoklabs/openlabstock/releases/download/${RELEASE}"
-WORKDIR="/tmp/openlabstock-${RELEASE}"
-mkdir -p "$WORKDIR"
-cd "$WORKDIR"
-curl --fail --location --remote-name "${BASE_URL}/OpenLabStock-production-${RELEASE}.tar.gz"
-curl --fail --location --remote-name "${BASE_URL}/OpenLabStock-production-${RELEASE}.manifest.txt"
-EXPECTED="$(sed -n 's/^sha256: //p' "OpenLabStock-production-${RELEASE}.manifest.txt")"
-printf '%s  %s\n' "$EXPECTED" "OpenLabStock-production-${RELEASE}.tar.gz" | sha256sum --check -
-sudo install -d -m 755 /opt/openlabstock-docker
-sudo tar -xzf "OpenLabStock-production-${RELEASE}.tar.gz" -C /opt/openlabstock-docker
-cd /opt/openlabstock-docker
-sudo bash deploy/docker/openlabstock.sh init
-```
-
-看到 `首次部署完成` 后，按这个顺序完成第一次使用：
-
-1. 用终端显示的 `admin` 初始密码登录，并立即修改所有者密码。
-2. 在系统设置中建立组织分组和成员，再建立常用耗材档案。
-3. 为需要补货的耗材设置安全库存；只有批次库存才填写有效期。
-4. 打印耗材二维码，扫码只定位耗材，数量、来源 / 去向仍由用户确认后登记。
-5. 先用合成数据做一次入库、领用、盘点和备份，再导入真实库存。
-
-更新时不要重新运行 `init`；在程序目录执行 `bash deploy/docker/openlabstock.sh update`，失败时执行 `rollback`。每次更新前脚本会先备份数据卷。
-
-### 选择安装路径
-
-| 目标 | 推荐入口 | 适合谁 |
-| --- | --- | --- |
-| 本机试用或开发 | 上面的 `pnpm run dev` | 想先体验流程或修改代码的人 |
-| 单台 Linux 服务器 | [`deploy/docker/README.md`](./deploy/docker/README.md) 的 Docker `init` | 希望自动生成初始密码、持久化数据并用脚本更新/回滚的团队 |
-| 已有 systemd 和反向代理 | [`DEPLOYMENT.md`](./DEPLOYMENT.md) 与 [`deploy/systemd/README.md`](./deploy/systemd/README.md) | 需要把程序、SQLite 数据和备份分开管理的维护者 |
-
-当前项目仍是公开预览；在全新 Linux 环境完成安装、升级、备份、恢复和回滚演练后，再把版本标记为稳定发行。正式环境应使用固定版本的 GitHub Release 包和 SHA-256 清单，不要从任意工作分支直接部署。
+生产模式不会创建这些演示密码。第一次生产启动必须通过文档规定的环境变量设置独立的所有者密码。运行数据默认保存在被 Git 忽略的 `data/` 目录。
 
 ## 部署与运维
 
 - [部署概览](./DEPLOYMENT.md)：Node/systemd、HTTPS、持久数据、备份、更新和回滚边界。
 - [Docker 部署](./deploy/docker/README.md)：仅环回地址监听、数据与备份卷、健康检查和隔离烟测。
+- [systemd 安装与更新](./deploy/systemd/README.md)：固定版本安装、更新、备份、回滚和 doctor。
+- [Windows 运维向导](./deploy/windows/README.md)：双击仓库根目录的 `OpenLabStock-Operations.cmd`，配置 SSH、上传发布包、更新、备份、回滚和生成 handoff。
 - [生产包约定](./deploy/PRODUCTION.md)：发布内容、版本、完整性清单和独立解包启动。
-- [文档总览](./docs/DOCUMENTATION.md)：按使用、部署、开发、治理和开源合规场景查找权威文档。
+- [版本与命名规范](./docs/RELEASE_NAMING.md)：package 版本、Git tag、生产包、镜像、备份和 handoff 的对应关系。
+- [AI / 维护者交接备份](./docs/HANDOFF_BACKUP.md)：保存完整 Git 历史、源码、当前改动、文档和恢复说明，不携带数据库或环境凭据。
+- [部署模式与代码边界](./docs/DEPLOYMENT_MODES.md)：自部署单实验室应用与托管服务的职责、目录边界和验收顺序。
+- [后台管理决策](./docs/ADMIN_CONSOLE_DECISION.md)：为什么暂不做公共客户后台，以及未来控制面的触发条件。
+
+开发者日常不必记住所有底层脚本。Windows 可以双击仓库根目录的 `OpenLabStock-Developer.cmd`；如果本地还没有 `node_modules`，入口会自动按 `pnpm-lock.yaml` 安装依赖。终端统一入口如下：
+
+```bash
+corepack pnpm run developer                 # 菜单
+corepack pnpm run developer -- doctor       # 检查 Node、Git、Corepack 和依赖状态
+corepack pnpm run developer -- status       # 查看版本和验证状态
+corepack pnpm run developer -- check        # 按变更风险验证
+corepack pnpm run developer -- release      # 升版、完整验证并生成生产包
+corepack pnpm run developer -- public-check # 检查公开边界
+corepack pnpm run developer -- handoff      # 生成 AI / 维护者交接包
+```
+
+按目的选择一条路径即可，不需要每次把所有命令连续执行：
+
+| 目的 | 最短路径 |
+| --- | --- |
+| 日常改代码 | `corepack pnpm run developer -- check` |
+| 生成正式生产包 | `corepack pnpm run developer -- release` |
+| 审查公开内容 | `corepack pnpm run developer -- public-check` 或 `public-prepare` |
+| 推送公开同步分支 | `corepack pnpm run developer -- public-publish --message "说明" --push --yes --ack-history-review` |
+| 交接或维护快照 | `corepack pnpm run developer -- maintenance` |
+
+`public-check` 和 `public-prepare` 只读；只有 `public-publish` 带齐确认参数时才会创建并推送公开同步分支。
+
+`release` 只生成已验证的生产包，不会自动上传、部署或推送 GitHub。公开仓库同步必须显式使用 `public-publish` 并经过 GitHub Pull Request；生产服务器更新仍使用 Windows 运维向导或 `deploy/openlabstock.sh`。
+
+推荐的最短发布路径是：开发者入口选择“升版并生成生产包”，公开发布入口选择“检查并推送公开同步分支”，合并 PR 后选择“核对公开主线并发布版本标签”，最后在运维向导中选择已有生产包或固定 GitHub Release 更新。各阶段分别保留公开边界审查、GitHub 审核、标签核对和生产前数据库备份，不把高风险动作隐藏在一次不可逆的双击里。
+
+运维向导已经生成过生产包时，生产包路径直接回车会使用本地最新的 `.tar.gz + .manifest.txt`；只有输入 `BUILD` 才重新升版。重复部署不会因为一次回车又产生新的 revision。
+
+多实例运维可以先使用受限的本地代理协议运行就绪检查、查看健康状态、执行一致性备份或生成待审核的更新/回滚任务：`corepack pnpm run instance-agent -- doctor`。它不会把任意命令执行能力暴露给应用或未来控制台。
 
 OpenLabStock 默认只监听 `127.0.0.1:4388`，公网访问应通过受控的 HTTPS 反向代理。生产数据库、备份、`.env`、凭据和服务器清单绝不能进入源码、发布包或 Issue。
 
@@ -225,24 +210,39 @@ OpenLabStock 默认只监听 `127.0.0.1:4388`，公网访问应通过受控的 H
 | 运维 | 原生 systemd 或单实例 Docker、健康检查、一致性备份和受控恢复 |
 
 ```bash
-pnpm run verify:auto    # 日常：根据实际变更自动选择最小充分门禁
-pnpm run verify:status  # 发布前查看哪些验证凭据仍可复用
-pnpm run release:prepare -- --next # 自动升版、验证、打包和生产烟测
+corepack pnpm run verify:auto    # 日常：按变更风险选择门禁并复用未失效凭据
+corepack pnpm run verify:status  # 查看工作树、HEAD、公开主线和本地标签的版本来源
+corepack pnpm run verify         # 完整构建、测试、审计和发布验证
+corepack pnpm run release:prepare -- --next  # 正式发布：升版、完整验证、打包和生产烟测
+corepack pnpm run release:tag                # PR 合并后预览公开 main 的对应标签
+corepack pnpm run release:tag -- --push --yes # 只给已核对的公开 main 创建标签
+corepack pnpm run public:check   # 检查公开仓库边界、候选文件和可达 Git 历史
+corepack pnpm run public:prepare # 生成仓库外的干净公开源码快照、SHA-256 和发布清单
+corepack pnpm run public:publish -- --message "说明本次公开改动" --push --yes --ack-history-review
+corepack pnpm run handoff        # 生成可供另一台电脑或 AI 恢复的代码交接包
+corepack pnpm run maintenance -- handoff  # 维护入口：生成同一份项目交接包
+corepack pnpm run maintenance:all # 一次生成代码交接包和独立的 SQLite 业务备份
+corepack pnpm run check:naming   # 检查版本、发布物、PWA 图标和缓存命名契约
+corepack pnpm run check:docs     # Markdown 本地链接检查
 ```
 
-同一工作树没有变化时，`verify:auto` 不会重复检查。运行代码变化只重跑类型检查、构建和测试；许可证检查仅在依赖或许可文件变化时重跑，生产依赖审计在依赖不变时 24 小时内复用。正式发布的 `--next` 自动递增当天修订号并生成生产包和 manifest；失败后不加 `--next` 即可重试同一版本。
+正式生产包与 manifest 默认成对写入仓库同级的 `openlabstock-releases/`，不会继续堆放在源码根目录。
+
+Windows 也可以双击 `public-publish.cmd` 启动同一套公开边界检查和安全同步流程；它会安全传递发布说明，要求再次输入 `PUBLISH`，不会推送私有 `origin` 或执行 force-push。
+
+公开仓库上传必须使用 `public:check` / `public:prepare` / `public:publish`，不要直接对远程执行 `git push`。程序只接受 `https://github.com/okoklabs/openlabstock.git`，会自动优先使用规范的 `upstream`，普通 GitHub 克隆只有 `origin` 时也能工作，并拒绝其他远程。它扫描数据库、环境文件、日志、归档、生产地址和私密标记，并把公开源码快照与发布清单写到仓库外的 `openlabstock-public-snapshots/`；发布前生成的完整代码交接包单独写入 `openlabstock-handoffs/`。真正上传时以规范公共远程的 `main` 为父提交创建独立同步分支，只复制通过审查的当前文件树，不会把本地私有 Git 历史带到公开仓库。生产压缩包和 manifest 由版本 tag 触发的 GitHub Actions 生成，不提交到源码仓库。
 
 修改共享行为前，请先阅读[系统架构](./docs/BUILD_ARCHITECTURE.md)、[库存追踪模型](./docs/INVENTORY_TRACKING.md)、[二维码流程](./docs/QR_CODE_WORKFLOW.md)和[工程工作流](./docs/ENGINEERING_WORKFLOW.md)。
 
 ## 项目状态
 
-OpenLabStock 已经可以按 **Public Preview / 公开预览** 对外介绍、演示和邀请试用。应用可运行并有自动化回归，但全新 Linux 安装、升级、备份、恢复、回滚和真实手机专项验收尚未全部完成，因此暂不宣传为 Stable 或“开箱即可承担关键生产数据”。评估阶段请使用合成数据；规划生产使用前请查看[路线图](./ROADMAP.md)和[当前公开任务](./TODO.md)。CLA 属于外部代码贡献与未来商业再许可门禁，不影响普通用户查看源码、试用或按 AGPL 自主部署。
+OpenLabStock 当前处于公开预览阶段。应用已经可以运行并有回归测试，但全新 Linux 部署、恢复回滚和真实移动设备验收仍在进行。评估阶段请使用合成数据；规划生产使用前请查看[路线图](./ROADMAP.md)和[当前公开任务](./TODO.md)。
 
 ## 许可证与社区
 
 OpenLabStock 原始源代码采用 [GNU AGPL v3.0 only](./LICENSE)，SPDX 标识为 `AGPL-3.0-only`。第三方组件继续适用各自许可证，见 [NOTICE](./NOTICE) 和 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
-AGPL 允许商业使用，但网络部署、修改和再分发需要遵守源代码可得性义务。项目计划提供单独的商业许可，但目前**尚未开放签约**。当前 [CLA](./CLA.md) 也仍处于**未启用**状态，不能视为已签署协议。
+AGPL 允许商业使用，但网络部署、修改和再分发需要遵守源代码可得性义务。项目计划提供单独的商业许可，但目前**尚未开放签约**。[个人贡献者 CLA v1.0](./CLA.md) 已于 2026-09-03 启用，用于确认外部版权性贡献的授权；它不代表商业许可已经开始销售，也不覆盖未经授权的公司、学校或其他组织所有贡献。
 
 - [贡献指南](./CONTRIBUTING.md)
 - [安全策略](./SECURITY.md)

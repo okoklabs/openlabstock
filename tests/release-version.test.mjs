@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  compareReleaseVersions,
+  defaultReleasePaths,
+  isPackageReleaseVersion,
+  nextPackageReleaseVersion,
+  publicBaseRef,
+  releaseArtifactNames,
+  releaseTagState,
+  releaseTuple,
+} from '../scripts/release-version.mjs';
+
+test('release versions compare dotted and compact tags consistently', () => {
+  assert.deepEqual(releaseTuple('2026.9.3-r2'), [2026, 9, 3, 2]);
+  assert.deepEqual(releaseTuple('20260903-r2'), [2026, 9, 3, 2]);
+  assert.equal(compareReleaseVersions('2026.9.3-r2', '20260903-r1'), 1);
+  assert.equal(compareReleaseVersions('2026.9.1-r43', '2026.9.3-r2'), -1);
+  assert.equal(compareReleaseVersions('2026.9.3-r2', '2026.9.3-r2'), 0);
+  assert.deepEqual(releaseTuple('2026.2.28-r1'), [2026, 2, 28, 1]);
+  assert.deepEqual(releaseTuple('2024.2.29-r1'), [2024, 2, 29, 1]);
+  assert.equal(releaseTuple('2026.2.29-r1'), null);
+  assert.equal(releaseTuple('2026.13.1-r1'), null);
+  assert.equal(releaseTuple('2026.4.31-r1'), null);
+  assert.equal(releaseTuple('2026.9.0-r1'), null);
+  assert.equal(releaseTuple('2026-9.18-r1'), null);
+  assert.equal(releaseTuple('202609-r1'), null);
+  assert.equal(releaseTuple('20261301-r1'), null);
+  assert.equal(releaseTuple('2026.9.18-r01'), null);
+  assert.equal(isPackageReleaseVersion('2026.9.18-r01'), false);
+  assert.equal(isPackageReleaseVersion('2026.9.18-r5'), true);
+  assert.equal(isPackageReleaseVersion('2026.2.29-r1'), false);
+  assert.equal(isPackageReleaseVersion('20260918-r5'), false);
+});
+
+test('release artifact names derive from the package version', () => {
+  assert.deepEqual(releaseArtifactNames('2026.9.18-r5'), {
+    releaseTag: '20260918-r5',
+    archiveName: 'OpenLabStock-production-20260918-r5.tar.gz',
+    manifestName: 'OpenLabStock-production-20260918-r5.manifest.txt',
+  });
+  assert.equal(releaseArtifactNames('invalid'), null);
+  const paths = defaultReleasePaths(path.join('C:', 'work', 'openlabstock'), '2026.9.18-r5');
+  assert.equal(path.basename(paths.directory), 'openlabstock-releases');
+  assert.equal(path.basename(paths.archivePath), 'OpenLabStock-production-20260918-r5.tar.gz');
+  assert.equal(path.basename(paths.manifestPath), 'OpenLabStock-production-20260918-r5.manifest.txt');
+});
+
+test('local and GitHub releases publish paired assets from the sibling release directory', () => {
+  const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const releaseScript = readFileSync(path.join(rootDir, 'scripts', 'release.mjs'), 'utf8');
+  const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(releaseScript, /defaultReleasePaths\(rootDir, version\)/);
+  assert.match(releaseScript, /defaultPaths\.archivePath/);
+  assert.match(releaseScript, /defaultPaths\.manifestPath/);
+  assert.match(releaseScript, /writeFileSync\(manifestPath, manifest/);
+  assert.match(releaseScript, /`source-sha256: \$\{sourceFingerprint\}`/);
+  assert.match(workflow, /release_dir="\.\.\/openlabstock-releases"/);
+  assert.match(workflow, /"\$release_dir\/\$archive" "\$release_dir\/\$manifest"/);
+});
+
+test('production release includes every workspace package used at runtime', () => {
+  const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const releaseScript = readFileSync(path.join(rootDir, 'scripts', 'release.mjs'), 'utf8');
+  assert.match(releaseScript, /'packages\/contracts', 'packages\/core'/);
+  assert.match(releaseScript, /'packages\/contracts\/package\.json', 'packages\/core\/package\.json'/);
+});
+
+test('next release version resets daily and increments within the same day', () => {
+  const releaseDay = new Date(2026, 8, 19, 12, 0, 0);
+  assert.equal(nextPackageReleaseVersion('2026.9.18-r5', releaseDay), '2026.9.19-r1');
+  assert.equal(nextPackageReleaseVersion('2026.9.19-r1', releaseDay), '2026.9.19-r2');
+  assert.throws(() => nextPackageReleaseVersion('2026.9.20-r1', releaseDay), /later than local date/);
+  assert.throws(() => nextPackageReleaseVersion('final2', releaseDay), /version is invalid/);
+});
+
+test('public release baseline works with a normal GitHub origin clone', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'openlabstock-release-remote-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: root });
+    execFileSync('git', ['config', 'user.name', 'OpenLabStock Test'], { cwd: root });
+    writeFileSync(path.join(root, 'package.json'), '{"version":"2026.9.19-r1"}\n');
+    execFileSync('git', ['add', 'package.json'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: root });
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/okoklabs/openlabstock.git'], { cwd: root });
+    execFileSync('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: root });
+    assert.equal(publicBaseRef(root), 'origin/main');
+    assert.deepEqual(releaseTagState(root, '2026.9.19-r1', 'origin/main'), {
+      releaseTag: '20260919-r1', exists: false, version: '', matchesVersion: false, reachable: null,
+    });
+    execFileSync('git', ['tag', '20260919-r1'], { cwd: root });
+    assert.deepEqual(releaseTagState(root, '2026.9.19-r1', 'origin/main'), {
+      releaseTag: '20260919-r1', exists: true, version: '2026.9.19-r1', matchesVersion: true, reachable: true,
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('GitHub release workflow only watches compact release-shaped tags', () => {
+  const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(workflow, /tags:\s*\r?\n\s*- '(?:\[0-9\]){8}-r\[1-9\]\*'/);
+  assert.doesNotMatch(workflow, /20\*-r\*/);
+  assert.doesNotMatch(workflow, /\?\?\?\?\?\?\?\?-r\*/);
+});
+
+test('GitHub release workflow only publishes tags whose commit is on main', () => {
+  const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(workflow, /fetch-depth:\s*0/);
+  assert.match(workflow, /show-ref --verify --quiet refs\/remotes\/origin\/main/);
+  assert.match(workflow, /merge-base --is-ancestor HEAD refs\/remotes\/origin\/main/);
+});
