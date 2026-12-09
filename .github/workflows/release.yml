@@ -4,19 +4,22 @@ on:
   push:
     tags:
       - '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-r[1-9]*'
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     if: github.repository == 'okoklabs/openlabstock'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Check out tagged source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -39,16 +42,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Match tag to package version
+      - name: Resolve version and check release tag
+        id: version
         shell: bash
         run: |
           expected_tag="$(node -e "const p=require('./package.json');const [date,revision]=p.version.split('-');const [year,month,day]=date.split('.');process.stdout.write(year+month.padStart(2,'0')+day.padStart(2,'0')+'-'+revision)")"
-          test "$GITHUB_REF_NAME" = "$expected_tag" || {
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
             echo "Tag $GITHUB_REF_NAME does not match package version $expected_tag" >&2
             exit 1
-          }
+          fi
+          echo "tag=$expected_tag" >> "$GITHUB_OUTPUT"
 
       - name: Verify tagged commit is on main
+        if: github.event_name == 'push'
         shell: bash
         run: |
           git show-ref --verify --quiet refs/remotes/origin/main || {
@@ -69,6 +75,81 @@ jobs:
       - name: Run browser smoke tests
         run: pnpm run test:e2e
 
+      - name: Transfer tested production archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: production-archive
+          path: |
+            ../openlabstock-releases/OpenLabStock-production-${{ steps.version.outputs.tag }}.tar.gz
+            ../openlabstock-releases/OpenLabStock-production-${{ steps.version.outputs.tag }}.manifest.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-portable:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ needs.build.outputs.tag }}
+      PORTABLE_NODE_VERSION: v24.19.0
+      PORTABLE_NODE_SHA256: 57f71ab3652e797d84acddc79c81cc9ff1c6ddb2a1974cdb83f00fee9bff4c73
+    steps:
+      - name: Check out portable scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download tested production archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: production-archive
+          path: release-input
+
+      - name: Build Windows x64 portable ZIP
+        shell: pwsh
+        run: |
+          $base = "OpenLabStock-production-$env:RELEASE_TAG"
+          $hashLine = @(Get-Content -LiteralPath "release-input/$base.manifest.txt" | Where-Object { $_ -match '^sha256: [a-f0-9]{64}$' })
+          if ($hashLine.Count -ne 1) { throw 'Production manifest must include exactly one SHA-256.' }
+          $nodePackage = "node-$env:PORTABLE_NODE_VERSION-win-x64.zip"
+          $nodeArchive = Join-Path $env:RUNNER_TEMP $nodePackage
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/$env:PORTABLE_NODE_VERSION/$nodePackage" -OutFile $nodeArchive
+          New-Item -ItemType Directory -Path release-output | Out-Null
+          ./deploy/windows/portable/build.ps1 `
+            -ReleaseArchive "release-input/$base.tar.gz" `
+            -ReleaseSha256 ($hashLine[0].Substring(8)) `
+            -SourceCommit $env:GITHUB_SHA `
+            -NodeArchive $nodeArchive `
+            -NodeSha256 $env:PORTABLE_NODE_SHA256 `
+            -OutputDirectory release-output
+
+      - name: Test extracted Windows ZIP
+        shell: pwsh
+        run: ./deploy/windows/portable/smoke.ps1 -Archive "release-output/OpenLabStock-windows-x64-portable-$env:RELEASE_TAG.zip"
+
+      - name: Transfer verified Windows release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-portable
+          path: |
+            release-output/OpenLabStock-windows-x64-portable-${{ needs.build.outputs.tag }}.zip
+            release-output/OpenLabStock-windows-x64-portable-${{ needs.build.outputs.tag }}.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [build, windows-portable]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download all tested release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+
       - name: Publish GitHub pre-release
         shell: bash
         env:
@@ -76,9 +157,12 @@ jobs:
         run: |
           archive="OpenLabStock-production-${GITHUB_REF_NAME}.tar.gz"
           manifest="OpenLabStock-production-${GITHUB_REF_NAME}.manifest.txt"
-          release_dir="../openlabstock-releases"
-          gh release create "$GITHUB_REF_NAME" "$release_dir/$archive" "$release_dir/$manifest" \
+          portable="OpenLabStock-windows-x64-portable-${GITHUB_REF_NAME}.zip"
+          gh release create "$GITHUB_REF_NAME" \
+            "release-assets/production-archive/$archive" "release-assets/production-archive/$manifest" \
+            "release-assets/windows-portable/$portable" "release-assets/windows-portable/$portable.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --prerelease \
             --title "OpenLabStock Public Preview ${GITHUB_REF_NAME}" \
-            --notes "Public preview. Download the manifest together with the archive and verify SHA-256 before deployment."
+            --notes "Public preview. Windows x64: extract the portable ZIP and double-click Start OpenLabStock.cmd. Verify the ZIP with its .sha256 file. For the production tar.gz, use the matching manifest to verify SHA-256."

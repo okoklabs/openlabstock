@@ -1,0 +1,93 @@
+---
+import { ArrowDownToLine, ArrowUpFromLine, ScanLine } from 'lucide-react';
+import '../styles/warehouse.css';
+---
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>仓库登记 · OpenLabStock</title>
+  </head>
+  <body>
+    <header class="warehouse-header">
+      <strong>OpenLabStock</strong>
+      <a href="/">返回工作台</a>
+    </header>
+    <main>
+      <div class="intro">
+        <h1>仓库登记</h1>
+        <p>库存记录保存在这台电脑，断网时也能登记。</p>
+      </div>
+      <p id="notice" class="notice" role="status" aria-live="polite"></p>
+      <section id="identify" aria-labelledby="identify-title" hidden>
+        <h2 id="identify-title">请扫个人码</h2>
+        <form id="badge-form" class="inline-form">
+          <label class="input-label">个人码<input id="badge" type="password" maxlength="36" autocomplete="off" aria-describedby="badge-help" required /></label>
+          <button type="submit" class="primary">识别成员</button>
+        </form>
+        <p id="badge-help" class="hint">支持扫码枪，以及配置为键盘输入个人码的 NFC 读卡器。</p>
+        <details id="manual-login">
+          <summary>使用账号密码</summary>
+          <form id="login-form" class="login-form">
+            <label class="input-label">账号<input name="username" maxlength="120" autocomplete="username" required /></label>
+            <label class="input-label">密码<input name="password" type="password" maxlength="128" autocomplete="current-password" required /></label>
+            <button type="submit" class="primary">开始登记</button>
+          </form>
+        </details>
+        <a id="badge-settings" class="low-link" href="/warehouse/?setup=1" hidden>管理个人码</a>
+      </section>
+
+      <section id="register" aria-labelledby="register-title" hidden>
+        <div class="member-bar">
+          <div><strong id="member-name"></strong><span id="member-group"></span></div>
+          <button id="end-session" type="button">结束 / 换人</button>
+        </div>
+        <fieldset class="directions">
+          <legend>登记类型</legend>
+          <label><input type="radio" name="direction" value="out" checked /><span><ArrowUpFromLine size={18} aria-hidden="true" /> 出库</span></label>
+          <label><input type="radio" name="direction" value="in" /><span><ArrowDownToLine size={18} aria-hidden="true" /> 入库</span></label>
+        </fieldset>
+        <h2 id="register-title">添加物品</h2>
+        <form id="scan-form" class="inline-form">
+          <label class="input-label">耗材码或库存单元码<input id="scan-text" type="text" maxlength="2048" autocomplete="off" spellcheck="false" /></label>
+          <button type="submit"><ScanLine size={18} aria-hidden="true" /> 添加标签</button>
+        </form>
+        <details id="manual-item">
+          <summary>手工查找物品</summary>
+          <form id="search-form" class="inline-form">
+            <label class="input-label">名称、规格或盒编号<input id="search-text" type="search" maxlength="120" autocomplete="off" /></label>
+            <button type="submit">查找</button>
+          </form>
+        </details>
+        <ul id="search-results" class="item-results" aria-label="可添加的物品" hidden></ul>
+        <form id="confirm-form">
+          <div class="cart-heading"><h2>登记清单</h2><span id="cart-count">0 项</span></div>
+          <p id="cart-empty" class="hint">扫描标签或手工查找，物品会出现在这里。</p>
+          <ol id="cart"></ol>
+          <div class="confirm-fields">
+            <label class="input-label"><span id="counterparty-label">去向</span><input id="counterparty" maxlength="120" autocomplete="off" required /></label>
+            <label class="input-label">备注（选填）<input id="note" maxlength="500" autocomplete="off" /></label>
+          </div>
+          <button id="confirm" class="primary" type="submit" disabled>确认出库</button>
+        </form>
+      </section>
+
+      <section id="setup" aria-labelledby="setup-title" hidden>
+        <div class="cart-heading"><h2 id="setup-title">成员个人码</h2><a href="/warehouse/">打开登记终端</a></div>
+        <p>发放新码后，旧码立即失效。请把新码单独交给成员本人。</p>
+        <form id="issue-form">
+          <div class="input-label"><label for="member-select">成员</label><select id="member-select" required></select></div>
+          <div class="actions"><button type="submit" class="primary" value="issue">发放或补发</button><button type="submit" value="revoke">吊销个人码</button></div>
+        </form>
+        <div id="issued" hidden>
+          <canvas id="badge-qr" role="img" aria-label="成员个人二维码"></canvas>
+          <p><code id="issued-code"></code></p>
+          <button id="hide-badge" type="button">隐藏个人码</button>
+        </div>
+      </section>
+    </main>
+    <script>import '../scripts/warehouse.ts';</script>
+  </body>
+</html>

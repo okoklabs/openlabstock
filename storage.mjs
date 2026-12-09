@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 const DATABASE_FILE = 'labstock.sqlite';
 const LEGACY_FILE = 'store.json';
-export const CURRENT_SCHEMA_VERSION = 17;
+export const CURRENT_SCHEMA_VERSION = 18;
 const REQUIRED_TABLES = ['metadata', 'settings', 'groups', 'users', 'materials', 'transactions', 'sessions'];
 const ENHANCED_INVENTORY_TABLES = ['inventory_statuses', 'inventory_units', 'inventory_unit_balances', 'inventory_events'];
 
@@ -275,6 +275,19 @@ function createSchema(database) {
 
     CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions(expires_at);
+
+    CREATE TABLE IF NOT EXISTS warehouse_badges (
+      user_id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS warehouse_receipts (
+      user_id TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      input_hash TEXT NOT NULL,
+      result TEXT NOT NULL,
+      PRIMARY KEY (user_id, request_id)
+    ) STRICT;
   `);
 }
 
@@ -1848,6 +1861,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       queryStocktakes: () => queryStocktakes(readDatabase),
       readStocktake: (stocktakeId) => readStocktake(readDatabase, stocktakeId),
       getSession: (token) => readDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
+      findWarehouseBadge: (hash) => readDatabase.prepare('SELECT user_id FROM warehouse_badges WHERE token_hash = ?').get(hash),
     };
 
     const writeView = {
@@ -1915,6 +1929,12 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
         throw new Error('Unsupported write command');
       },
       getSession: (token) => writeDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
+      findWarehouseBadge: (hash) => writeDatabase.prepare('SELECT user_id FROM warehouse_badges WHERE token_hash = ?').get(hash),
+      setWarehouseBadge: (userId, hash) => writeDatabase.prepare(`INSERT INTO warehouse_badges (user_id, token_hash) VALUES (?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash`).run(userId, hash),
+      revokeWarehouseBadge: (userId) => writeDatabase.prepare('DELETE FROM warehouse_badges WHERE user_id = ?').run(userId),
+      findWarehouseReceipt: (userId, requestId) => writeDatabase.prepare('SELECT input_hash, result FROM warehouse_receipts WHERE user_id = ? AND request_id = ?').get(userId, requestId),
+      saveWarehouseReceipt: (userId, requestId, inputHash, result) => writeDatabase.prepare('INSERT INTO warehouse_receipts VALUES (?, ?, ?, ?)').run(userId, requestId, inputHash, result),
       createSession: (token, userId, expiresAt) => {
         writeDatabase.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
         writeDatabase.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')

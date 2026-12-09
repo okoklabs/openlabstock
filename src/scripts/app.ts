@@ -1814,6 +1814,7 @@ function stopScanner() {
 function closeScanner(restoreTransaction = scannerReturnToTransaction) {
   stopScanner();
   scannerModal?.classList.remove('open');
+  $<HTMLFormElement>('[data-scanner-code-form]')?.reset();
   const imageInput = $<HTMLInputElement>('[data-scanner-image]');
   if (imageInput) imageInput.value = '';
   if (restoreTransaction) transactionModal?.classList.add('open');
@@ -1848,12 +1849,14 @@ function openTransactionForMaterial(material: Material, type: 'in' | 'out', pres
   if (!mobileDrawerMedia.matches) requestAnimationFrame(() => $<HTMLInputElement>('#material-quantity')?.focus());
 }
 
-async function acceptScannedText(value: string) {
+async function acceptScannedText(value: string, source: 'code' | 'image' = 'image') {
   if (!state || scannerResultHandled) return;
   const target = inventoryTargetFromQrText(value);
   if (!target) {
     const appName = state.settings.appName.trim() || '当前系统';
-    setScannerStatus(`没有识别到有效的“${appName}”库存二维码，请调整距离或更换图片。`, true);
+    setScannerStatus(source === 'code'
+      ? '没有找到有效的库存标签。请重新扫标签或粘贴完整链接。'
+      : `没有识别到有效的“${appName}”库存二维码，请调整距离或更换图片。`, true);
     return;
   }
   if (target.type === 'unit') {
@@ -1954,18 +1957,26 @@ function openScanner(returnToTransaction = false) {
     const scannerSubtitle = $('#scanner-title')?.nextElementSibling;
     if (scannerSubtitle) scannerSubtitle.textContent = '识别后打开库存明细或数量登记表单';
   }
-  setScannerStatus(isTeamWorkspace ? '' : '准备扫描耗材二维码');
+  const keyboardFirst = !isTeamWorkspace && !mobileDrawerMedia.matches;
+  $('.scanner-modal', scannerModal ?? document)?.toggleAttribute('data-keyboard-first', keyboardFirst);
+  $<HTMLFormElement>('[data-scanner-code-form]')?.reset();
+  setScannerStatus('');
   lockModalPage();
   scannerModal?.classList.add('open');
   document.body.classList.add('modal-open');
   requestAnimationFrame(() => {
+    if (!scannerModal?.classList.contains('open')) return;
+    if (keyboardFirst) {
+      $<HTMLInputElement>('#scanner-code')?.focus({ preventScroll: true });
+      return;
+    }
     const dialog = $<HTMLElement>('.modal', scannerModal ?? document);
     if (dialog) {
       dialog.tabIndex = -1;
       dialog.focus({ preventScroll: true });
     }
   });
-  if (!isTeamWorkspace) void startCameraScanner();
+  if (!isTeamWorkspace && !keyboardFirst) void startCameraScanner();
 }
 
 async function decodeScannerImage(file: File) {
@@ -3861,6 +3872,11 @@ async function loadBootstrap() {
 }
 
 async function initialize() {
+  if (!isTeamWorkspace && ['127.0.0.1', 'localhost'].includes(location.hostname)) {
+    void fetch('/api/warehouse/status').then((response) => {
+      if (response.ok) $('[data-warehouse-link]')?.removeAttribute('hidden');
+    }).catch(() => undefined);
+  }
   // Standalone login pages can load public branding. Team branding comes
   // from the authenticated workspace bootstrap.
   const settingsRequest = isTeamWorkspace
@@ -3969,6 +3985,18 @@ $$<HTMLButtonElement>('[data-open-scanner]').forEach((button) => button.addEvent
 $<HTMLButtonElement>('[data-open-scanner-from-transaction]')?.addEventListener('click', () => openScanner(true));
 $$<HTMLButtonElement>('[data-scan-transaction-type]').forEach((button) => button.addEventListener('click', () => setScanTransactionType(button.dataset.scanTransactionType === 'in' ? 'in' : 'out')));
 $<HTMLButtonElement>('[data-start-scanner]')?.addEventListener('click', () => void startCameraScanner());
+$<HTMLFormElement>('[data-scanner-code-form]')?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (isTeamWorkspace || !scannerModal?.classList.contains('open')) return;
+  const field = $<HTMLInputElement>('#scanner-code');
+  if (!field?.value.trim()) return;
+  stopScanner();
+  void acceptScannedText(field.value, 'code');
+  if (scannerModal.classList.contains('open')) {
+    field.focus();
+    field.select();
+  }
+});
 $$<HTMLButtonElement>('[data-close-scanner]').forEach((button) => button.addEventListener('click', () => closeScanner()));
 $<HTMLInputElement>('[data-scanner-image]')?.addEventListener('change', (event) => {
   const file = event.currentTarget.files?.[0];

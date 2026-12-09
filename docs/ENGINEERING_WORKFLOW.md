@@ -107,13 +107,15 @@ corepack pnpm run verify:status
 
 ### 4.1 公共仓库上传门禁
 
-公共 GitHub 上传与生产发布是两件事。统一使用：
+公共源码同步和生产部署各有独立的发布入口。源码同步按当前目的选一条命令：
 
-```powershell
-corepack pnpm run public:check
-corepack pnpm run public:prepare
-corepack pnpm run public:publish -- --message "说明本次公开改动" --push --yes --ack-history-review
-```
+| 目的 | 命令 |
+| --- | --- |
+| 预检公开边界和历史 | `corepack pnpm run public:check` |
+| 交付离线公开源码快照和摘要 | `corepack pnpm run public:prepare` |
+| 上传已确定的改动，创建供 PR 使用的分支 | `corepack pnpm run public:publish -- --message "说明本次公开改动" --push --yes --ack-history-review` |
+
+`public:publish` 本身包含预检、完整验证和干净源码快照。分支已上传时，从对应 PR 或标签工作流的状态继续。
 
 脚本默认只接受 `https://github.com/okoklabs/openlabstock.git`，会拒绝私有远程或不一致的 fetch/push 地址。它运行公共边界、文档、许可证和（发布时）完整验证，扫描当前候选文件中的 SQLite、环境文件、日志、发布归档、生产路径、真实地址及凭据模式，并在仓库外生成干净源码快照、SHA-256 和发布清单。`prepare` 不修改当前仓库的暂存区。
 

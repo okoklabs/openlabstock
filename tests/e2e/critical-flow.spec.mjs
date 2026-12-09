@@ -26,7 +26,7 @@ async function startApp() {
   baseUrl = `http://127.0.0.1:${port}`;
   appProcess = spawn(process.execPath, ['server.mjs'], {
     cwd: rootDir,
-    env: { ...process.env, DATA_DIR: dataDir, HOST: '127.0.0.1', PORT: String(port), NODE_ENV: 'test' },
+    env: { ...process.env, DATA_DIR: dataDir, HOST: '127.0.0.1', PORT: String(port), NODE_ENV: 'test', WAREHOUSE_TERMINAL: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const collectOutput = (chunk) => {
@@ -130,6 +130,116 @@ test('登录、二维码定位与确认登记只产生一次库存写入', async
   }
 
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
+});
+
+test('键盘扫码重试与旧域名标签只定位，不提交库存', async ({ page }, testInfo) => {
+  await page.goto(baseUrl);
+  await page.locator('#login-username').fill('student');
+  await page.locator('#login-password').fill('demo123');
+  await page.locator('[data-login-form] button[type="submit"]').click();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  const before = await readBootstrap(page);
+  const material = before.materials.find((item) => item.active && item.trackingMode === 'quantity' && item.quantity >= 1);
+  expect(material).toBeTruthy();
+
+  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  const scanner = page.getByRole('dialog', { name: '扫描耗材二维码' });
+  const code = scanner.getByLabel('耗材码或库存单元码');
+  await expect(code).toBeVisible();
+  if (testInfo.project.name === 'desktop') {
+    await expect(code).toBeFocused();
+    await expect(scanner.getByRole('button', { name: '打开摄像头' })).toBeEnabled();
+  }
+  await code.fill('无效标签');
+  await code.press('Enter');
+  await expect(scanner.getByRole('status')).toContainText('请重新扫标签');
+  await expect(code).toBeFocused();
+  await expect.poll(() => code.evaluate((input) => input.selectionEnd - input.selectionStart)).toBe('无效标签'.length);
+  await code.fill(`https://former-inventory.example.test/?material=${material.id}`);
+  await code.press('Enter');
+  await expect(scanner).not.toBeVisible();
+  await expect(page.locator('#material-name')).toHaveValue(material.name);
+  expect((await readBootstrap(page)).transactionTotal).toBe(before.transactionTotal);
+});
+
+test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', async ({ page }, testInfo) => {
+  await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
+  const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
+  expect(owner.ok()).toBeTruthy();
+  const before = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  const directory = await (await page.request.get(`${baseUrl}/api/warehouse/members`)).json();
+  const member = directory.members.find((entry) => entry.username === 'student');
+  const material = before.materials.find((entry) => entry.trackingMode === 'quantity' && entry.quantity > 2);
+  await page.goto(`${baseUrl}/warehouse/?setup=1`);
+  await page.getByLabel('成员', { exact: true }).selectOption(member.id);
+  await page.getByRole('button', { name: '发放或补发' }).click();
+  await expect(page.locator('#issued-code')).toHaveText(/^OLS1[A-F0-9]{32}$/);
+  const code = await page.locator('#issued-code').innerText();
+  await page.getByRole('link', { name: '打开登记终端' }).click();
+  const badge = page.getByLabel('个人码', { exact: true });
+  await badge.fill(code);
+  await badge.press('Enter');
+  await expect(page.locator('#member-name')).toHaveText(member.name);
+  const scanner = page.getByLabel('耗材码或库存单元码');
+  await scanner.fill('https://previous.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d');
+  await scanner.press('Enter');
+  await expect(page.getByRole('status')).toContainText('本机找不到此标签');
+  await expect(page.locator('#cart li')).toHaveCount(0);
+  await scanner.fill(`https://previous.example.test/?material=${material.id}`);
+  await scanner.press('Enter');
+  await expect(page.locator('#cart li')).toHaveCount(1);
+  await scanner.fill(`https://previous.example.test/?material=${material.id}`);
+  await scanner.press('Enter');
+  await expect(page.getByRole('status')).toContainText('已在清单里');
+  await expect(page.getByLabel(`${material.name}数量`)).toHaveValue('1');
+  await page.getByLabel('去向', { exact: true }).fill('仓库试点工位');
+
+  await page.route('**/api/warehouse/register', async (route) => {
+    await route.fetch();
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole('button', { name: '确认出库' }).click();
+  await expect(page.getByRole('status')).toContainText('还未收到本次提交结果');
+  await page.getByRole('button', { name: '重试提交' }).click();
+  await expect(page.getByRole('status')).toContainText('已保存 1 项出库登记');
+  await expect(badge).toBeVisible();
+  const afterOut = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(afterOut.transactionTotal).toBe(before.transactionTotal + 1);
+
+  await page.getByText('使用账号密码', { exact: true }).click();
+  await page.getByLabel('账号', { exact: true }).fill('student');
+  await page.getByLabel('密码', { exact: true }).fill('demo123');
+  await page.getByRole('button', { name: '开始登记' }).click();
+  await page.getByText('入库', { exact: true }).click();
+  await page.getByText('手工查找物品', { exact: true }).click();
+  await page.getByLabel('名称、规格或盒编号').fill(material.name);
+  await page.getByRole('button', { name: '查找' }).click();
+  await page.locator('#search-results button').first().click();
+  await page.getByLabel('来源', { exact: true }).fill('退库');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => innerWidth));
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+    const image = testInfo.outputPath('warehouse-register.png');
+    await page.screenshot({ path: image, fullPage: true });
+    await testInfo.attach('warehouse-register', { path: image, contentType: 'image/png' });
+  }
+  await page.getByRole('button', { name: '确认入库' }).click();
+  await expect(page.getByRole('status')).toContainText('已保存 1 项入库登记');
+  const afterIn = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(afterIn.materials.find((entry) => entry.id === material.id).quantity).toBe(material.quantity);
+
+  await page.clock.install();
+  await badge.fill(code);
+  await badge.press('Enter');
+  await page.getByText('手工查找物品', { exact: true }).click();
+  await page.getByLabel('名称、规格或盒编号').fill(material.name);
+  await page.getByRole('button', { name: '查找' }).click();
+  await page.locator('#search-results button').first().click();
+  await expect(page.locator('#cart li')).toHaveCount(1);
+  await page.clock.fastForward(125_000);
+  await expect(badge).toBeVisible();
+  await expect(page.locator('#cart li')).toHaveCount(0);
+  const afterIdle = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(afterIdle.transactionTotal).toBe(afterIn.transactionTotal);
 });
 
 test('桌面端仅右侧内容区滚动，导航与退出入口保持可见', async ({ page }, testInfo) => {
