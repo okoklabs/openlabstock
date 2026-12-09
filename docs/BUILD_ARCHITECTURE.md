@@ -144,7 +144,6 @@ GitHub 自部署模式以本地账号、单实验室上下文和 SQLite 为默�
 | `packages/core/src/domain/inventory/expiry.mjs` | 库存有效期的纯领域规则；SQLite 与托管适配共享 |
 | `packages/core/src/domain/materials/name.mjs` | 耗材名称规范化规则；SQLite 与托管适配共享 |
 | `packages/core/src/application/inventory/quantity-import.mjs` | 普通数量 Excel 导入的整批校验、目标库存与差额流水计划；返回领域错误原因，不依赖 HTTP 状态码 |
-| `src/storage/postgres-quantity-import.mjs` | PostgreSQL 数量导入事务、租户锁、幂等审计与应用用例适配 |
 | `server.mjs` | HTTP 服务装配、登录、权限、写接口和安全策略 |
 | `storage.mjs` | SQLite 表结构、事务、增量保存和旧 JSON 迁移 |
 | `password.mjs` | 服务端与恢复工具共用的 scrypt 密码哈希实现 |
