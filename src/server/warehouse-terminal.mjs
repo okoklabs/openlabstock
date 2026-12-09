@@ -11,6 +11,12 @@ const badgePattern = /^OLS1[A-F0-9]{32}$/;
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 
+function cardDigest(value) {
+  const card = typeof value === 'string' ? value.trim() : '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/.test(card) || badgePattern.test(card.toUpperCase())) return '';
+  return digest(`warehouse-card\0${card}`);
+}
+
 function sessionCookie(token, age) {
   return { 'Set-Cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api/warehouse; Max-Age=${age}` };
 }
@@ -42,7 +48,7 @@ function itemCatalog(store, user) {
   return items;
 }
 
-export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, getSession, checkPassword, register, audit }) {
+export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, getSession, checkPassword, checkCardAttempt, register, audit, enqueueSync, syncOverview }) {
   const sessions = new Map();
 
   function identify(view, request) {
@@ -54,7 +60,8 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
     const now = Date.now();
     const user = view.readActiveUser(session.userId);
     const badgeIsCurrent = !session.badgeHash || view.findWarehouseBadge(session.badgeHash)?.user_id === session.userId;
-    if (!user || !badgeIsCurrent || now >= Math.min(session.idleUntil, session.expiresAt)) {
+    const cardIsCurrent = !session.cardHash || view.findWarehouseCard(session.cardHash)?.user_id === session.userId;
+    if (!user || user.groupId !== session.groupId || !badgeIsCurrent || !cardIsCurrent || now >= Math.min(session.idleUntil, session.expiresAt)) {
       sessions.delete(key);
       return { key };
     }
@@ -89,12 +96,12 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
     switch (route) {
       case 'GET /api/warehouse/status': {
         // A refreshed shared terminal always starts at the identification screen.
-        return sendJson(response, 200, { enabled: true, idleMs });
+        return sendJson(response, 200, { enabled: true, idleMs, sync: syncOverview(view) });
       }
       case 'GET /api/warehouse/members': {
         requireAdmin(view, request);
         const store = await readStore();
-        const members = store.users.filter((user) => user.active).map(({ id, name, username }) => ({ id, name, username }));
+        const members = store.users.filter((user) => user.active).map(({ id, name, username }) => ({ id, name, username, cardBound: view.hasWarehouseCard(id) }));
         return sendJson(response, 200, { members });
       }
       case 'POST /api/warehouse/badge': {
@@ -107,8 +114,27 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
         const code = revoke ? '' : `OLS1${randomBytes(16).toString('hex').toUpperCase()}`;
         if (revoke) view.revokeWarehouseBadge(target.id);
         else view.setWarehouseBadge(target.id, digest(code));
-        await audit(request, actor, target, revoke);
+        await audit(request, actor, target, revoke ? 'badge_revoke' : 'badge_issue');
         return sendJson(response, 200, { code });
+      }
+      case 'POST /api/warehouse/card': {
+        const actor = requireAdmin(view, request);
+        const input = await readJsonBody(request);
+        const unbind = input?.action === 'unbind';
+        if (!unbind && input?.action !== 'bind') throw failure(400, '请选择绑定或解绑卡片。');
+        const target = view.readActiveUser(String(input?.userId ?? ''));
+        if (!target) throw failure(404, '请选择启用中的成员。');
+        if (unbind) {
+          view.removeWarehouseCard(target.id);
+        } else {
+          const cardHash = cardDigest(input.card);
+          if (!cardHash) throw failure(400, '无法识别卡号。请检查读卡器的键盘输出。');
+          const owner = view.findWarehouseCard(cardHash);
+          if (owner && owner.user_id !== target.id) throw failure(409, '这张卡已绑定其他成员，请核对并先解除原绑定。');
+          view.setWarehouseCard(target.id, cardHash);
+        }
+        await audit(request, actor, target, unbind ? 'card_unbind' : 'card_bind');
+        return sendJson(response, 200, { cardBound: !unbind });
       }
       case 'POST /api/warehouse/identify': {
         const previous = identify(view, request);
@@ -116,16 +142,27 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
         const input = await readJsonBody(request);
         const badge = typeof input?.code === 'string' ? input.code.trim().toUpperCase() : '';
         const badgeHash = badgePattern.test(badge) ? digest(badge) : '';
-        const badgeUserId = badgeHash && view.findWarehouseBadge(badgeHash)?.user_id;
-        const user = typeof input?.code === 'string'
-          ? (badgeUserId && view.readActiveUser(badgeUserId))
-          : checkPassword(view, request, input);
-        if (!user) return sendJson(response, 401, { error: '个人码无效或账号密码不正确，请重试。' }, sessionCookie('', 0));
+        const cardHash = badgeHash ? '' : cardDigest(input?.code);
+        let user;
+        if (typeof input?.code === 'string') {
+          if (badgeHash) {
+            const match = view.findWarehouseBadge(badgeHash);
+            user = match && view.readActiveUser(match.user_id);
+          } else {
+            const finishAttempt = checkCardAttempt(request);
+            const match = cardHash && view.findWarehouseCard(cardHash);
+            user = match && view.readActiveUser(match.user_id);
+            finishAttempt(Boolean(user));
+          }
+        } else {
+          user = checkPassword(view, request, input);
+        }
+        if (!user) return sendJson(response, 401, { error: '个人码、卡片或账号密码无法识别，请重试。' }, sessionCookie('', 0));
         const now = Date.now();
         for (const [key, session] of sessions) if (Math.min(session.idleUntil, session.expiresAt) <= now) sessions.delete(key);
         if (sessions.size >= 64) throw failure(429, '登记会话过多，请稍后再试。');
         const token = randomBytes(32).toString('hex');
-        const session = { id: randomBytes(16).toString('hex'), userId: user.id, badgeHash, idleUntil: now + idleMs, expiresAt: now + lifetimeMs };
+        const session = { id: randomBytes(16).toString('hex'), userId: user.id, groupId: user.groupId, badgeHash, cardHash, idleUntil: now + idleMs, expiresAt: now + lifetimeMs };
         sessions.set(digest(token), session);
         return sendJson(response, 200, displayIdentity(view, user, session), sessionCookie(token, lifetimeMs / 1000));
       }
@@ -171,11 +208,13 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
         }
         const transactionIds = [];
         const member = { ...user, role: 'member', isOwner: false };
+        const occurredAt = new Date().toISOString();
         for (const line of batch.lines) {
-          const transactionId = await register(view, member, batch, line);
+          const transactionId = await register(view, member, batch, line, occurredAt);
           transactionIds.push(transactionId);
         }
-        const receipt = { count: transactionIds.length, transactionIds };
+        const syncQueued = enqueueSync(view, user, batch, occurredAt, transactionIds);
+        const receipt = { count: transactionIds.length, transactionIds, syncQueued: Boolean(syncQueued) };
         view.saveWarehouseReceipt(user.id, batch.requestId, hash, JSON.stringify(receipt));
         return sendJson(response, 201, receipt);
       }
@@ -193,7 +232,7 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
   };
 }
 
-function normalizeBatch(input) {
+export function normalizeBatch(input) {
   const { requestId, type, counterparty, note, lines } = input ?? {};
   if (typeof requestId !== 'string' || !materialIdPattern.test(requestId) || !['in', 'out'].includes(type)) throw failure(400, '登记批次或类型无效。');
   if (!Array.isArray(lines) || !lines.length || lines.length > maxLines) throw failure(400, '一次请登记 1 至 50 项物品。');

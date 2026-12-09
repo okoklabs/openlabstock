@@ -102,7 +102,7 @@ let state: Bootstrap | null = null;
 let workspaceSessionExpired = false;
 let scannedInventoryLink: { parameter: 'material' | 'unit'; id: string } | null = null;
 const expiredSessionMessage = '登录已失效，请重新登录。';
-let pendingSharedStockRequest: { body: string; id: string } | null = null;
+let pendingStockRequest: { body: string; id: string } | null = null;
 let pendingSharedImportRequest: { file: File; id: string } | null = null;
 let toastTimer = 0;
 let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
@@ -3758,7 +3758,7 @@ function expireWorkspaceSession() {
 
 function showLogin(message = '', { notice = '', username = '' } = {}) {
   bootstrapGeneration++;
-  pendingSharedStockRequest = null;
+  pendingStockRequest = null;
   pendingSharedImportRequest = null;
   setMobileDrawer(false);
   state = null;
@@ -3872,11 +3872,6 @@ async function loadBootstrap() {
 }
 
 async function initialize() {
-  if (!isTeamWorkspace && ['127.0.0.1', 'localhost'].includes(location.hostname)) {
-    void fetch('/api/warehouse/status').then((response) => {
-      if (response.ok) $('[data-warehouse-link]')?.removeAttribute('hidden');
-    }).catch(() => undefined);
-  }
   // Standalone login pages can load public branding. Team branding comes
   // from the authenticated workspace bootstrap.
   const settingsRequest = isTeamWorkspace
@@ -4376,27 +4371,23 @@ $<HTMLFormElement>('[data-transaction-form]')?.addEventListener('submit', async 
       })(),
       note: $<HTMLTextAreaElement>('#material-note')?.value,
     };
-    if (isTeamWorkspace) {
-      // Keep the same request ID until the write is acknowledged or the form changes.
-      const body = JSON.stringify({
-        ...transaction,
-        counterparty: transaction.counterparty?.trim(),
-        note: transaction.note?.trim(),
-      });
-      if (pendingSharedStockRequest?.body !== body) {
-        pendingSharedStockRequest = { body, id: createStockRequestId() };
-      }
-      const request = pendingSharedStockRequest;
-      await api('/api/transactions', { method: 'POST', body, headers: { 'x-request-id': request.id } });
-      if (pendingSharedStockRequest === request) pendingSharedStockRequest = null;
-    } else {
-      await api('/api/transactions', { method: 'POST', body: JSON.stringify(transaction) });
+    // Reuse the request ID if a write may have succeeded before the response was lost.
+    const body = JSON.stringify({
+      ...transaction,
+      counterparty: transaction.counterparty?.trim(),
+      note: transaction.note?.trim(),
+    });
+    if (pendingStockRequest?.body !== body) {
+      pendingStockRequest = { body, id: createStockRequestId() };
     }
+    const request = pendingStockRequest;
+    const receipt = await api<{ syncQueued?: boolean }>('/api/transactions', { method: 'POST', body, headers: { 'x-request-id': request.id } });
+    if (pendingStockRequest === request) pendingStockRequest = null;
     form.reset();
     updateMaterialSelection();
     closeModals();
     await loadBootstrap();
-    toast(`${type === 'out' ? '领用 / 使用' : '入库'}记录已保存`);
+    toast(receipt.syncQueued ? '已保存到本机，等待中心入账。' : `${type === 'out' ? '领用 / 使用' : '入库'}记录已保存`);
   } catch (failure) {
     toast((failure as Error).message);
   } finally {
@@ -4874,9 +4865,15 @@ $<HTMLFormElement>('[data-inventory-operation-form]')?.addEventListener('submit'
     : null;
   const terminalConfirmation = terminalStateConfirmation(operation, targetStatus, inventoryOperationBalance);
   if (terminalConfirmation && !await askConfirmation(terminalConfirmation)) return;
+  const body = JSON.stringify(payload);
+  if (pendingInventoryStatusRequest?.body !== body) {
+    pendingInventoryStatusRequest = { body, id: createStockRequestId() };
+  }
   if (submit) submit.disabled = true;
   try {
-    const result = await api<{ inventoryEvent: InventoryEvent | null }>(`/api/inventory-units/${encodeURIComponent(inventoryOperationUnit.id)}/operation`, { method: 'POST', body: JSON.stringify(payload) });
+    const result = await api<{ inventoryEvent: InventoryEvent | null }>(`/api/inventory-units/${encodeURIComponent(inventoryOperationUnit.id)}/operation`, {
+      method: 'POST', body, headers: { 'x-request-id': pendingInventoryStatusRequest.id },
+    });
     closeInventoryOperation();
     inventoryEventsLoaded = false;
     await loadBootstrap();
@@ -5066,7 +5063,9 @@ function selectOrganizationSettingsPanel(view: OrganizationSettingsView) {
   });
 }
 
-type SettingsPanel = 'lab' | 'groups' | 'alerts' | 'account' | 'data' | 'maintenance';
+type SettingsPanel = 'lab' | 'groups' | 'alerts' | 'account' | 'data' | 'maintenance' | 'warehouse';
+type WarehouseSettingsMode = 'terminal' | 'receiver';
+const warehouseSettingsMode = () => (state as (Bootstrap & { warehouseSettings?: WarehouseSettingsMode }) | null)?.warehouseSettings;
 let activeSettingsPanel: SettingsPanel = 'lab';
 
 function selectSettingsPanel(panel: SettingsPanel) {
@@ -5079,6 +5078,7 @@ function selectSettingsPanel(panel: SettingsPanel) {
     account: true,
     data: canManageBackup,
     maintenance: isManager,
+    warehouse: Boolean(warehouseSettingsMode()),
   };
   activeSettingsPanel = panelAccess[panel] ? panel : 'account';
 
@@ -5097,7 +5097,178 @@ function selectSettingsPanel(panel: SettingsPanel) {
   tabs?.classList.toggle('member-only', !isManager);
   tabs?.classList.toggle('manager-view', isManager && !canManageBackup);
   tabs?.classList.toggle('owner-view', canManageBackup);
+  tabs?.classList.toggle('warehouse-settings-tabs', panelAccess.warehouse);
   if (activeSettingsPanel === 'groups') selectOrganizationSettingsPanel(organizationSettingsView);
+}
+
+type WarehouseSetupStatus = { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean;
+  origin: string | null; pending?: number; conflict?: number; lastSyncAt?: string | null;
+  connection?: 'online' | 'unreachable' | 'attention' | 'checking' };
+
+function ensureWarehouseSettingsPanel() {
+  const account = $('[data-settings-panel="account"]');
+  const tabs = $('.settings-tabs');
+  if (!account || !tabs || $('[data-settings-panel="warehouse"]')) return;
+  const tab = document.createElement('button');
+  tab.type = 'button';
+  tab.className = 'segment is-hidden';
+  tab.dataset.settingsTab = 'warehouse';
+  tab.setAttribute('role', 'tab');
+  tab.setAttribute('aria-selected', 'false');
+  const icon = cloneButtonIcon('[data-open-settings]');
+  if (icon) tab.append(icon);
+  tab.append('仓库同步');
+  tabs.append(tab);
+
+  const panel = document.createElement('div');
+  panel.dataset.settingsPanel = 'warehouse';
+  panel.hidden = true;
+  panel.innerHTML = `
+    <div class="settings-section-heading"><div><h3 data-sync-heading>仓库同步</h3><p data-sync-intro></p></div></div>
+    <div class="field" data-sync-code-field hidden>
+      <label for="warehouse-pairing-code">配对码</label>
+      <input id="warehouse-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴中心生成的配对码" />
+      <span class="field-hint" data-sync-code-hint></span>
+    </div>
+    <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
+    <div class="modal-footer" data-sync-actions></div>`;
+  account.before(panel);
+  const heading = $('[data-sync-heading]', panel)!;
+  const intro = $('[data-sync-intro]', panel)!;
+  const codeField = $('[data-sync-code-field]', panel)!;
+  const code = $<HTMLInputElement>('#warehouse-pairing-code', panel)!;
+  const hint = $('[data-sync-code-hint]', panel)!;
+  const status = $('[data-sync-status]', panel)!;
+  const actions = $('[data-sync-actions]', panel)!;
+  const endpoint = '/api/warehouse-sync/settings';
+  let generation = 0;
+
+  const addAction = (label: string, primary: boolean, run: () => Promise<void>) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = primary ? 'button primary' : 'button';
+    button.textContent = label;
+    button.addEventListener('click', async () => {
+      const buttons = $$<HTMLButtonElement>('button', actions);
+      buttons.forEach((entry) => { entry.disabled = true; });
+      try { await run(); }
+      catch (error) { status.textContent = (error as Error).message; }
+      finally { buttons.forEach((entry) => { entry.disabled = false; }); }
+    });
+    actions.append(button);
+    return button;
+  };
+
+  async function loadPanel() {
+    const request = ++generation;
+    code.value = '';
+    codeField.hidden = true;
+    $$('[data-sync-member-help]', panel).forEach((item) => item.remove());
+    actions.replaceChildren();
+    status.textContent = '正在载入同步设置…';
+    try {
+      const config = await api<WarehouseSetupStatus>(endpoint);
+      if (request !== generation || activeSettingsPanel !== 'warehouse') return;
+      status.textContent = '';
+      hint.textContent = '';
+      if (config.mode === 'receiver') {
+        heading.textContent = '连接仓库登记机';
+        intro.textContent = '在仓库电脑打开 OpenLabStock 的「系统设置 → 仓库同步」，粘贴这里生成的配对码。';
+        status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
+        addAction(config.configured ? '显示配对码' : '生成配对码', true, async () => {
+          const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({ action: 'pairing-code', origin: window.location.origin }) });
+          code.readOnly = true;
+          code.value = result.code;
+          codeField.hidden = false;
+          hint.textContent = '配对码仅供这一台仓库登记机使用，请勿转发。';
+          if (!$('[data-copy-pairing-code]', actions)) {
+            const copy = addAction('复制配对码', false, async () => {
+              if (navigator.clipboard) {
+                try {
+                  await navigator.clipboard.writeText(code.value);
+                  status.textContent = '配对码已复制。';
+                  return;
+                } catch { /* Selection is available when clipboard access is blocked. */ }
+              }
+              code.focus();
+              code.select();
+              status.textContent = '已选中配对码，按 Ctrl+C 复制。';
+            });
+            copy.dataset.copyPairingCode = '';
+          }
+          status.textContent = '配对码已生成。请在仓库电脑粘贴并完成初始化。';
+          code.focus();
+          code.select();
+        });
+        return;
+      }
+
+      heading.textContent = '中心库存连接';
+      intro.textContent = config.configured ? '断网时登记保存在这台电脑，重新连上中心后自动补传。'
+        : '粘贴 OKK Lab 或自建 OpenLabStock 中心生成的配对码。首次连接会下载库存和成员。';
+      if (!config.configured && !config.canInitialize) {
+        status.textContent = '首次配对需要空白登记机。这台电脑已有库存或成员，现有数据已保留。';
+        return;
+      }
+      if (config.configured) {
+        const connection = { online: '中心已连接', unreachable: '中心连接中断', attention: '中心同步异常', checking: '正在检查中心连接' };
+        status.textContent = `${connection[config.connection ?? 'checking']} · 待同步 ${config.pending ?? 0} 笔 · 待复核 ${config.conflict ?? 0} 笔`;
+        hint.textContent = '';
+        const shared = document.createElement('a');
+        shared.className = 'button';
+        shared.href = '/warehouse/';
+        shared.textContent = '打开共享登记';
+        actions.append(shared);
+        const instruction = document.createElement('p');
+        instruction.className = 'field-hint';
+        instruction.dataset.syncMemberHelp = '';
+        instruction.textContent = `${config.origin} · 最近同步 ${config.lastSyncAt ? formatExportTime(config.lastSyncAt) : '尚未完成'}`;
+        status.after(instruction);
+        const memberHelp = document.createElement('p');
+        memberHelp.className = 'field-hint';
+        memberHelp.dataset.syncMemberHelp = '';
+        memberHelp.textContent = '首次使用请到「成员管理」为同步来的成员设置本机密码，也可在共享登记中绑定个人码或校园卡。';
+        instruction.after(memberHelp);
+      } else {
+        code.readOnly = false;
+        codeField.hidden = false;
+        hint.textContent = '成员使用各自的本机密码、个人码或校园卡在这台电脑登记。';
+        const shared = document.createElement('a');
+        shared.className = 'button';
+        shared.href = '/warehouse/';
+        shared.textContent = '打开共享登记';
+        actions.append(shared);
+      }
+      const command = async (action: 'test' | 'pair') => {
+        if (!config.configured && !code.value.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
+        status.textContent = action === 'test' ? '正在测试连接…' : '正在下载库存并初始化…';
+        const result = await api<{ origin: string; materials: number; members: number }>(endpoint,
+          { method: 'POST', body: JSON.stringify({ action, ...(config.configured ? {} : { code: code.value }) }) });
+        if (action === 'test') {
+          status.textContent = config.configured
+            ? `中心可访问 · ${result.origin}`
+            : `测试通过，尚未初始化 · ${result.materials} 项耗材 · ${result.members} 位成员`;
+        } else {
+          code.value = '';
+          await loadBootstrap();
+          await loadPanel();
+        }
+      };
+      addAction('测试连接', false, () => command('test'));
+      if (!config.configured) addAction('连接并初始化', true, () => command('pair'));
+    } catch (error) {
+      if (request === generation) status.textContent = (error as Error).message;
+    }
+  }
+
+  tab.addEventListener('click', () => {
+    if (!warehouseSettingsMode()) return;
+    selectSettingsPanel('warehouse');
+    void loadPanel();
+  });
+  settingsModal?.addEventListener('focusout', () => {
+    if (!settingsModal.classList.contains('open')) code.value = '';
+  });
 }
 
 let databaseRestoreToken = '';
@@ -5381,6 +5552,7 @@ function syncSettingsPanels() {
   ensureAlertSettingsPanel();
   ensureDatabaseBackupPanel();
   ensureMaintenanceStatusPanel();
+  ensureWarehouseSettingsPanel();
   selectSettingsPanel(activeSettingsPanel);
 }
 

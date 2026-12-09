@@ -1,8 +1,9 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Release')]
 param(
     [Parameter(Mandatory)][string]$ReleaseArchive,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ReleaseSha256,
-    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$SourceCommit,
+    [Parameter(Mandatory, ParameterSetName = 'Release')][ValidatePattern('^[a-f0-9]{40}$')][string]$SourceCommit,
+    [Parameter(Mandatory, ParameterSetName = 'Candidate')][ValidatePattern('^[a-f0-9]{64}$')][string]$LocalSourceSha256,
     [Parameter(Mandatory)][string]$NodeArchive,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$NodeSha256,
     [Parameter(Mandatory)][string]$OutputDirectory
@@ -22,6 +23,11 @@ if ((Get-FileHash -LiteralPath $source).Hash -ne $ReleaseSha256) { throw 'Produc
 if ((Get-FileHash -LiteralPath $node).Hash -ne $NodeSha256) { throw 'Node.js archive SHA-256 mismatch.' }
 
 $name = "OpenLabStock-windows-x64-portable-$tag"
+$sourceLabel = "Source: https://github.com/okoklabs/openlabstock/tree/$SourceCommit"
+if ($PSCmdlet.ParameterSetName -eq 'Candidate') {
+    $name += '-pilot'
+    $sourceLabel = "Source: local pilot workspace (SHA-256 $LocalSourceSha256)"
+}
 $zip = Join-Path $destination "$name.zip"
 $checksum = "$zip.sha256"
 if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath $checksum)) { throw "An artifact already exists at $zip." }
@@ -59,7 +65,7 @@ foreach ($entry in @('launcher.mjs', 'Start OpenLabStock.cmd', 'Backup OpenLabSt
 }
 $stamp = @(
     "OpenLabStock: $tag"
-    "Source: https://github.com/okoklabs/openlabstock/tree/$SourceCommit"
+    $sourceLabel
     "Production archive SHA-256: $ReleaseSha256"
     "Node.js: $nodeVersion (Windows x64)"
     "Node.js archive SHA-256: $NodeSha256"

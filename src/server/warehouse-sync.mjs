@@ -1,0 +1,429 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
+import { normalizeInstanceId } from './instance-health.mjs';
+import { normalizeBatch } from './warehouse-terminal.mjs';
+
+export const warehouseSyncReceivePath = '/api/warehouse-sync/receive';
+export const warehouseSyncResolvePath = '/api/warehouse-sync/resolve';
+export const warehouseSyncBaselinePath = '/api/warehouse-sync/baseline';
+export const warehouseSyncSettingsPath = '/api/warehouse-sync/settings';
+const hash = (value) => createHash('sha256').update(value).digest();
+const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+
+export function readWarehouseSyncConfig(environment) {
+  const mode = environment.WAREHOUSE_SYNC_MODE;
+  if (!mode) return null;
+  if (mode !== 'terminal' && mode !== 'receiver') throw new Error('Invalid WAREHOUSE_SYNC_MODE');
+  const warehouseId = normalizeInstanceId(environment.WAREHOUSE_SYNC_WAREHOUSE_ID);
+  const deviceId = normalizeInstanceId(environment.WAREHOUSE_SYNC_DEVICE_ID);
+  const token = environment.WAREHOUSE_SYNC_TOKEN;
+  if (!warehouseId || !deviceId || !/^[a-f0-9]{64}$/.test(token ?? '')) throw new Error('Warehouse sync requires a warehouse, device and 64-character hex token');
+  let destination;
+  if (mode === 'terminal') {
+    destination = new URL(environment.WAREHOUSE_SYNC_URL);
+    if (destination.username || destination.password || destination.search || destination.hash || destination.pathname !== '/'
+      || (destination.protocol !== 'https:' && !(destination.protocol === 'http:' && destination.hostname === '127.0.0.1'))) {
+      throw new Error('Warehouse sync requires an HTTPS origin, or HTTP loopback for testing');
+    }
+    destination.pathname = warehouseSyncReceivePath;
+    destination = destination.href;
+  }
+  return { mode, warehouseId, deviceId, token, destination };
+}
+
+export function bindWarehouseSync(view, config) {
+  const current = view.warehouseSync.binding();
+  const binding = config && JSON.stringify([config.mode, config.warehouseId, config.deviceId, config.destination ?? null]);
+  if (current && current !== binding) throw new Error('Warehouse sync configuration does not match this database binding');
+  if (binding && !current) view.warehouseSync.bind(binding);
+}
+
+export function newWarehouseReceiver() {
+  return { mode: 'receiver', warehouseId: randomUUID(), deviceId: randomUUID(), token: randomBytes(32).toString('hex') };
+}
+
+export function warehousePairingCode(config, origin) {
+  const settings = warehousePairingSettings(config, origin);
+  return `OLS1.${Buffer.from(JSON.stringify(settings)).toString('base64url')}`;
+}
+
+function warehousePairingSettings({ warehouseId, deviceId, token }, origin) {
+  const config = readWarehouseSyncConfig({ WAREHOUSE_SYNC_MODE: 'terminal', WAREHOUSE_SYNC_WAREHOUSE_ID: warehouseId,
+    WAREHOUSE_SYNC_DEVICE_ID: deviceId, WAREHOUSE_SYNC_TOKEN: token, WAREHOUSE_SYNC_URL: origin });
+  return { warehouseId, deviceId, token, origin: new URL(config.destination).origin };
+}
+
+export function readWarehousePairingCode(input) {
+  const code = typeof input === 'string' ? input.trim() : '';
+  if (code.length > 2048 || !/^OLS1\.[a-zA-Z0-9_-]+$/.test(code)) throw failure(400, '请粘贴中心生成的完整配对码。');
+  try {
+    const { warehouseId, deviceId, token, origin } = JSON.parse(Buffer.from(code.slice(5), 'base64url').toString('utf8'));
+    if (![warehouseId, deviceId, token, origin].every((value) => typeof value === 'string')) throw new Error('Invalid pairing fields');
+    return readWarehouseSyncConfig({ WAREHOUSE_SYNC_MODE: 'terminal', WAREHOUSE_SYNC_WAREHOUSE_ID: warehouseId,
+      WAREHOUSE_SYNC_DEVICE_ID: deviceId, WAREHOUSE_SYNC_TOKEN: token, WAREHOUSE_SYNC_URL: origin });
+  } catch {
+    throw failure(400, '配对码无效，请从中心重新复制。');
+  }
+}
+
+export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '' } = {}) {
+  const url = new URL(warehouseSyncBaselinePath, config.destination);
+  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation });
+  if (initialize) url.searchParams.set('initialize', '1');
+  let response;
+  try {
+    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { Authorization: `Bearer ${config.token}` } });
+  } catch {
+    throw failure(502, '无法连接中心。请检查网络、证书和中心地址。');
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    if ([401, 403].includes(response.status)) throw failure(400, '中心未认出这台登记机，请核对配对码。');
+    if (response.status === 409) throw failure(409, '中心缺少这台登记机的入账回执，请检查中心是否恢复了旧备份。');
+    throw failure(502, '中心未能提供仓库数据，请确认已启用接收登记。');
+  }
+  const payload = await response.json().catch(() => null);
+  if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
+    || payload.afterOperation !== afterOperation || !payload.baseline
+    || payload.revision !== hash(JSON.stringify([1, afterOperation, payload.baseline])).toString('hex')
+    || (initialize && !validSetupBaseline(payload.baseline))) {
+    throw failure(502, '中心返回的数据不支持首次配对，请确认中心已升级。');
+  }
+  return payload;
+}
+
+function validSetupBaseline({ members, groups, inventory }) {
+  return Array.isArray(members) && Array.isArray(groups) && inventory
+    && ['materials', 'inventory_statuses', 'inventory_units', 'inventory_unit_balances'].every((key) => Array.isArray(inventory[key]))
+    && members.every((member) => typeof member?.id === 'string' && materialIdPattern.test(member.id)
+      && typeof member.username === 'string' && member.username.length > 0 && typeof member.name === 'string'
+      && typeof member.group_id === 'string' && [0, 1].includes(member.active));
+}
+
+export function queueWarehouseOperation(view, config, user, batch, occurredAt, transactionIds) {
+  return queueOperation(view, config, user, { batch }, occurredAt, transactionIds);
+}
+
+export function queueWarehouseRegistration(view, config, user, registration, occurredAt, recordId) {
+  queueOperation(view, config, user, { registration }, occurredAt, [recordId]);
+}
+
+function queueOperation(view, config, user, content, occurredAt, recordIds) {
+  if (config?.mode !== 'terminal') return;
+  if (view.warehouseSync.isLocalSetupOwner(user.id)) {
+    throw failure(403, '请使用从中心同步的成员账号登记。本机管理员负责设置和成员密码。');
+  }
+  const head = view.warehouseSync.head();
+  if (head?.state === 'pending' && head.review) {
+    const locked = new Set(operationLines(JSON.parse(head.payload)).map(({ id }) => id));
+    if (operationLines(content).some(({ id }) => locked.has(id))) {
+      throw failure(409, '该耗材正在等待中心确认复核结果。请确认后再登记此耗材。');
+    }
+  }
+  view.warehouseSync.enqueue({
+    operationId: randomUUID(), warehouseId: config.warehouseId, deviceId: config.deviceId,
+    memberId: user.id, groupId: user.groupId, occurredAt, ...content,
+  }, recordIds);
+  return true;
+}
+
+export function normalizeWarehouseRegistration(registration) {
+  const { kind, id, input } = registration ?? {};
+  if (typeof id !== 'string' || !materialIdPattern.test(id) || !input || typeof input !== 'object') {
+    throw failure(400, '请选择已建档的耗材或库存单元。');
+  }
+  const quantityRegistration = kind === 'quantity' && ['in', 'out'].includes(input.type);
+  const unitRegistration = kind === 'unit' && ['in', 'out', 'use'].includes(input.operation);
+  if (!quantityRegistration && !unitRegistration) {
+    throw failure(400, '补传试点支持已有物品的入库、领用和使用登记。');
+  }
+  const fields = quantityRegistration ? ['type'] : [
+    'operation', 'fromStatusId', 'fromAccessScope', 'fromOwnerUserId', 'fromPositionCode',
+    'toStatusId', 'toAccessScope', 'toOwnerUserId', 'toPositionCode',
+  ];
+  const values = {};
+  for (const field of [...fields, 'counterparty', 'note']) {
+    if (input[field] === undefined) continue;
+    if (typeof input[field] !== 'string') throw failure(400, '登记字段格式无效。');
+    values[field] = input[field].trim();
+  }
+  const quantity = Number(input.quantity);
+  if (!Number.isFinite(quantity) || quantity <= 0) throw failure(400, '请填写有效的数量。');
+  return { kind, id: id.toLowerCase(), input: { ...values, quantity } };
+}
+
+export function warehouseRegistrationRequestId(header) {
+  if (typeof header !== 'string' || !materialIdPattern.test(header)) throw failure(400, '登记编号无效，请重新打开表单。');
+  return header.toLowerCase();
+}
+
+export function warehouseSyncOverview(view, config) {
+  if (config?.mode !== 'terminal') return { enabled: false };
+  const counts = { pending: 0, applied: 0, conflict: 0, voided: 0 };
+  for (const { state, count } of view.warehouseSync.counts()) counts[state] = count;
+  return { enabled: true, ...counts, connection: config.connection ?? 'checking', lastSyncAt: view.warehouseSync.lastSyncAt() };
+}
+
+export function warehouseSyncStatus(view, config) {
+  const overview = warehouseSyncOverview(view, config);
+  if (!overview.enabled) return overview;
+  const head = view.warehouseSync.head();
+  const blocked = head?.state === 'conflict'
+    ? describeConflict(JSON.parse(head.result), JSON.parse(head.payload), view.readCurrentInventoryStore())
+    : null;
+  if (blocked && !view.warehouseSync.canReviewAdjustments()) {
+    blocked.canReduce = false;
+    blocked.canVoid = false;
+  }
+  return { ...overview, warehouseId: config.warehouseId, deviceId: config.deviceId, blocked,
+    awaitingReview: head?.state === 'pending' && Boolean(head.review) };
+}
+
+export function retryWarehouseConflict(view, config, input, actor, validateCorrection) {
+  if (config?.mode !== 'terminal') throw failure(404, '仓库补传未启用。');
+  const head = view.warehouseSync.head();
+  const receipt = head?.result && JSON.parse(head.result);
+  const note = typeof input?.note === 'string' ? input.note.trim() : '';
+  if (!note || note.length > 200) throw failure(400, '请填写 200 字以内的复核说明。');
+  if (head?.state !== 'conflict' || head.operationId !== input.operationId || (receipt?.attempt ?? 0) !== input.attempt) {
+    throw failure(409, '该登记状态已变化，请刷新同步详情。');
+  }
+  const action = input.action ?? 'retry';
+  if (!['retry', 'reduce', 'void'].includes(action)) throw failure(400, '请选择复核操作。');
+  const attempt = (receipt.attempt ?? 0) + 1;
+  let review;
+  if (action !== 'retry') {
+    if (!view.warehouseSync.canReviewAdjustments()) throw failure(409, '请先连接支持调减和作废的新版中心。');
+    const operation = JSON.parse(head.payload);
+    review = normalizeWarehouseReview({ action, quantity: input.quantity, note, reviewerId: actor.id,
+      reviewerName: actor.name, reviewedAt: new Date().toISOString() }, operation);
+    validateCorrection(head, operation, review);
+    view.warehouseSync.saveReview(head.operationId, attempt, review);
+  }
+  view.warehouseSync.retryConflict(head.operationId);
+  return { receipt, note, action, attempt, review };
+}
+
+function operationLines({ batch, registration }) {
+  return batch?.lines ?? [{
+    id: registration.id,
+    kind: registration.kind === 'quantity' ? 'material' : 'unit',
+    quantity: registration.input.quantity,
+  }];
+}
+
+function reviewOptions(operation) {
+  const lines = operationLines(operation);
+  return { canVoid: lines.every(({ kind }) => kind === 'material'),
+    canReduce: lines.length === 1 && lines[0].kind === 'material' };
+}
+
+function normalizeWarehouseReview(input, operation) {
+  const { action, quantity, note, reviewerId, reviewerName, reviewedAt } = input ?? {};
+  const options = reviewOptions(operation);
+  if ((action !== 'void' && action !== 'reduce') || (action === 'void' && !options.canVoid)
+    || (action === 'reduce' && !options.canReduce)) throw failure(400, '此登记类型不支持所选复核操作。');
+  if (action === 'reduce' && (typeof quantity !== 'number' || !Number.isFinite(quantity)
+    || !(quantity > 0) || quantity >= operationLines(operation)[0].quantity || Number(quantity.toFixed(3)) !== quantity)) {
+    throw failure(400, '复核数量须大于 0、小于原登记数量，最多保留 3 位小数。');
+  }
+  if (typeof note !== 'string' || !note.trim() || note.length > 200 || !materialIdPattern.test(reviewerId ?? '')
+    || typeof reviewerName !== 'string' || !reviewerName.trim() || reviewerName.length > 200
+    || typeof reviewedAt !== 'string' || !Number.isFinite(Date.parse(reviewedAt))) throw failure(400, '复核记录格式无效。');
+  return { action, ...(action === 'reduce' ? { quantity } : {}), note: note.trim(), reviewerId, reviewerName, reviewedAt };
+}
+
+export function reviewedWarehouseContent({ batch, registration, review }) {
+  if (review?.action !== 'reduce') return { batch, registration };
+  return batch ? { batch: { ...batch, lines: [{ ...batch.lines[0], quantity: review.quantity }] }, registration: null }
+    : { batch: null, registration: { ...registration, input: { ...registration.input, quantity: review.quantity } } };
+}
+
+function describeConflict(receipt, operation, store) {
+  const materials = new Map(store.materials.map((item) => [item.id, item]));
+  const units = new Map(store.inventoryUnits.map((unit) => [unit.id, unit]));
+  const balances = new Map((receipt.balances ?? []).map(({ id, quantity }) => [id, quantity]));
+  const lines = operationLines(operation).map((line) => {
+    const unit = line.kind === 'unit' ? units.get(line.id) : undefined;
+    const material = materials.get(unit?.materialId ?? line.id);
+    return {
+      name: material ? [material.name, unit?.label || unit?.code].filter(Boolean).join(' · ') : line.id,
+      unit: material?.unit ?? '', quantity: line.quantity, balance: balances.get(line.id),
+    };
+  });
+  const direction = operation.batch?.type ?? operation.registration.input.type ?? operation.registration.input.operation;
+  return { ...receipt, occurredAt: operation.occurredAt, direction, itemCount: lines.length, lines, ...reviewOptions(operation) };
+}
+
+function centerConflictBalances(view, operation) {
+  const ids = new Set(operationLines(operation).filter((line) => line.kind === 'material').map((line) => line.id));
+  return view.readCurrentInventoryStore().materials.filter((item) => item.active && ids.has(item.id))
+    .map(({ id, quantity }) => ({ id, quantity }));
+}
+
+export function authorizeWarehouseUpload(config, header) {
+  if (config?.mode !== 'receiver') throw failure(404, '仓库补传未启用。');
+  if (typeof header !== 'string' || !timingSafeEqual(hash(header), hash(`Bearer ${config.token}`))) {
+    throw failure(401, '登记机凭证无效。');
+  }
+}
+
+export function getWarehouseBaseline(view, config, query) {
+  const afterOperation = warehouseBaselineCursor(config, query);
+  return warehouseBaselineEnvelope(config, query, afterOperation,
+    view.warehouseSync.readBaseline(config.deviceId, afterOperation, query.get('initialize') === '1'));
+}
+
+export function warehouseBaselineCursor(config, query) {
+  if (query.get('warehouseId') !== config.warehouseId || query.get('deviceId') !== config.deviceId) {
+    throw failure(403, '登记机与接收端的仓库不匹配。');
+  }
+  const afterOperation = query.get('afterOperation') ?? '';
+  if (afterOperation && !materialIdPattern.test(afterOperation)) throw failure(400, '登记编号无效。');
+  return afterOperation;
+}
+
+export function warehouseBaselineEnvelope(config, query, afterOperation, baseline) {
+  if (!baseline) throw failure(409, '中心缺少登记机最近的入账回执。');
+  const revision = hash(JSON.stringify([1, afterOperation, baseline])).toString('hex');
+  return { version: 1, reviewVersion: 1, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision,
+    baseline: revision === query.get('revision') ? null : baseline };
+}
+
+export async function pullWarehouseBaseline(view, config, apply) {
+  const afterOperation = view.warehouseSync.lastOperation();
+  const revision = view.warehouseSync.baselineRevision();
+  const url = new URL(warehouseSyncBaselinePath, config.destination);
+  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision });
+  let payload;
+  try {
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { Authorization: `Bearer ${config.token}` } });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return 'attention';
+    }
+    payload = await response.json();
+  } catch {
+    return 'unreachable';
+  }
+  if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
+    || payload.afterOperation !== afterOperation) return 'attention';
+  if (payload.baseline === null && revision && payload.revision === revision) {
+    await apply(afterOperation, revision, null, payload.reviewVersion);
+  } else {
+    if (!payload.baseline || payload.revision !== hash(JSON.stringify([1, afterOperation, payload.baseline])).toString('hex')) return 'attention';
+    await apply(afterOperation, payload.revision, payload.baseline, payload.reviewVersion);
+  }
+  return 'online';
+}
+
+export function parseWarehouseOperation(config, input, resolving = false) {
+  const { operationId, warehouseId, deviceId, memberId, groupId, occurredAt } = input ?? {};
+  if (warehouseId !== config.warehouseId || deviceId !== config.deviceId) throw failure(403, '登记机与接收端的仓库不匹配。');
+  const registrationTime = typeof occurredAt === 'string' && new Date(occurredAt);
+  if (![operationId, memberId, groupId].every((value) => typeof value === 'string' && materialIdPattern.test(value))
+    || !registrationTime || !Number.isFinite(registrationTime.valueOf()) || registrationTime.toISOString() !== occurredAt) {
+    throw failure(400, '登记事件格式无效。');
+  }
+  if (Boolean(input.batch) === Boolean(input.registration)) throw failure(400, '登记事件须包含一份登记内容。');
+  const batch = input.batch ? normalizeBatch(input.batch) : null;
+  const registration = input.registration ? normalizeWarehouseRegistration(input.registration) : null;
+  const receiptId = operationId.toLowerCase();
+  const actorId = memberId.toLowerCase();
+  const actorGroupId = groupId.toLowerCase();
+  const content = batch ? { batch } : { registration };
+  const attempt = input.attempt ?? 0;
+  if (!Number.isSafeInteger(attempt) || attempt < 0) throw failure(400, '登记复核次数无效。');
+  if (resolving !== Boolean(input.review) || (resolving && attempt === 0)) throw failure(400, '复核请求格式无效。');
+  const review = resolving ? normalizeWarehouseReview(input.review, { batch, registration }) : null;
+  const inputHash = hash(JSON.stringify({ actorId, actorGroupId, occurredAt, ...content })).toString('hex');
+  const identity = { operationId: receiptId, warehouseId: config.warehouseId, deviceId: config.deviceId, attempt };
+  return { identity, actorId, actorGroupId, occurredAt, batch, registration, inputHash, review };
+}
+
+const sameReview = (first, second) => !first || !second ? !first && !second :
+  ['action', 'quantity', 'note', 'reviewerId', 'reviewerName', 'reviewedAt'].every((key) => first[key] === second[key]);
+
+export function replayWarehouseReceipt({ identity: { attempt }, inputHash, review }, previous) {
+  if (previous) {
+    if (previous.inputHash !== inputHash) throw failure(409, '该事件编号已对应另一份登记内容。');
+    const result = typeof previous.result === 'string' ? JSON.parse(previous.result) : previous.result;
+    if (result.state === 'applied' || attempt <= (result.attempt ?? 0)) {
+      if ((review || result.review) && (attempt !== result.attempt || !sameReview(review, result.review))) {
+        throw failure(409, '中心已记录不同的复核结果。');
+      }
+      return result;
+    }
+    if (attempt !== (result.attempt ?? 0) + 1) throw failure(409, '登记复核次数与中心回执不一致。');
+  } else if (attempt !== 0) {
+    throw failure(409, '中心未找到待复核的登记回执。');
+  }
+  return null;
+}
+
+export async function receiveWarehouseOperation(view, config, input, register, registerWorkbench, resolving = false) {
+  const operation = parseWarehouseOperation(config, input, resolving);
+  const { identity, actorId, actorGroupId, occurredAt, inputHash, review } = operation;
+  const { batch, registration } = reviewedWarehouseContent(operation);
+  const receiptId = identity.operationId;
+  const previous = view.warehouseSync.findReceipt(config.deviceId, receiptId);
+  const replay = replayWarehouseReceipt(operation, previous);
+  if (replay) return replay;
+  let receipt;
+  try {
+    const recordIds = review?.action === 'void' ? [] : await view.warehouseSync.applyBatch(async () => {
+      const member = view.readActiveUser(actorId);
+      if (!member || member.groupId !== actorGroupId) throw failure(403, '成员已停用或课题组已变更。');
+      const actor = { ...member, role: 'member', isOwner: false };
+      if (registration) return [(await registerWorkbench(view, actor, registration, occurredAt)).recordId];
+      const results = [];
+      for (const line of batch.lines) results.push(await register(view, actor, batch, line, occurredAt));
+      return results;
+    });
+    const records = batch ? { transactionIds: recordIds } : { recordIds };
+    receipt = { ...identity, state: 'applied', ...records, processedAt: new Date().toISOString() };
+  } catch (error) {
+    if (![400, 403, 404, 409].includes(error.statusCode)) throw error;
+    receipt = { ...identity, state: 'conflict', reason: error.message, processedAt: new Date().toISOString(),
+      balances: centerConflictBalances(view, operation) };
+  }
+  if (review) receipt.review = review;
+  if (previous) view.warehouseSync.updateReceipt(config.deviceId, receiptId, receipt);
+  else view.warehouseSync.saveReceipt(config.deviceId, receiptId, inputHash, receipt);
+  return receipt;
+}
+
+export async function uploadWarehouseHead(view, config, acknowledge) {
+  const head = view.warehouseSync.head();
+  if (head?.state !== 'pending') return;
+  const attempt = head.result ? (JSON.parse(head.result).attempt ?? 0) + 1 : 0;
+  const payload = JSON.parse(head.payload);
+  const review = head.review ? JSON.parse(head.review) : null;
+  const destination = review ? new URL(warehouseSyncResolvePath, config.destination) : config.destination;
+  let receipt;
+  try {
+    const response = await fetch(destination, {
+      method: 'POST', body: JSON.stringify({ ...payload, attempt, ...(review ? { review } : {}) }), redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.token}` },
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return 'attention';
+    }
+    receipt = await response.json();
+  } catch {
+    // The durable row is the retry, including when the receiver committed before the connection dropped.
+    return 'unreachable';
+  }
+  const batch = payload.batch;
+  const appliedIds = batch ? receipt?.transactionIds : receipt?.recordIds;
+  if (receipt?.operationId !== head.operationId || receipt.warehouseId !== config.warehouseId || receipt.deviceId !== config.deviceId
+    || !['applied', 'conflict'].includes(receipt.state) || (receipt.attempt ?? 0) !== attempt
+    || !sameReview(receipt.review, review)
+    || (receipt.state === 'applied' && (!Array.isArray(appliedIds) || appliedIds.length !== (review?.action === 'void' ? 0 : batch?.lines.length ?? 1)))
+    || (receipt.state === 'conflict' && typeof receipt.reason !== 'string')) return 'attention';
+  await acknowledge(head, payload, receipt);
+  return 'online';
+}

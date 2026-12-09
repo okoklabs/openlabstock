@@ -1,9 +1,19 @@
+import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
+
 type Direction = 'in' | 'out';
 type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; positionCode: string; quantity: number };
 type BaseItem = { id: string; name: string; spec: string; unit: string };
 type Item = BaseItem & ({ kind: 'material'; quantity: number } | { kind: 'unit'; choices: Choice[]; statuses: { id: string; name: string }[] });
 type Line = { item: Item; quantity: number; choice: string };
 type Identity = { sessionId: string; name: string; group: string; expiresInMs: number };
+type Member = { id: string; name: string; username: string; cardBound: boolean };
+type SyncStatus = { enabled: boolean; pending?: number; applied?: number; conflict?: number; voided?: number;
+  connection?: 'online' | 'unreachable' | 'attention' | 'checking'; lastSyncAt?: string | null };
+type SyncReview = SyncStatus & { warehouseId?: string; deviceId?: string; awaitingReview?: boolean; blocked?: {
+  reason: string; operationId: string; attempt?: number; occurredAt: string; direction: string; itemCount: number;
+  canReduce: boolean; canVoid: boolean;
+  lines: { name: string; quantity: number; unit: string; balance?: number }[];
+} };
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const form = (id: string) => element<HTMLFormElement>(id);
@@ -14,9 +24,19 @@ const scan = input('scan-text');
 const confirm = button('confirm');
 const cart = element('cart');
 const results = element('search-results');
+const memberSelect = element<HTMLSelectElement>('member-select');
+const card = input('card');
+const bindCard = button('bind-card');
+const unbindCard = button('unbind-card');
+const membersById = new Map<string, Member>();
 const notice = element('notice');
 const rows = new Map<string, Line>();
+const directionDialog = element<HTMLDialogElement>('direction-dialog');
 let direction: Direction = 'out';
+let requestedDirection: Direction | undefined;
+let syncStatus: SyncStatus = { enabled: false };
+let activeConflict: SyncReview['blocked'];
+let syncReviewRequest = 0;
 let identity: Identity | null = null;
 let expiry: number | undefined;
 let lastTouch = 0;
@@ -51,7 +71,7 @@ function focusScanner(field: HTMLInputElement) {
 
 function clearResults() {
   results.replaceChildren();
-  results.hidden = true;
+  element('search-options').hidden = true;
 }
 
 function waitForMember(text = '', error = false) {
@@ -63,9 +83,10 @@ function waitForMember(text = '', error = false) {
   clearResults();
   element('member-name').textContent = '';
   element('member-group').textContent = '';
-  for (const id of ['badge-form', 'login-form', 'scan-form', 'search-form', 'confirm-form']) form(id).reset();
+  requestedDirection = undefined;
+  if (directionDialog.open) directionDialog.close();
+  for (const id of ['badge-form', 'login-form', 'scan-form', 'confirm-form']) form(id).reset();
   element<HTMLDetailsElement>('manual-login').open = false;
-  element<HTMLDetailsElement>('manual-item').open = false;
   element('register').hidden = true;
   element('identify').hidden = false;
   direction = 'out';
@@ -95,6 +116,7 @@ function trackExpiry(next: Identity) {
 
 async function run(work: () => Promise<void>, trigger?: HTMLButtonElement) {
   if (busy) return;
+  const restoreTrigger = trigger === document.activeElement;
   busy = true;
   if (trigger) trigger.disabled = true;
   try {
@@ -107,15 +129,16 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement) {
     busy = false;
     if (trigger) trigger.disabled = false;
     confirm.disabled = !rows.size;
+    if (restoreTrigger && trigger && !trigger.disabled && document.activeElement === document.body) trigger.focus();
   }
 }
 
 function updateControls() {
   const frozen = pending !== null;
   element('counterparty-label').textContent = direction === 'out' ? '去向' : '来源';
-  confirm.textContent = frozen ? '重试提交' : direction === 'out' ? '确认出库' : '确认入库';
+  confirm.textContent = frozen ? '重试提交' : `确认${direction === 'out' ? '出库' : '入库'}${rows.size ? ` · ${rows.size} 项` : ''}`;
   for (const control of document.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
-    '[name="direction"], #scan-form input, #scan-form button, #search-form input, #search-form button, #counterparty, #note, #search-results button',
+    '[name="direction"], #scan-form input, #scan-form button, #counterparty, #note, #search-results button',
   )) control.disabled = frozen;
   confirm.disabled = !rows.size || busy;
 }
@@ -153,6 +176,7 @@ function drawCart() {
     const item = line.item;
     const row = document.createElement('li');
     row.className = item.kind === 'unit' ? 'cart-line unit-line' : 'cart-line';
+    row.dataset.itemId = item.id;
     const title = document.createElement('div');
     const name = document.createElement('strong');
     name.textContent = item.name;
@@ -191,7 +215,11 @@ function drawCart() {
 
 function addItem(item: Item) {
   if (pending) return;
+  for (const line of cart.children) line.removeAttribute('data-highlighted');
   if (rows.has(item.id)) {
+    const line = [...cart.querySelectorAll<HTMLElement>('[data-item-id]')].find((entry) => entry.dataset.itemId === item.id);
+    line?.setAttribute('data-highlighted', '');
+    line?.scrollIntoView({ block: 'nearest' });
     message(`${item.name}已在清单里。需要更多时，请修改该行数量。`);
   } else if (rows.size >= 50) {
     message('一张清单最多 50 项，请先完成当前登记。', true);
@@ -204,21 +232,49 @@ function addItem(item: Item) {
   focusScanner(scan);
 }
 
-function showResults(items: Item[]) {
+function showResults(items: Item[], source: HTMLInputElement) {
   clearResults();
-  if (!items.length) return message('未找到可添加的物品，请换个名称或检查标签。', true);
-  for (const item of items) {
+  if (!items.length) {
+    source.focus();
+    return message('未找到可添加的物品，请换个名称或检查标签。', true);
+  }
+  for (const [index, item] of items.entries()) {
     const row = document.createElement('li');
     const add = document.createElement('button');
     add.type = 'button';
     add.textContent = `添加 ${[item.name, item.spec].filter(Boolean).join(' · ')}`;
-    add.addEventListener('click', () => addItem(item));
+    add.tabIndex = index === 0 ? 0 : -1;
+    add.addEventListener('focus', () => {
+      for (const option of results.querySelectorAll('button')) option.tabIndex = option === add ? 0 : -1;
+    });
+    add.addEventListener('click', () => {
+      clearResults();
+      addItem(item);
+    });
     row.append(add);
     results.append(row);
   }
-  results.hidden = false;
+  element('search-options').hidden = false;
+  results.querySelector('button')?.focus();
   message(`找到 ${items.length} 项，请选择物品。`);
 }
+
+results.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    clearResults();
+    scan.focus();
+    return;
+  }
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+  const options = [...results.querySelectorAll('button:not(:disabled)')];
+  if (!(event.target instanceof HTMLButtonElement)) return;
+  const index = options.indexOf(event.target);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = index + (event.key === 'ArrowDown' ? 1 : -1);
+  options[(next + options.length) % options.length].focus();
+});
 
 async function identify(payload: object) {
   const next = await api<Identity>('identify', payload);
@@ -257,33 +313,71 @@ onSubmit('scan-form', async () => {
     scan.select();
     return;
   }
+  const label = Boolean(inventoryTargetFromQrText(value));
+  if (!label && (value.length > 120 || /^https?:\/\//i.test(value))) {
+    message('无法识别标签。请重新扫码，或输入物品名称查找。', true);
+    scan.select();
+    return;
+  }
   try {
-    const { items } = await api<{ items: Item[] }>(`items?code=${encodeURIComponent(value)}`);
-    if (items.length === 1) { clearResults(); addItem(items[0]); }
-    else { showResults(items); scan.select(); }
+    const { items } = await api<{ items: Item[] }>(`items?${label ? 'code' : 'q'}=${encodeURIComponent(value)}`);
+    if (label && items.length === 1) { clearResults(); addItem(items[0]); }
+    else showResults(items, scan);
   } catch (error) {
     scan.select();
     throw error;
   }
 });
-onSubmit('search-form', async () => {
-  if (pending) return;
-  const { items } = await api<{ items: Item[] }>(`items?q=${encodeURIComponent(input('search-text').value)}`);
-  showResults(items);
-});
+scan.addEventListener('input', clearResults);
 
 button('end-session').addEventListener('click', () => {
   if (!busy) waitForMember(pending ? '上一次提交结果未知，请在工作台流水中核对。' : '已结束，下一位成员可以开始。');
 });
+function applyDirection(next: Direction) {
+  direction = next;
+  document.querySelector<HTMLInputElement>(`[name="direction"][value="${direction}"]`)!.checked = true;
+  input('counterparty').value = '';
+  rows.forEach((line) => { line.choice = ''; });
+  drawCart();
+}
+
+directionDialog.addEventListener('close', () => {
+  const next = requestedDirection;
+  requestedDirection = undefined;
+  if (!next || !identity) return;
+  if (directionDialog.returnValue === 'accept') applyDirection(next);
+  document.querySelector<HTMLInputElement>('[name="direction"]:checked')?.focus();
+});
 for (const radio of document.querySelectorAll<HTMLInputElement>('[name="direction"]')) {
   radio.addEventListener('change', () => {
-    direction = radio.value as Direction;
-    rows.forEach((line) => { line.choice = ''; });
-    drawCart();
+    const next = radio.value as Direction;
+    if (!rows.size && !input('counterparty').value) return applyDirection(next);
+    document.querySelector<HTMLInputElement>(`[name="direction"][value="${direction}"]`)!.checked = true;
+    requestedDirection = next;
+    directionDialog.returnValue = '';
+    directionDialog.showModal();
   });
 }
 
-onSubmit('confirm-form', async () => {
+element('register').addEventListener('keydown', (event) => {
+  if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.key !== 'F2' || pending) return;
+  event.preventDefault();
+  document.querySelector<HTMLInputElement>('[name="direction"]:checked')?.focus();
+});
+
+// Readers send an ordinary Enter. Final confirmation uses the button's Space/click activation.
+form('confirm-form').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  if (event.target === confirm) event.preventDefault();
+  if (event.target instanceof HTMLInputElement) {
+    event.preventDefault();
+    const fields = [...form('confirm-form').querySelectorAll<HTMLElement>('select:not(:disabled), input:not(:disabled), #confirm:not(:disabled)')];
+    fields[fields.indexOf(event.target) + 1]?.focus();
+  }
+});
+
+onSubmit('confirm-form', async (event) => {
+  if (event.submitter !== confirm) return;
   if (!pending) {
     if ([...rows.values()].some((row) => !(row.quantity > 0) || (row.item.kind === 'unit' && !row.choice))) {
       message('请填写大于零的数量，并为库存单元选择明细。', true);
@@ -305,8 +399,10 @@ onSubmit('confirm-form', async () => {
     drawCart();
   }
   try {
-    const receipt = await api<{ count: number }>('register', pending);
-    waitForMember(`已保存 ${receipt.count} 项${direction === 'out' ? '出库' : '入库'}登记。`);
+    const receipt = await api<{ count: number; syncQueued?: boolean }>('register', pending);
+    const suffix = receipt.syncQueued ? ' · 待同步' : '';
+    waitForMember(`已保存 ${receipt.count} 项${direction === 'out' ? '出库' : '入库'}登记到本机${suffix}。`);
+    if (receipt.syncQueued) void refreshSync();
   } catch (error) {
     if (error instanceof RequestError && error.status < 500) {
       pending = null;
@@ -330,6 +426,7 @@ function touchSession() {
 }
 element('register').addEventListener('input', touchSession);
 element('register').addEventListener('pointerdown', touchSession);
+element('register').addEventListener('keydown', touchSession);
 
 function hideBadge() {
   const canvas = element<HTMLCanvasElement>('badge-qr');
@@ -338,11 +435,43 @@ function hideBadge() {
   element('issued').hidden = true;
 }
 button('hide-badge').addEventListener('click', hideBadge);
-element('member-select').addEventListener('change', hideBadge);
+function updateCardControls() {
+  const member = membersById.get(memberSelect.value);
+  element('card-status').textContent = !member ? '先选择成员。' : member.cardBound ? '已绑定一张卡。保存新卡会替换原绑定。' : '尚未绑定卡片。';
+  card.disabled = !member;
+  bindCard.disabled = !member || !card.value.trim();
+  unbindCard.disabled = !member?.cardBound;
+}
+memberSelect.addEventListener('change', () => {
+  hideBadge();
+  card.value = '';
+  updateCardControls();
+});
+card.addEventListener('input', updateCardControls);
+card.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  card.select();
+});
+onSubmit('card-form', async (event) => {
+  const action = (event.submitter as HTMLButtonElement).value;
+  const member = membersById.get(memberSelect.value);
+  if (!member) return;
+  const { cardBound } = await api<{ cardBound: boolean }>('card', { action, userId: member.id, card: card.value });
+  member.cardBound = cardBound;
+  if (memberSelect.value === member.id) card.value = '';
+  message(cardBound ? `已为 ${member.name} 绑定卡片。` : `已解除 ${member.name} 的卡片绑定。`);
+  updateCardControls();
+  memberSelect.focus();
+});
 onSubmit('issue-form', async (event) => {
   hideBadge();
   const action = (event.submitter as HTMLButtonElement).value;
-  const userId = element<HTMLSelectElement>('member-select').value;
+  const userId = memberSelect.value;
+  if (!userId) {
+    memberSelect.reportValidity();
+    return;
+  }
   const { code } = await api<{ code: string }>('badge', { action, userId });
   if (!code) return message('已吊销个人码。');
   element('issued-code').textContent = code;
@@ -352,14 +481,129 @@ onSubmit('issue-form', async (event) => {
   await qr.toCanvas(element<HTMLCanvasElement>('badge-qr'), code, { width: 192 });
 });
 
+const syncConnectionLabels = { online: '中心已连接', unreachable: '中心连接中断', attention: '中心同步异常', checking: '正在检查中心连接' };
+
+function displaySync(status: SyncStatus) {
+  syncStatus = status;
+  const indicator = element('sync-indicator');
+  indicator.hidden = false;
+  indicator.toggleAttribute('data-attention', Boolean(status.conflict || status.connection === 'attention' || status.connection === 'unreachable'));
+  const connection = syncConnectionLabels[status.connection ?? 'checking'];
+  indicator.textContent = !status.enabled ? '仅本机保存' : [connection,
+    status.conflict ? `${status.conflict} 笔待复核` : status.pending ? `${status.pending} 笔待同步` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+async function refreshSync() {
+  try {
+    const status = await api<{ sync: SyncStatus }>('status');
+    displaySync(status.sync);
+  } catch {
+    element('sync-indicator').textContent = '本机服务无响应';
+  }
+}
+
+function displaySyncReview(review: SyncReview) {
+  const summary = element('sync-review-summary');
+  const counts = [`待同步 ${review.pending ?? 0} 笔`, `中心已入账 ${review.applied ?? 0} 笔`];
+  if (review.conflict) counts.unshift(`待复核 ${review.conflict} 笔`);
+  if (review.voided) counts.push(`已作废 ${review.voided} 笔`);
+  summary.textContent = !review.enabled ? '此电脑仅在本机保存登记。'
+    : [syncConnectionLabels[review.connection ?? 'checking'], ...counts].join(' · ');
+  const lastSuccess = element('sync-last-success');
+  lastSuccess.textContent = !review.enabled ? '' : `最近同步 ${review.lastSyncAt ? new Date(review.lastSyncAt).toLocaleString('zh-CN') : '尚未完成'}`;
+  if (review.awaitingReview) lastSuccess.textContent += ' · 复核决定等待中心确认，此期间可登记其他耗材。';
+  element('sync-device-details').hidden = !review.enabled;
+  element('sync-device-identifiers').textContent = review.enabled
+    ? `仓库：${review.warehouseId} · 登记机：${review.deviceId}` : '';
+  const conflict = element('sync-conflict');
+  const changed = activeConflict?.operationId !== review.blocked?.operationId || activeConflict?.attempt !== review.blocked?.attempt;
+  activeConflict = review.blocked;
+  conflict.hidden = !review.blocked;
+  if (!review.blocked) return;
+  if (changed) form('sync-retry-form').reset();
+  reviewAction.options[1].hidden = reviewAction.options[1].disabled = !review.blocked.canReduce;
+  reviewAction.options[2].hidden = reviewAction.options[2].disabled = !review.blocked.canVoid;
+  if (reviewAction.selectedOptions[0]?.disabled) reviewAction.value = 'retry';
+  updateReviewAction();
+  const { reason, operationId, occurredAt, direction: operationDirection, itemCount, lines } = review.blocked;
+  element('sync-conflict-reason').textContent = reason;
+  const details = element('sync-conflict-details');
+  details.replaceChildren();
+  const entries = [
+    ['登记编号', operationId], ['登记时间', new Date(occurredAt).toLocaleString('zh-CN')],
+    ['登记内容', `${({ in: '入库', out: '出库', consume: '使用' } as Record<string, string>)[operationDirection] ?? '库存操作'} · ${itemCount} 项`],
+    ...lines.map((line) => [line.name, `${line.quantity} ${line.unit}${line.balance === undefined ? '' : ` · 中心冲突时可用 ${line.balance} ${line.unit}`}`]),
+  ];
+  for (const [label, value] of entries) {
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const detail = document.createElement('dd');
+    detail.textContent = value;
+    details.append(term, detail);
+  }
+}
+
+const reviewAction = element<HTMLSelectElement>('sync-review-action');
+const reviewActions = {
+  retry: ['重试原单', '在中心处理冲突原因后，按原数量重新提交。'],
+  reduce: ['提交调减', '填写实际出入库数量。中心确认后，本机会保留原单并冲回差额。'],
+  void: ['提交作废', '仅在实物未发生出入库时作废。中心确认后，本机会冲回整笔数量，原单仍可查。'],
+} as const;
+function updateReviewAction() {
+  const action = reviewAction.value as keyof typeof reviewActions;
+  const quantity = input('sync-review-quantity');
+  const reducing = action === 'reduce';
+  element('sync-quantity-field').hidden = !reducing;
+  quantity.required = reducing;
+  button('sync-review-submit').textContent = reviewActions[action][0];
+  element('sync-retry-help').textContent = reviewActions[action][1];
+}
+reviewAction.addEventListener('change', updateReviewAction);
+
+async function refreshSyncReview() {
+  const request = ++syncReviewRequest;
+  const review = await api<SyncReview>('sync-status');
+  if (request !== syncReviewRequest) return;
+  displaySync(review);
+  displaySyncReview(review);
+}
+
+onSubmit('sync-retry-form', async () => {
+  if (!activeConflict) return;
+  const { operationId, attempt = 0 } = activeConflict;
+  ++syncReviewRequest;
+  const action = reviewAction.value;
+  const review = await api<SyncReview>('sync-retry', { operationId, attempt, action, note: input('sync-retry-note').value,
+    ...(action === 'reduce' ? { quantity: input('sync-review-quantity').valueAsNumber } : {}) });
+  form('sync-retry-form').reset();
+  displaySync(review);
+  displaySyncReview(review);
+  message(action === 'retry' ? '原登记已重新排队，等待中心重新校验。' : '复核决定已保存，等待中心确认。');
+});
+
 void run(async () => {
-  await api('status');
-  if (new URLSearchParams(location.search).has('setup')) {
-    const { members } = await api<{ members: { id: string; name: string; username: string }[] }>('members');
-    element<HTMLSelectElement>('member-select').replaceChildren(new Option('请选择成员', ''), ...members.map((member) => new Option(`${member.name} · ${member.username}`, member.id)));
+  const status = await api<{ sync: SyncStatus }>('status');
+  displaySync(status.sync);
+  const query = new URLSearchParams(location.search);
+  if (query.has('sync')) {
+    await refreshSyncReview();
+    element('sync-review').hidden = false;
+    window.setInterval(() => { if (!document.hidden && !busy) void refreshSyncReview().catch(() => undefined); }, 5_000);
+    return;
+  }
+  if (query.has('setup')) {
+    const { members } = await api<{ members: Member[] }>('members');
+    for (const member of members) membersById.set(member.id, member);
+    memberSelect.replaceChildren(new Option('请选择成员', ''), ...members.map((member) => new Option(`${member.name} · ${member.username}`, member.id)));
+    updateCardControls();
     element('setup').hidden = false;
     return;
   }
   waitForMember();
-  void api('members').then(() => { element('badge-settings').hidden = false; }).catch(() => undefined);
+  if (syncStatus.enabled) window.setInterval(() => { if (!document.hidden) void refreshSync(); }, 5_000);
+  void api('members').then(() => {
+    element('badge-settings').hidden = false;
+    element('sync-review-link').hidden = !syncStatus.enabled;
+  }).catch(() => undefined);
 });

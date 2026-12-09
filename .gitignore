@@ -16,6 +16,7 @@ backups/
 *.log
 playwright-report/
 test-results/
+/warehouse-*-results/
 .openlabstock-verification.json
 .openlabstock-docs-verification.json
 .openlabstock-auto-verification.json

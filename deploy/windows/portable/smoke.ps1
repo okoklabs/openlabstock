@@ -17,9 +17,12 @@ $baseUrl = 'http://127.0.0.1:4388'
 $password = [guid]::NewGuid().ToString('N')
 
 function Start-Portable {
+    param([switch]$Warehouse)
     $stdout = Join-Path $scratch.FullName 'stdout.log'
     $stderr = Join-Path $scratch.FullName 'stderr.log'
-    $script:service = Start-Process -FilePath $runtime -ArgumentList @('launcher.mjs', '--no-browser') `
+    $launchArgs = @('launcher.mjs', '--no-browser')
+    if ($Warehouse) { $launchArgs += '--warehouse' }
+    $script:service = Start-Process -FilePath $runtime -ArgumentList $launchArgs `
         -WorkingDirectory $root.FullName -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         if ($script:service.HasExited) { throw "Portable launcher exited. $(Get-Content -LiteralPath $stderr -Raw)" }
@@ -42,8 +45,8 @@ function Stop-Portable {
 
 function Open-AdminSession {
     $login = Invoke-RestMethod -Uri "$baseUrl/api/login" -NoProxy -Method Post -ContentType 'application/json' `
-        -Headers @{ Origin = $baseUrl } -Body (@{username = 'admin'; password = $password} | ConvertTo-Json) -SessionVariable admin
-    if ($login.user.username -ne 'admin') { throw 'Portable admin login failed.' }
+        -Headers @{ Origin = $baseUrl } -Body (@{username = 'warehouse-admin'; password = $password} | ConvertTo-Json) -SessionVariable admin
+    if ($login.user.username -ne 'warehouse-admin') { throw 'Portable admin login failed.' }
     return $admin
 }
 
@@ -66,13 +69,22 @@ try {
     Send-InventoryCommand -route 'transactions' -session $session -body @{
         type = 'in'; materialId = $material.id; quantity = 7; counterparty = 'Portable check supplier'
     } | Out-Null
+    $defaultTerminal = Invoke-WebRequest -Uri "$baseUrl/warehouse/" -NoProxy -SkipHttpErrorCheck
+    if ($defaultTerminal.StatusCode -ne 200) { throw 'The default launch should make shared registration available from Settings.' }
+    Stop-Portable
+    Start-Portable -Warehouse
+    $session = Open-AdminSession
     $terminal = Invoke-WebRequest -Uri "$baseUrl/warehouse/" -NoProxy
     if ($terminal.StatusCode -ne 200) { throw 'The packaged warehouse page did not load.' }
     $members = (Invoke-RestMethod -Uri "$baseUrl/api/warehouse/members" -NoProxy -WebSession $session).members
-    $adminId = ($members | Where-Object username -eq 'admin').id
+    $adminId = ($members | Where-Object username -eq 'warehouse-admin').id
     $badge = Send-InventoryCommand -route 'warehouse/badge' -session $session -body @{ userId = $adminId; action = 'issue' }
+    if ($badge.code -notmatch '^OLS1[A-F0-9]{32}$') { throw 'Portable terminal did not issue a personal QR code.' }
+    $cardNumber = '00008102'
+    $card = Send-InventoryCommand -route 'warehouse/card' -session $session -body @{ userId = $adminId; action = 'bind'; card = $cardNumber }
+    if (!$card.cardBound) { throw 'Portable terminal did not bind the card.' }
     $identity = Invoke-RestMethod -Uri "$baseUrl/api/warehouse/identify" -NoProxy -Method Post -ContentType 'application/json' `
-        -Headers @{ Origin = $baseUrl } -Body (@{ code = $badge.code } | ConvertTo-Json) -SessionVariable operator
+        -Headers @{ Origin = $baseUrl } -Body (@{ code = $cardNumber } | ConvertTo-Json) -SessionVariable operator
     $terminalHeaders = @{ Origin = $baseUrl; 'X-Warehouse-Session' = $identity.sessionId }
     $oldLabel = [Uri]::EscapeDataString("https://previous.example.test/?material=$($material.id)")
     $found = Invoke-RestMethod -Uri "$baseUrl/api/warehouse/items?code=$oldLabel" -NoProxy -Headers $terminalHeaders -WebSession $operator
@@ -108,14 +120,16 @@ try {
     $env:LOCALAPPDATA = Join-Path $scratch.FullName 'restored-profile'
     $restoreData = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/data')
     Copy-Item -LiteralPath $backup[0].FullName -Destination (Join-Path $restoreData.FullName 'labstock.sqlite')
-    Start-Portable
+    Start-Portable -Warehouse
     $session = Open-AdminSession
     $restored = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session
     if ($restored.transactionTotal -ne 2 -or ($restored.materials | Where-Object id -eq $material.id).quantity -ne 5) {
         throw 'Portable backup did not restore the expected inventory and records.'
     }
+    $restoredIdentity = Send-InventoryCommand -route 'warehouse/identify' -session $session -body @{ code = $cardNumber }
+    if (!$restoredIdentity.sessionId -or $restoredIdentity.name -ne $identity.name) { throw 'Portable backup did not restore the card binding.' }
     $result = $true
-    Write-Output 'Verified Windows portable ZIP: startup, warehouse registration, deduplication, restart, backup and restore.'
+    Write-Output 'Verified Windows portable ZIP: startup, card binding, warehouse registration, deduplication, restart, backup and restore.'
 } finally {
     Stop-Portable
     $env:LOCALAPPDATA = $previousProfile

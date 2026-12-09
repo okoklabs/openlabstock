@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { migrateWarehouseSync, warehouseSyncReader, warehouseSyncWriter } from './src/storage/warehouse-sync.mjs';
 
 const DATABASE_FILE = 'labstock.sqlite';
 const LEGACY_FILE = 'store.json';
-export const CURRENT_SCHEMA_VERSION = 18;
+export const CURRENT_SCHEMA_VERSION = 20;
 const REQUIRED_TABLES = ['metadata', 'settings', 'groups', 'users', 'materials', 'transactions', 'sessions'];
 const ENHANCED_INVENTORY_TABLES = ['inventory_statuses', 'inventory_units', 'inventory_unit_balances', 'inventory_events'];
 
@@ -292,6 +293,7 @@ function createSchema(database) {
 }
 
 function migrateSchema(database) {
+  migrateWarehouseSync(database);
   const previousSchemaVersion = Number(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value ?? 0);
   const usersSql = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()?.sql ?? '';
   if (!usersSql.includes("'inventory'")) {
@@ -554,11 +556,15 @@ function migrateSchema(database) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS stocktakes_created_at ON stocktakes(created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS stocktake_items_stocktake ON stocktake_items(stocktake_id, material_name, inventory_unit_label);
+    CREATE TABLE IF NOT EXISTS warehouse_cards (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      card_hash TEXT NOT NULL UNIQUE
+    ) STRICT;
   `);
   database.prepare("INSERT INTO metadata (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(CURRENT_SCHEMA_VERSION));
 }
 
-export function validateBackupDatabase(databasePath, { clearSessions = false } = {}) {
+export function validateBackupDatabase(databasePath, { clearSessions = false, allowWarehouseBinding = true } = {}) {
   const database = new DatabaseSync(databasePath, { readOnly: !clearSessions });
   try {
     database.exec('PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 10000;');
@@ -577,6 +583,9 @@ export function validateBackupDatabase(databasePath, { clearSessions = false } =
 
     const initialized = database.prepare("SELECT value FROM metadata WHERE key = 'initialized'").get()?.value;
     if (!initialized) throw new Error('数据库缺少初始化标记');
+    if (!allowWarehouseBinding && database.prepare("SELECT 1 FROM metadata WHERE key IN ('warehouse_sync_binding', 'warehouse_sync_settings') LIMIT 1").get()) {
+      throw new Error('这份备份绑定了仓库同步，不能在线恢复。请保留原数据库并按试点恢复流程处理。');
+    }
     const schemaVersion = Number(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value);
     if (!Number.isInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > CURRENT_SCHEMA_VERSION) {
       throw new Error(`数据库结构版本不受支持：${Number.isFinite(schemaVersion) ? schemaVersion : '未知'}`);
@@ -598,6 +607,12 @@ export function validateBackupDatabase(databasePath, { clearSessions = false } =
     }
     if (schemaVersion >= 17 && !database.prepare('PRAGMA table_info(materials)').all().some((column) => column.name === 'expiry_warning_days')) {
       throw new Error('数据库缺少耗材临期提醒天数字段');
+    }
+    if (schemaVersion >= 19 && (!tables.has('warehouse_sync_outbox') || !tables.has('warehouse_sync_receipts'))) {
+      throw new Error('数据库缺少仓库补传数据表');
+    }
+    if (schemaVersion >= 20 && !tables.has('warehouse_cards')) {
+      throw new Error('数据库缺少仓库登记卡绑定表');
     }
 
     const settings = database.prepare('SELECT COUNT(*) AS count FROM settings').get().count;
@@ -1843,6 +1858,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
     let transactionSnapshot = null;
 
     const readView = {
+      warehouseSync: warehouseSyncReader(readDatabase),
       readStore: () => readStoreSnapshot(readDatabase).store,
       readCurrentInventoryStore: () => readStoreSnapshot(readDatabase, { includeHistory: false }).store,
       readStoreSnapshot: () => readStoreSnapshot(readDatabase),
@@ -1862,9 +1878,12 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       readStocktake: (stocktakeId) => readStocktake(readDatabase, stocktakeId),
       getSession: (token) => readDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
       findWarehouseBadge: (hash) => readDatabase.prepare('SELECT user_id FROM warehouse_badges WHERE token_hash = ?').get(hash),
+      findWarehouseCard: (hash) => readDatabase.prepare('SELECT user_id FROM warehouse_cards WHERE card_hash = ?').get(hash),
+      hasWarehouseCard: (userId) => Boolean(readDatabase.prepare('SELECT 1 FROM warehouse_cards WHERE user_id = ?').get(userId)),
     };
 
     const writeView = {
+      warehouseSync: warehouseSyncWriter(writeDatabase, () => { transactionSnapshot = null; }),
       readStore: () => {
         const current = rowsToStore(writeDatabase);
         transactionSnapshot = structuredClone(current);
@@ -1933,6 +1952,10 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       setWarehouseBadge: (userId, hash) => writeDatabase.prepare(`INSERT INTO warehouse_badges (user_id, token_hash) VALUES (?, ?)
         ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash`).run(userId, hash),
       revokeWarehouseBadge: (userId) => writeDatabase.prepare('DELETE FROM warehouse_badges WHERE user_id = ?').run(userId),
+      findWarehouseCard: (hash) => writeDatabase.prepare('SELECT user_id FROM warehouse_cards WHERE card_hash = ?').get(hash),
+      setWarehouseCard: (userId, hash) => writeDatabase.prepare(`INSERT INTO warehouse_cards (user_id, card_hash) VALUES (?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET card_hash = excluded.card_hash`).run(userId, hash),
+      removeWarehouseCard: (userId) => writeDatabase.prepare('DELETE FROM warehouse_cards WHERE user_id = ?').run(userId),
       findWarehouseReceipt: (userId, requestId) => writeDatabase.prepare('SELECT input_hash, result FROM warehouse_receipts WHERE user_id = ? AND request_id = ?').get(userId, requestId),
       saveWarehouseReceipt: (userId, requestId, inputHash, result) => writeDatabase.prepare('INSERT INTO warehouse_receipts VALUES (?, ?, ?, ?)').run(userId, requestId, inputHash, result),
       createSession: (token, userId, expiresAt) => {
