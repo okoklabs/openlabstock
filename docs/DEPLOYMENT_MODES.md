@@ -16,9 +16,9 @@ OKK Lab 是单独运营的托管服务。它可以复用 OpenLabStock 的库存�
 
 ## 当前实现与目标结构
 
-目前已把有效期规则、材料名规范化、数量导入计划，以及库存状态/单元汇总与展示投影抽到 `packages/core`，并将租户/操作者上下文、存储 adapter 与记录分页/游标协议抽到 `packages/contracts`；SQLite 和托管 adapter 共用这些稳定边界。两个包目前仍是 monorepo workspace 依赖，尚无私有服务可锁定的独立发布版本。自部署入口以本地账号、单实验室和 SQLite 为默认路径；PostgreSQL/Supabase 托管适配器仍在当前开发工作树中。`public:prepare` 会在临时副本生成自部署制品：排除托管适配器与专属测试、移除托管运行依赖、替换组合根，并验证快照文件、依赖和文档链接。这个门禁能证明公开候选快照与自部署边界一致，但尚未验证 Docker 镜像冷启动，也没有把 OKK 私有托管运行层物理迁入独立代码仓库。
+`packages/core` 保存有效期、材料名称、数量导入和库存汇总等共用规则。`packages/contracts` 保存操作者与实验室上下文、存储接口，以及记录分页协议。两者由工作区锁文件管理。OpenLabStock 自部署入口使用本地账号、单实验室和 SQLite。托管身份与 PostgreSQL 适配器由 OKK Lab 独立维护，并以精确 Git 提交和树摘要固定公共源码。`public:prepare` 检查公开快照的文件、依赖、运行入口和文档链接。Docker 冷启动和库存读写由容器烟测验证。
 
-下一步不是复制一份“开源版”再长期手工同步，而是继续把路由和业务用例从 `server.mjs` 中拆出，并为 `@openlabstock/core` 与 `@openlabstock/contracts` 建立可校验的版本化发布，再让私有托管层通过精确版本和锁文件消费公共代码。自部署包应只带 SQLite 组合根；OKK 私有运行层单独带身份、租户解析、PostgreSQL adapter、Secrets 和运维配置。公共自部署依赖中不应有托管数据库驱动。`apps/self-hosted` 与 `packages/workbench` 等目录是逐步演进目标，不代表当前源码已经全部迁移完成。
+随库存接口稳定，可逐步把路由和业务用例从 `server.mjs` 拆出，再为共用包增加独立版本。下图是 `apps/self-hosted` 与 `packages/workbench` 等目录的长期结构。
 
 ## 推荐的公共仓库结构
 
