@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,21 @@ const installPath = path.join(rootDir, 'deploy', 'systemd', 'install-openlabstoc
 const dockerPath = path.join(rootDir, 'deploy', 'docker', 'openlabstock.sh');
 const releasePath = path.join(rootDir, 'scripts', 'release.mjs');
 const entrypointPath = path.join(rootDir, 'deploy', 'openlabstock.sh');
+
+test('systemd install checks the archived ESM entry point before extracting it', () => {
+  const installer = readFileSync(installPath, 'utf8');
+  const check = installer.match(/server\.mjs \| "\$NODE_BIN" ([^\r\n]+?) >\/dev\/null/);
+  assert.ok(check, 'installer must syntax-check the archived server entry point');
+  const args = check[1].split(/\s+/);
+  const valid = spawnSync(process.execPath, args, {
+    input: 'import { createServer } from "node:http";\nexport { createServer };',
+    encoding: 'utf8',
+  });
+  assert.equal(valid.status, 0, valid.stderr);
+  const invalid = spawnSync(process.execPath, args, { input: 'export const =', encoding: 'utf8' });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /SyntaxError/);
+});
 
 test('systemd backup units stay standard-layout, least-privilege and opt-in', () => {
   const service = readFileSync(servicePath, 'utf8');
@@ -73,6 +89,7 @@ test('generic Linux entrypoint can discover a non-standard systemd instance', ()
 
 test('systemd installer isolates configurable instances', () => {
   const install = readFileSync(installPath, 'utf8');
+  const entrypoint = readFileSync(entrypointPath, 'utf8');
   const update = readFileSync(path.join(rootDir, 'deploy', 'systemd', 'update-openlabstock.sh'), 'utf8');
   const readme = readFileSync(path.join(rootDir, 'deploy', 'systemd', 'README.md'), 'utf8');
   for (const option of ['--app-dir', '--data-dir', '--env-file', '--backup-dir', '--service-name', '--port', '--lock-file', '--update-script']) {
@@ -80,6 +97,7 @@ test('systemd installer isolates configurable instances', () => {
   }
   assert.match(install, /BACKUP_SERVICE_NAME="\$\{SERVICE_NAME\}-backup"/);
   assert.match(install, /OPENLABSTOCK_LOCK_FILE=\$LOCK_FILE/);
+  assert.match(entrypoint, /export OPENLABSTOCK_UPDATE_SCRIPT="\$UPDATE_SCRIPT"/);
   assert.match(install, /HEALTH_URL="http:\/\/127\.0\.0\.1:\$\{PORT\}\/api\/health"/);
   assert.match(update, /OPENLABSTOCK_LOCK_FILE:-\/run\/lock\/\$\{SERVICE_NAME\}-update\.lock/);
   assert.match(readme, /同一 VPS 的多个独立实例/);

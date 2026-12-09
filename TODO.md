@@ -11,8 +11,7 @@
 - [ ] `[PUBLIC]` 使用非维护者测试账号完成“协议修订后重新签署”、多提交者、CLA 服务权限撤销和 Dependabot 明确豁免验收；个人数据与截图只保存在私有合规记录。
 - [ ] `[PUBLIC]` 启用并测试 GitHub Private Vulnerability Reporting，补齐公开安全报告入口。
 - [ ] `[PUBLIC]` 配置并测试 `conduct@okoklabs.com` 后，移除行为准则中的待启用说明。
-- [ ] `[PUBLIC]` 在全新 Linux 环境从本仓库完成安装、构建、空库启动、旧库升级、备份、恢复和回滚演练。
-- [ ] `[PUBLIC]` 在具备 Docker Engine 的 Linux 环境运行 `bash deploy/docker/openlabstock.sh smoke`，确认 Compose 不连接任何正式卷。
+- [ ] `[PUBLIC]` 在全新 Linux 环境验收原生 Node/systemd 安装、升级与回滚。Linux Docker 路径已有验收，见 [公开预览发布记录](https://github.com/okoklabs/openlabstock/releases/tag/20261209-r5)。
 
 ## Manual Verification
 

@@ -13,10 +13,18 @@
 
 ## 首次安装
 
-服务器先按 Docker 官方文档安装 Docker Engine 与 Compose v2 插件。把完整项目或包含 Docker 构建文件的生产包解压到独立目录，例如 `/opt/openlabstock-docker`，然后运行：
+服务器先按 Docker 官方文档安装 Docker Engine 与 Compose v2 插件。用联网笔记本试用时，也可以在本地 Linux 的 Docker 环境运行。默认地址 `http://127.0.0.1:4388/` 只有运行 Docker 的机器可访问。要给同学提供登录入口，请为实例配置下方的 HTTPS 反向代理。
+
+从 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 的 Assets 下载 `OpenLabStock-production-*.tar.gz` 和同版本的 `.manifest.txt`。用 `sha256sum` 核对压缩包摘要与清单中的 `sha256:` 一行，再解压到独立目录。下面以公开预览 `20261209-r5` 为例。
 
 ```bash
-cd /opt/openlabstock-docker
+archive=OpenLabStock-production-20261209-r5.tar.gz
+manifest=OpenLabStock-production-20261209-r5.manifest.txt
+checksum=$(awk '$1 == "sha256:" { print $2 }' "$manifest")
+printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --strict &&
+  mkdir openlabstock-docker &&
+  tar -xzf "$archive" -C openlabstock-docker &&
+  cd openlabstock-docker &&
 bash deploy/docker/openlabstock.sh init
 ```
 
@@ -84,7 +92,7 @@ bash deploy/docker/openlabstock.sh smoke
 2. 停止并禁用原生服务：`sudo systemctl disable --now openlabstock`。
 3. 运行 Docker `init`，确认新站健康。
 4. 使用新站“系统设置 -> 数据管理”上传第 1 步备份并恢复。
-5. 重新登录，核对成员、耗材、库存、流水、组织和版本。
+5. 使用备份中原有的所有者账号和密码重新登录，核对成员、耗材、库存、流水、组织和版本。恢复会替换目标实例的账号和数据，并清除现有会话。恢复前的目标数据库会自动保存到备份卷中的 `pre-restore-*.sqlite`。
 6. 保留 `/var/lib/openlabstock` 一段时间，不要立刻删除原数据库。
 
 恢复时只保留一个可写服务。不能让 systemd 原生服务与 Docker 容器同时监听或同时修改同一份业务数据。

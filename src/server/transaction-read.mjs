@@ -1,4 +1,4 @@
-import { encodeRecordCursor, recordPageOptions } from '@openlabstock/contracts/records/page-query';
+import { encodeRecordCursor, recordPageOptions } from '../../packages/contracts/src/records/page-query.mjs';
 
 function response(statusCode, body) {
   return { statusCode, body };

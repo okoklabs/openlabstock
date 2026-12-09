@@ -9,8 +9,8 @@ import { fineAuthConfiguration, loadSupabaseContext, openHostedRuntime } from '.
 import { hashPassword, verifyPassword } from './password.mjs';
 import { brandIconResource, brandIconUrl, isBrandIconUrl, normalizeBrandIcon } from './src/server/brand-icon.mjs';
 import { createLoginProtection, loginAccountAttemptKey } from './src/server/login-attempts.mjs';
-import { planQuantityImport } from '@openlabstock/core/application/inventory/quantity-import';
-import { normalizedMaterialName } from '@openlabstock/core/domain/materials/name';
+import { planQuantityImport } from './packages/core/src/application/inventory/quantity-import.mjs';
+import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
 import { readTransactionsResponse } from './src/server/transaction-read.mjs';
 import { effectiveStockTransactions, materialTransactionStats } from './src/server/inventory-export.mjs';
 import {
@@ -18,14 +18,14 @@ import {
   inventoryExpiryInfo,
   normalizeExpiryDate,
   normalizeExpiryWarningDays,
-} from '@openlabstock/core/domain/inventory/expiry';
+} from './packages/core/src/domain/inventory/expiry.mjs';
 import {
   balancesForUnit,
   inventorySummary,
   inventoryUnitDisplayLabel,
   inventoryUnitPayload,
   statusesForMaterial,
-} from '@openlabstock/core/domain/inventory/detail';
+} from './packages/core/src/domain/inventory/detail.mjs';
 import { normalizeInstanceId, readLatestBackupStatus } from './src/server/instance-health.mjs';
 import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejectOversizedBody, responseCanWrite } from './src/server/http-input.mjs';
 

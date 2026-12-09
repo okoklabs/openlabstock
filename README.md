@@ -136,6 +136,8 @@ OpenLabStock 当前定位是单实验室或单组织的库存工作台，不试�
 
 ## 快速启动
 
+想试用自部署版，可以从 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 下载 `OpenLabStock-production-*.tar.gz` 和对应的校验清单，按 [Docker 首次安装](./deploy/docker/README.md#首次安装)启动。下面的命令用于从源码开发和测试。
+
 要求 Node.js `>=22.12.0`，以及仓库声明的 pnpm 版本。
 
 ```bash
@@ -230,13 +232,13 @@ corepack pnpm run check:docs     # Markdown 本地链接检查
 
 Windows 也可以双击 `public-publish.cmd` 启动同一套公开边界检查和安全同步流程；它会安全传递发布说明，要求再次输入 `PUBLISH`，不会推送私有 `origin` 或执行 force-push。
 
-公开仓库上传必须使用 `public:check` / `public:prepare` / `public:publish`，不要直接对远程执行 `git push`。程序只接受 `https://github.com/okoklabs/openlabstock.git`，会自动优先使用规范的 `upstream`，普通 GitHub 克隆只有 `origin` 时也能工作，并拒绝其他远程。它扫描数据库、环境文件、日志、归档、生产地址和私密标记，并把公开源码快照与发布清单写到仓库外的 `openlabstock-public-snapshots/`；发布前生成的完整代码交接包单独写入 `openlabstock-handoffs/`。真正上传时以规范公共远程的 `main` 为父提交创建独立同步分支，只复制通过审查的当前文件树，不会把本地私有 Git 历史带到公开仓库。生产压缩包和 manifest 由版本 tag 触发的 GitHub Actions 生成，不提交到源码仓库。
+公开仓库上传使用 `public:publish`，它包含检查和快照。单独使用 `public:check` 可预检公开边界，`public:prepare` 可生成离线公开源码快照。程序只接受 `https://github.com/okoklabs/openlabstock.git`，会自动优先使用规范的 `upstream`，普通 GitHub 克隆只有 `origin` 时也能工作，并拒绝其他远程。它扫描数据库、环境文件、日志、归档、生产地址和私密标记，并把公开源码快照与发布清单写到仓库外的 `openlabstock-public-snapshots/`。上传时以规范公共远程的 `main` 为父提交创建独立同步分支，只复制通过审查的当前文件树，保留本地私有 Git 历史的隔离。生产压缩包和 manifest 由版本 tag 触发的 GitHub Actions 生成，作为 Release 资产交付。
 
 修改共享行为前，请先阅读[系统架构](./docs/BUILD_ARCHITECTURE.md)、[库存追踪模型](./docs/INVENTORY_TRACKING.md)、[二维码流程](./docs/QR_CODE_WORKFLOW.md)和[工程工作流](./docs/ENGINEERING_WORKFLOW.md)。
 
 ## 项目状态
 
-OpenLabStock 当前处于公开预览阶段。应用已经可以运行并有回归测试，但全新 Linux 部署、恢复回滚和真实移动设备验收仍在进行。评估阶段请使用合成数据；规划生产使用前请查看[路线图](./ROADMAP.md)和[当前公开任务](./TODO.md)。
+OpenLabStock 当前处于公开预览阶段。`20261209-r5` 已在 Linux Docker 验证空库启动、持久卷、备份、恢复、升级和镜像回退。实体手机上的 PWA、扫码和输入法仍待验收。评估阶段请使用合成数据，规划生产使用前请查看[路线图](./ROADMAP.md)和[当前公开任务](./TODO.md)。
 
 ## 许可证与社区
 
