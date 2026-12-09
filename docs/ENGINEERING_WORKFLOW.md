@@ -2,11 +2,13 @@
 
 本文是开发、设计评审、调试、验证、发布和回滚的单一流程入口。其他文档只补充领域细节，不重复定义门禁。
 
+版本、Git tag、生产包、镜像、备份和 handoff 的格式统一见[版本与命名规范](./RELEASE_NAMING.md)。
+
 ## 1. 原则
 
 - **按风险验证**：验证强度由变更风险决定，不由改动行数决定。
 - **同一事实只验证一次**：源码完整验证通过后，发布包只做生产烟测，不在解包目录重跑完整测试。
-- **构建一次，发布已验证产物**：`pnpm run verify` 生成构建产物和本地验证凭据；发布脚本拒绝打包凭据之后变更过的运行时代码。
+- **构建一次，发布已验证产物**：`corepack pnpm run verify:auto` 按输入指纹复用仍有效的凭据；正式发布只打包已验证产物，发布脚本拒绝打包验证后变更过的运行时代码。
 - **快速失败**：先运行最小相关检查，确认修复方向后再运行该风险等级的最终门禁。
 - **小批量发布**：一次发布只包含可解释的一组改动，发生问题时能快速定位和回滚。
 - **生产数据不进入开发链路**：测试、截图和发布烟测一律使用隔离临时数据库。
@@ -35,51 +37,89 @@
 
 | 变更类型 | 开发中 | 完成前门禁 | 额外验收 |
 | --- | --- | --- | --- |
-| 纯文档 | 直接编辑 | `pnpm run check:docs` | 核对命令和链接 |
-| 纯样式、布局、文案或 Astro 模板 | 受影响页面 | `pnpm run verify:ui` | 受影响桌面流程；响应式改动再查 `390 x 844` |
-| 前端行为或共享脚本 | 相关页面 | `pnpm run verify:quick` | 受影响桌面流程；响应式改动再查 `390 x 844` |
-| 普通后端逻辑 | 相关 API 测试 | `pnpm run verify:quick` | 核对错误口径和事务边界 |
-| 数据库、认证、权限、恢复、共享库存写入 | 最小回归 | `pnpm run verify` | 旧库迁移、越权或失败路径 |
-| 二维码、PWA、输入法、摄像头 | 最小回归 | `pnpm run verify` | 按对应文档做真机或浏览器专项验收 |
-| Docker/部署脚本 | ShellCheck/配置检查 | `pnpm run verify` | 有 Docker Engine 时运行隔离 smoke |
+| 纯文档 | 直接编辑 | `corepack pnpm run check:docs` | 核对命令和链接；涉及版本/产物命名时再运行 `check:naming` |
+| 普通前端/文案 | 受影响页面 | `corepack pnpm run verify:auto` | 布局或交互改动检查桌面和 `390 x 844` |
+| 普通后端逻辑 | 相关 API 测试 | `corepack pnpm run verify:quick` | 核对错误口径和事务边界 |
+| 数据库、认证、权限、恢复、共享库存写入 | 最小回归 | `corepack pnpm run verify` | 按改动验证迁移升级、越权及失败路径 |
+| 备份、交接、实例健康或更新回滚协议 | 最小回归 | `corepack pnpm run verify` | 核对清单、失败恢复、告警状态和不执行任意命令 |
+| 二维码、PWA、输入法、摄像头 | 最小回归 | `corepack pnpm run verify` | 按对应文档做真机或浏览器专项验收 |
+| Docker/部署脚本 | ShellCheck/配置检查 | `corepack pnpm run verify` | 有 Docker Engine 时运行隔离 smoke |
 | 正式发布 | 不增加新代码 | 见下一节 | 自动包烟测 + 生产健康检查 |
 
-日常修改和本地高风险改动完成后都直接运行一次 `pnpm run verify:auto`。它根据相对上次本地凭据的实际文件变化自动选择 `check:docs`、`verify:ui`、`verify:quick` 或完整 `verify`；同一工作树没有变化时直接复用。单项命令只保留给定位失败原因，不作为最终门禁，也不与 `verify:auto` 串联执行。
+`verify:auto` 会根据实际文件变化选择 `check:docs`、`verify:ui`、`verify:quick` 或完整 `verify`。单独交付高风险改动时运行完整 `verify`。同一改动直接制作候选包时，从最小回归进入 `release:prepare -- --next`，由它对升版后的输入执行本地完整验证。
 
-完整验证分别保存运行代码、文档、公共边界和依赖检查凭据。运行代码变化只重跑类型检查、构建和测试；许可证检查仅在依赖或许可文件变化时重跑；`pnpm audit --prod` 在依赖不变时 24 小时内复用。`pnpm run verify:status` 用于发布前查看各项状态；验证工具异常或需要主动刷新时才使用 `pnpm run verify -- --force`。
-
-GitHub `Quality` 在完整验证已经生成 `dist` 后直接运行 `pnpm run test:e2e`，不重复构建；需要脱离完整门禁单独运行时使用 `pnpm run test:e2e:standalone`。浏览器测试以桌面和 `390 x 844` 手机视口检查登录、二维码定位、确认登记及库存只写入一次。首次在本机运行前执行 `pnpm exec playwright install chromium`。
+GitHub `Quality` 在完整验证后运行 `corepack pnpm run test:e2e`，以桌面、900px 平板和 `390 x 844` 手机视口检查登录、二维码定位、确认登记及库存只写入一次；响应式记录列表也会确认耗材标识按设备密度统一显示或隐藏。首次在本机运行前执行 `corepack pnpm exec playwright install chromium`；测试只使用系统临时目录中的隔离数据库，失败截图、trace 和 HTML 报告位于被 Git 忽略的 Playwright 输出目录。
 
 ## 4. 正式发布
 
-发布前先完成受影响界面验收，并在打包前递增 `package.json` 版本。之后只需：
+### 4.0 开发者最短路径
+
+开发者入口已经把常用动作收敛到一个命令，避免在 `verify-auto`、`release:prepare`、`handoff` 和公开仓库脚本之间来回切换：
 
 ```powershell
-pnpm run release:prepare -- --next
+corepack pnpm run developer -- status
+corepack pnpm run developer -- doctor
+corepack pnpm run developer -- check
+corepack pnpm run developer -- release
+corepack pnpm run developer -- public-check
+corepack pnpm run developer -- handoff
 ```
 
-`--next` 会按本机日期自动递增当天修订号。`release:prepare` 随后通过 `verify:auto --full` 要求完整发布门禁，但仍复用有效的文档、公共边界、许可证和 24 小时依赖审计凭据；验证完成后同步自动验证凭据，再把同一份工作树交给 `release`。因此发布前不要另跑一次 `verify:auto` 或 `verify`；失败后不加 `--next` 即可重试当前版本。`release` 默认同时生成同名生产包和 manifest，并会：
+Windows 可直接双击 `OpenLabStock-Developer.cmd`。入口会优先使用仓库声明的 Corepack 版本，旧环境才兼容 PATH 中的 `pnpm`；如果依赖尚未安装，还会自动执行一次 `corepack pnpm install --frozen-lockfile`，因此不要求维护者先把 `pnpm` 单独加入 PATH 或手工拼接安装命令。`release` 只生成产物；公开同步和生产部署仍是明确的后续动作，避免一次双击同时改变 GitHub 和线上服务。
+
+推荐的开发者发布路径只有四步：
+
+1. `OpenLabStock-Developer.cmd` → `release`：递增版本、按变更风险验证并生成带 manifest 的生产包；
+2. `public-publish`：检查公开边界并显式确认推送公开同步分支，随后在 GitHub 创建或合并 Pull Request；
+3. Pull Request 合并后运行 `OpenLabStock-Developer.cmd` → `release-tag`：确认公开 `main` 的版本和完整文件树与本机公开候选一致，再创建唯一标签触发 GitHub Release；
+4. `OpenLabStock-Operations.cmd` → 更新：使用已有生产包或固定 GitHub Release，服务器先做数据库一致性备份，再原子切换并检查本地/公网健康状态。
+
+运维向导在“生产包路径”处直接回车会复用仓库中最新且已有 manifest 的生产包；只有明确输入 `BUILD` 才会重新升版和打包。这样重复更新同一版本时不再意外生成新的 revision。
+
+这些阶段不能合并成一个自动推送命令：开发者可以快速完成重复劳动，但公开代码审查、版本标签和生产切换仍保留人为确认点。
+
+发布涉及界面时，实际登录检查受影响的桌面和 `390 x 844` 流程，留存截图并核对溢出、弹窗、菜单、按钮状态和控制台错误。输入法、摄像头、PWA 与二维码改动按对应的专项文档完成设备验收。制作候选包使用下面的命令。
+
+```powershell
+corepack pnpm run release:prepare -- --next
+```
+
+这条命令会在验证前临时递增版本；如果验证、打包或生产烟测失败，会自动恢复 `package.json` 的原版本，避免留下“版本已经升了但没有发布”的半成品状态。需要查看版本来源时运行：
+
+```powershell
+corepack pnpm run verify:status
+```
+
+它会分别显示工作树版本、`HEAD` 提交版本、规范公共远程的 `main` 版本、最新本地标签和当前版本的生产包证据，并根据实际阶段提示下一步：生成锁定版本生产包、公开同步、创建标签或结束。四者用途不同，不能只看压缩包文件名或某个旧标签判断线上版本。
+
+`release:prepare` 会调用 `verify:auto --full`，先执行命名契约检查，并复用仍有效的文档、公共边界、许可证和 24 小时依赖审计凭据，然后生成生产包和清单。`release` 会：
 
 1. 拒绝缺少凭据、版本不一致或验证后代码发生变化的发布；
 2. 拒绝覆盖已有版本的压缩包或清单，要求先递增版本或选择新的输出路径；
-3. 按白名单制作压缩包并拒绝数据库、环境文件、日志和旧归档；
+3. 按白名单制作压缩包并拒绝数据库、环境文件、日志和旧归档；部署端在解包前还会拒绝符号链接和硬链接，避免归档条目绕过程序目录边界；
 4. 自动在临时目录解包，以生产模式创建空库并启动服务；
-5. 校验健康接口、公开版本、所有者登录、结构版本、空库存和 SQLite 完整性；
-6. 输出 SHA-256 和清单。
+5. 校验健康接口、公开版本、所有者登录、结构版本、空库存、SQLite 升级路径和完整性；
+6. 把生产包和清单成对写入仓库同级的 `openlabstock-releases/`，并记录生产包 SHA-256 与生成时的源码指纹；源码仓库根目录不再积累发布归档。
 
-文档可以在完整验证后继续修正，因为它不改变运行产物；发布脚本只补做失效的公共边界或链接检查。运行代码、测试、依赖、构建配置或部署脚本变化后，对应凭据立即失效；`release:prepare` 会自动补做所需项目。
+普通文档修正后可以沿用运行验证结果，发布脚本会重新检查文档和公共边界。`AGENTS.md`、版本、运行代码、测试、依赖、构建配置或部署脚本变化会使对应的运行验证凭据失效。`verify:auto` 会补做必要门禁。发布脚本要求候选版本满足公开主线和标签的版本约束。
 
 上传生产包后仍需执行一致性备份、暂存目录切换、本地和公网健康检查。生产部署不会由本地发布脚本自动触发，避免误操作。
 
-推送与 `package.json` 版本一致的 `YYYYMMDD-rN` 标签后，GitHub 的 `Publish Preview Release` 工作流会在干净 Linux 环境重新执行发布门禁和浏览器烟测，并把生产包与 manifest 发布为 Pre-release。正式稳定版启用前保持 `--prerelease`；不要手工上传来源不明或未经该工作流验证的同名资产。
+### 4.1 公共仓库上传门禁
 
-### 不重复原则
+公共 GitHub 上传与生产发布是两件事。统一使用：
 
-- 一轮任务只保留一个最终门禁；最小测试用于调试，不能与最终门禁机械叠加。
-- `verify:status` 只读取凭据，不启动检查；用于恢复上下文或确认能否发布。
-- 完整验证已经覆盖构建和测试，发布烟测只验证解包后的生产形态，不在临时目录重跑测试套件。
-- 本地完整验证、GitHub CI 和生产健康检查作用不同，不能互相替代；同一层内无输入变化时不得重复。
-- 开源、许可、文档和产品调研结论按对应文件指纹复用；只有依赖、法律文本、仓库边界、目标需求或外部规则变化时重新审计。
+```powershell
+corepack pnpm run public:check
+corepack pnpm run public:prepare
+corepack pnpm run public:publish -- --message "说明本次公开改动" --push --yes --ack-history-review
+```
+
+脚本默认只接受 `https://github.com/okoklabs/openlabstock.git`，会拒绝私有远程或不一致的 fetch/push 地址。它运行公共边界、文档、许可证和（发布时）完整验证，扫描当前候选文件中的 SQLite、环境文件、日志、发布归档、生产路径、真实地址及凭据模式，并在仓库外生成干净源码快照、SHA-256 和发布清单。`prepare` 不修改当前仓库的暂存区。
+
+发布时程序以规范公共远程的 `main` 为父提交创建临时工作树，删除其旧文件后只复制当前通过检查的公开文件，提交到新的 `codex/public-sync-*` 分支。因此本地私有仓库的提交历史和私有远程不会成为公开提交的祖先。程序仍会提示公开基线中已存在的历史风险；`--ack-history-review` 表示理解这一边界，不会关闭当前文件扫描。发布前会自动生成不含业务数据库的 handoff 备份，失败时保留临时工作树供检查。
+
+该流程不会把 `.tar.gz`、`.manifest.txt`、数据库、`.env` 或备份目录提交到公开仓库。合并 PR 后先运行 `corepack pnpm run release:tag` 预览；确认公开 `main` 的版本和文件树完全一致后，再运行 `corepack pnpm run release:tag -- --push --yes`。该命令只推送公开主线提交对应的一个规范标签，不会给私有 `HEAD` 打标签；标签随后触发 GitHub Actions 重新生成 Release 资产。
 
 ## 5. 回滚与发布后确认
 

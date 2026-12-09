@@ -24,7 +24,7 @@ Important transitive components used by browser or build workflows include `@zxi
 
 ## Audited License Expressions
 
-For the `2026.8.14-r42` lockfile, `pnpm licenses list --prod --json` reported only these expressions on the Windows development graph:
+The reviewed production-dependency allowlist for the currently committed `pnpm-lock.yaml` contains the following expressions. Platform-specific package selection may report a subset on a particular development or CI host:
 
 - `(Unlicense OR Apache-2.0)`
 - `Apache-2.0`
@@ -40,15 +40,15 @@ For the `2026.8.14-r42` lockfile, `pnpm licenses list --prod --json` reported on
 - `MPL-2.0`
 - `Python-2.0`
 
-Run `pnpm run check:licenses` after every dependency change. The check intentionally fails on a new expression so that a maintainer must review compatibility, attribution, source and notice obligations before updating the allowlist.
+Run `corepack pnpm run check:licenses` after every dependency change. The check intentionally fails on a new expression so that a maintainer must review compatibility, attribution, source and notice obligations before updating the allowlist.
 
 ## Distribution Requirement
 
-Before the first stable Release, generate and review a bundle-level notice inventory for the actual Linux and browser artifacts. Preserve package copyright notices and license texts required by MIT, ISC, Apache-2.0, LGPL, MPL, Creative Commons and any other applicable terms. In particular:
+Before the first public Release, generate and review a bundle-level notice inventory for the actual Linux and browser artifacts. Preserve package copyright notices and license texts required by MIT, ISC, Apache-2.0, LGPL, MPL, Creative Commons and any other applicable terms. In particular:
 
 - verify whether Apache-licensed packages ship an upstream `NOTICE` file that must be reproduced;
 - verify which dependencies are actually incorporated into minified browser chunks, because the current chunks do not retain readable license comments;
 - retain the corresponding source and relinking/notice obligations for any LGPL component that is actually distributed;
 - do not treat an automated SPDX field as proof that every asset, font, icon or bundled binary has been cleared.
 
-The exact installed package license files are available under each package in `node_modules` after `pnpm install --frozen-lockfile`. The lockfile integrity hashes and upstream package archives provide the reproducible evidence; legal conclusions still require human review.
+The exact installed package license files are available under each package in `node_modules` after `corepack pnpm install --frozen-lockfile`. The lockfile integrity hashes and upstream package archives provide the reproducible evidence; legal conclusions still require human review.

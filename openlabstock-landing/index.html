@@ -6,12 +6,12 @@
     <meta name="theme-color" content="#f4f7f4" />
     <meta
       name="description"
-      content="OpenLabStock 是面向实验室日常领用、库存盘点与可追溯记录的开源实验室耗材管理系统。"
+      content="OpenLabStock 是开源实验室耗材管理系统，支持扫码登记、库存盘点和流水追溯。课题组可选择 OKK Lab 云托管或自行部署。"
     />
     <meta property="og:title" content="OpenLabStock · 实验室耗材管理" />
     <meta
       property="og:description"
-      content="微信扫一扫直达登记表单，让每一次入库、领用和盘点差异都有清楚记录。"
+      content="用 OpenLabStock 管理实验室耗材。由 OKK Lab 负责服务器部署和日常运行，或按开源指南自行部署。"
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://openlabstock.com/" />
@@ -49,8 +49,7 @@
           <a href="#problems">库存难点</a>
           <a href="#scan-flow">扫码登记</a>
           <a href="#capabilities">产品能力</a>
-          <a href="#open-source">开源特点</a>
-          <a class="nav-cta" href="https://github.com/okoklabs/openlabstock" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+          <a href="#open-source">开源与部署</a>
           <button class="presentation-button" type="button" title="进入全屏演示" data-presentation-start>
             <span aria-hidden="true">⛶</span><span>全屏演示</span>
           </button>
@@ -59,7 +58,7 @@
     </header>
 
     <div class="presentation-toolbar" role="group" aria-label="演示控制">
-      <span class="presentation-count" aria-live="polite" data-slide-count>01 / 09</span>
+      <span class="presentation-count" aria-live="polite" data-slide-count>01 / 08</span>
       <button type="button" aria-label="上一页" title="上一页" data-slide-prev>←</button>
       <button type="button" aria-label="下一页" title="下一页" data-slide-next>→</button>
       <button type="button" aria-label="退出全屏演示" title="退出全屏演示" data-presentation-exit>×</button>
@@ -69,16 +68,14 @@
       <section class="hero" id="top" aria-labelledby="hero-title" data-slide data-slide-title="封面">
         <div class="hero-inner">
           <div class="hero-copy reveal">
-            <p class="eyebrow"><span></span> 公开预览 · 开源 · 可自主部署</p>
             <h1 id="hero-title">OpenLabStock</h1>
             <p class="hero-statement">让实验室库存<br /><strong>告别“差不多还有”。</strong></p>
             <p class="hero-lede">
-              把领用、入库、盘点、预警与责任归属放进同一个安静的工作台。每一次变化都有流水，每一个数字都有来处。
+              开源实验室耗材管理，支持扫码登记、盘点和流水追溯。OKK Lab 为课题组托管 OpenLabStock，负责服务器部署和日常运行。
             </p>
             <div class="hero-actions">
-              <a class="button button-primary" href="#scan-flow">看扫码登记如何工作</a>
-              <a class="button button-secondary" href="https://github.com/okoklabs/openlabstock/releases" target="_blank" rel="noreferrer">获取公开预览版 <span aria-hidden="true">↗</span></a>
-              <a class="button button-secondary" href="https://github.com/okoklabs/openlabstock" target="_blank" rel="noreferrer">查看 GitHub <span aria-hidden="true">↗</span></a>
+              <a class="button button-primary" href="https://okklab.com/">了解 OKK Lab 云托管</a>
+              <a class="button button-secondary" href="https://github.com/okoklabs/openlabstock/blob/main/DEPLOYMENT.md">查看自部署指南</a>
             </div>
             <dl class="hero-facts" aria-label="产品特性">
               <div><dt>状态</dt><dd>Public Preview</dd></div>
@@ -116,9 +113,9 @@
         <div class="section-shell">
           <div class="section-heading reveal">
             <p class="section-index">01 / 现实</p>
-            <h2 id="problems-title">同一间实验室，<br />库存信息却总是对不上。</h2>
+            <h2 id="problems-title">同一间实验室，<br />常常有四份库存。</h2>
             <p>
-              表格显示仍有库存，柜子里却已经见底；有人刚领走还没登记，盘点时又只能靠记忆补记。问题不在于谁不认真，而在于登记没有发生在库存变化的当下。
+              表格里的、柜子里的、刚被领走的，以及大家记忆里的。问题不在于谁不认真，而在于工具没有跟上真实工作流。
             </p>
           </div>
 
@@ -287,20 +284,16 @@
         </div>
       </section>
 
-      <section class="open-source section-green" id="open-source" aria-labelledby="open-source-title" data-slide data-slide-title="开源特点">
+      <section class="open-source section-green" id="open-source" aria-labelledby="open-source-title" data-slide data-slide-title="开源与部署">
         <div class="section-shell open-layout">
           <div class="open-copy reveal">
             <p class="section-index">05 / OPEN SOURCE</p>
             <h2 id="open-source-title">开放代码，<br />也开放选择。</h2>
             <p>
-              OpenLabStock 采用 AGPL-3.0-only。核心代码、关键库存规则与数据边界公开可审查；团队既可自主部署，也能选择省心的托管、升级与专业支持服务。
+              OpenLabStock 采用 AGPL-3.0-only 许可证。团队可查看库存和权限规则的实现，也可在自己的服务器上部署。
             </p>
             <div class="license-row">
               <span>AGPL-3.0-only</span><span>代码可审查</span><span>部署可选择</span><span>数据可迁移</span>
-            </div>
-            <div class="open-links">
-              <a class="button button-light" href="https://github.com/okoklabs/openlabstock" target="_blank" rel="noreferrer">查看 GitHub 仓库 <span aria-hidden="true">↗</span></a>
-              <a class="button button-outline-light" href="https://github.com/okoklabs/openlabstock/releases" target="_blank" rel="noreferrer">查看发布页 <span aria-hidden="true">↗</span></a>
             </div>
           </div>
 
@@ -309,40 +302,10 @@
             <div class="open-feature-grid">
               <article class="open-feature"><span>01 / CODE</span><strong>代码公开</strong><p>核心功能在公开许可下持续演进，技术实现可以检查。</p></article>
               <article class="open-feature"><span>02 / RULES</span><strong>规则透明</strong><p>库存、权限与流水逻辑说得清楚，关键边界不靠黑箱。</p></article>
-              <article class="open-feature"><span>03 / CHOICE</span><strong>部署可选</strong><p>可以自主部署，也可以选择托管、升级与专业支持。</p></article>
+              <article class="open-feature"><span>03 / CHOICE</span><strong>部署可选</strong><p>团队可用 Docker 自行部署，也可由 OKK Lab 托管。</p></article>
               <article class="open-feature"><span>04 / PORTABILITY</span><strong>数据可迁移</strong><p>保留清晰的导出与备份路径，服务选择不等于数据锁定。</p></article>
             </div>
-            <p>当前为公开预览版；先用合成数据评估，再按部署文档进入正式环境。</p>
-          </div>
-        </div>
-      </section>
-
-      <section class="getting-started" id="get-started" aria-labelledby="get-started-title" data-slide data-slide-title="开始使用">
-        <div class="section-shell">
-          <div class="section-heading section-heading-wide reveal">
-            <p class="section-index">06 / START HERE</p>
-            <h2 id="get-started-title">从看懂，到真正用起来。</h2>
-            <p>不需要先搭一套复杂基础设施。选择最接近当前阶段的入口，沿着同一份公开文档继续。</p>
-          </div>
-          <div class="start-grid reveal" data-delay="1">
-            <article>
-              <span class="start-number">01</span>
-              <h3>先试用</h3>
-              <p>克隆仓库，在本机用合成数据启动，先体验扫码、入库、领用和盘点流程。</p>
-              <a href="https://github.com/okoklabs/openlabstock#快速启动" target="_blank" rel="noreferrer">打开快速启动 <span aria-hidden="true">↗</span></a>
-            </article>
-            <article>
-              <span class="start-number">02</span>
-              <h3>正式部署</h3>
-              <p>单机可选 systemd 或 Docker；数据库和备份独立保存，升级前自动备份，失败可回滚。</p>
-              <a href="https://github.com/okoklabs/openlabstock/blob/main/DEPLOYMENT.md" target="_blank" rel="noreferrer">查看部署文档 <span aria-hidden="true">↗</span></a>
-            </article>
-            <article>
-              <span class="start-number">03</span>
-              <h3>参与贡献</h3>
-              <p>先阅读贡献规则和安全渠道。修复问题、补充文档和提出建议都欢迎，核心代码按公开流程维护。</p>
-              <a href="https://github.com/okoklabs/openlabstock/blob/main/CONTRIBUTING.md" target="_blank" rel="noreferrer">了解贡献方式 <span aria-hidden="true">↗</span></a>
-            </article>
+            <a class="deploy-source-link" href="https://github.com/okoklabs/openlabstock">在 GitHub 查看源代码</a>
           </div>
         </div>
       </section>
@@ -351,12 +314,11 @@
         <div class="section-shell final-inner reveal">
           <img src="assets/openlabstock-icon.png" alt="" width="64" height="64" />
           <p class="section-index">OPENLABSTOCK</p>
-          <h2 id="start-title">让下一次盘点，<br />从可信的日常记录开始。</h2>
-          <p>为需要认真管理库存，又不想把工作流变复杂的实验室而做。</p>
+          <h2 id="start-title">为课题组选择部署方式</h2>
+          <p>团队负责人可在 OKK Lab 申请开通。开通后，团队通过专属网址使用 OpenLabStock。</p>
           <div class="hero-actions final-actions">
-            <a class="button button-primary" href="#top">重新认识产品</a>
-            <a class="button button-secondary" href="#get-started">开始使用</a>
-            <a class="button button-secondary" href="https://github.com/okoklabs/openlabstock" target="_blank" rel="noreferrer">访问 GitHub <span aria-hidden="true">↗</span></a>
+            <a class="button button-primary" href="https://okklab.com/">了解 OKK Lab 云托管</a>
+            <a class="button button-secondary" href="https://github.com/okoklabs/openlabstock/blob/main/DEPLOYMENT.md">查看自部署指南</a>
           </div>
         </div>
       </section>
@@ -365,8 +327,7 @@
     <footer class="site-footer">
       <div class="section-shell footer-inner">
         <a class="brand footer-brand" href="#top"><img src="assets/openlabstock-icon.png" alt="" width="32" height="32" /><span>OpenLabStock</span></a>
-        <p>开源、透明、可自主部署的实验室耗材管理系统</p>
-        <a class="footer-link" href="https://github.com/okoklabs/openlabstock" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+        <p>开源实验室耗材管理系统</p>
         <span>© 2026 OpenLabStock</span>
       </div>
     </footer>

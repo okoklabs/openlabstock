@@ -73,6 +73,14 @@ export function createLoginAttemptLimiter({
   };
 }
 
+export function loginAccountAttemptKey(clientKey, username, scope = '') {
+  return JSON.stringify([
+    String(clientKey ?? ''),
+    String(scope ?? '').trim().toLowerCase(),
+    String(username ?? '').trim().toLowerCase(),
+  ]);
+}
+
 export function createLoginProtection({
   windowMs = 15 * 60_000,
   maxAccountAttempts = 8,

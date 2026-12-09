@@ -13,11 +13,13 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "packages/**"
       - "password.mjs"
       - "server.mjs"
       - "storage.mjs"
       - "src/server/**"
       - "scripts/backup.mjs"
+      - "scripts/instance-agent.mjs"
       - "scripts/reset-owner-password.mjs"
   pull_request:
     paths:
@@ -30,11 +32,13 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "packages/**"
       - "password.mjs"
       - "server.mjs"
       - "storage.mjs"
       - "src/server/**"
       - "scripts/backup.mjs"
+      - "scripts/instance-agent.mjs"
       - "scripts/reset-owner-password.mjs"
   workflow_dispatch:
 

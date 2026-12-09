@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "updatedAt": "2026-09-19",
+  "description": "SHA-256 fingerprints of reviewed findings already present in the public repository history. No matched content or personal data is stored here.",
+  "acknowledged": [
+    "D9A59DC6188E2573ED4549B288D8FB505E012566CB1338A0323C8A53FCC125D4",
+    "523679A0D641A2A840EE101DC544CEDE97AFEF01EEDD9BC2925362DD5B7A41B2"
+  ]
+}

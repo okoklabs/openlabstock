@@ -50,7 +50,7 @@
 
 1. 递增应用版本，同时更新 `public/sw.js` 的缓存版本。
 2. 图标内容变化时修改文件名版本，例如从 `v1` 改为 `v2`；旧文件可在后续版本清理。
-3. 运行 `pnpm run build`、`pnpm test` 和生产依赖审计。
+3. 运行 `corepack pnpm run build`、`corepack pnpm test` 和生产依赖审计。
 4. 验证 manifest 与 `sw.js` 返回 `no-cache`，版本化图标返回 `immutable`。
 5. 在 Android Chrome 与 iOS Safari 各执行一次安装、登录、刷新和版本更新。
 6. 断网后确认入库、出库和资料修改不会被后台排队；恢复网络后也不会自动产生流水。

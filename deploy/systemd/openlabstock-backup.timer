@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily OpenLabStock SQLite consistency backup
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+RandomizedDelaySec=15m
+AccuracySec=1m
+Unit=openlabstock-backup.service
+
+[Install]
+WantedBy=timers.target

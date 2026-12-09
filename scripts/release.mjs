@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { preparePublicArtifactTree } from './public-publish.mjs';
+import { assertDockerContextComplete } from './release-archive.mjs';
 import {
   AUDIT_MAX_AGE_MS,
   dependencyState,
@@ -15,34 +17,47 @@ import {
   repositoryState,
   verificationState,
 } from './verification-state.mjs';
+import { defaultReleasePaths, releaseArtifactNames, releaseBaseState, releaseTuple } from './release-version.mjs';
 
 const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const packageJsonPath = join(rootDir, 'package.json');
 const metadata = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
 const version = String(metadata.version ?? '');
-const versionMatch = /^(\d{4})\.(\d{1,2})\.(\d{1,2})-r(\d+)$/.exec(version);
-
-if (!versionMatch) {
+if (!releaseTuple(version) || !/^\d{4}\.\d{1,2}\.\d{1,2}-r[1-9]\d*$/.test(version)) {
   throw new Error(`package.json version must match YYYY.M.D-rN, got ${version || '(empty)'}`);
 }
 
-const [, year, month, day, revision] = versionMatch;
-const releaseTag = `${year}${month.padStart(2, '0')}${day.padStart(2, '0')}-r${revision}`;
+const artifactNames = releaseArtifactNames(version);
+const defaultPaths = defaultReleasePaths(rootDir, version);
+const releaseTag = artifactNames.releaseTag;
 const args = process.argv.slice(2).filter((argument) => argument !== '--');
 const outputArgIndex = args.indexOf('--output');
 const manifestArgIndex = args.indexOf('--manifest');
-const outputValue = outputArgIndex >= 0 ? args[outputArgIndex + 1] : `OpenLabStock-production-${releaseTag}.tar.gz`;
-const manifestValue = manifestArgIndex >= 0 ? args[manifestArgIndex + 1] : `OpenLabStock-production-${releaseTag}.manifest.txt`;
+const outputValue = outputArgIndex >= 0 ? args[outputArgIndex + 1] : defaultPaths.archivePath;
+const manifestValue = manifestArgIndex >= 0 ? args[manifestArgIndex + 1] : defaultPaths.manifestPath;
 if (!outputValue || outputValue.startsWith('--')) throw new Error('--output requires a file path');
-if (!manifestValue || manifestValue.startsWith('--')) throw new Error('--manifest requires a file path');
+if (manifestArgIndex >= 0 && (!manifestValue || manifestValue.startsWith('--'))) throw new Error('--manifest requires a file path');
 const outputPath = resolve(rootDir, outputValue);
 const manifestPath = resolve(rootDir, manifestValue);
+if (basename(outputPath) !== artifactNames.archiveName) {
+  throw new Error(`生产包文件名必须是 ${artifactNames.archiveName}；当前为 ${basename(outputPath)}`);
+}
+if (basename(manifestPath) !== artifactNames.manifestName) {
+  throw new Error(`manifest 文件名必须是 ${artifactNames.manifestName}；当前为 ${basename(manifestPath)}`);
+}
+
+function assertReleaseBase() {
+  const state = releaseBaseState(rootDir, version);
+  if (state.issues.length) throw new Error(state.issues.join(' '));
+}
 
 if (args.includes('--help') || args.includes('-h')) {
-  console.log('Usage: pnpm run release [--output path.tar.gz] [--manifest path.txt]');
+  console.log('Usage: corepack pnpm run release [--output path.tar.gz] [--manifest path.txt]');
   console.log(`Current package version: ${version}`);
   process.exit(0);
 }
+
+assertReleaseBase();
 
 if (existsSync(outputPath)) {
   throw new Error(`Release archive already exists: ${relative(rootDir, outputPath)}. Increment package.json version or choose a new --output path.`);
@@ -52,6 +67,11 @@ if (existsSync(manifestPath)) {
 }
 
 const releaseChecks = [
+  {
+    label: 'Naming',
+    script: 'scripts/check-naming.mjs',
+    fresh: () => false,
+  },
   {
     label: 'Public-boundary',
     script: 'scripts/check-public-boundary.mjs',
@@ -74,44 +94,37 @@ for (const checkDefinition of releaseChecks) {
 }
 
 const receipt = readVerificationReceipt(rootDir);
-if (!receipt) throw new Error('No verification receipt found. Run pnpm run verify before creating a release.');
+if (!receipt) throw new Error('No verification receipt found. Run corepack pnpm run verify before creating a release.');
 const currentVerification = verificationState(rootDir);
 const currentDependencies = dependencyState(rootDir);
 const currentLicenses = licenseState(rootDir);
-if (receipt.version !== version) throw new Error(`Verified version ${receipt.version ?? '(unknown)'} does not match package version ${version}. Run pnpm run verify again.`);
-if (receipt.node !== process.version) throw new Error(`Verified Node ${receipt.node ?? '(unknown)'} does not match ${process.version}. Run pnpm run verify again.`);
+if (receipt.version !== version) throw new Error(`Verified version ${receipt.version ?? '(unknown)'} does not match package version ${version}. Run corepack pnpm run verify again.`);
+if (receipt.node !== process.version) throw new Error(`Verified Node ${receipt.node ?? '(unknown)'} does not match ${process.version}. Run corepack pnpm run verify again.`);
 if (receipt.fingerprint !== currentVerification.fingerprint) {
-  throw new Error('Runtime, tests, dependencies, build output, or deployment files changed after verification. Run pnpm run verify again.');
+  throw new Error('Runtime, tests, dependencies, build output, or deployment files changed after verification. Run corepack pnpm run verify again.');
 }
-if (!evidenceIsFresh(receipt.licenses, currentLicenses)) {
-  throw new Error('License verification evidence is missing or stale. Run pnpm run verify again.');
-}
-if (!evidenceIsFresh(receipt.audit, currentDependencies, { maxAgeMs: AUDIT_MAX_AGE_MS, node: process.version })) {
-  throw new Error('Production dependency audit is missing, stale, or older than 24 hours. Run pnpm run verify again.');
-}
+if (!evidenceIsFresh(receipt.licenses, currentLicenses)) throw new Error('License verification evidence is missing or stale. Run corepack pnpm run verify again.');
+if (!evidenceIsFresh(receipt.audit, currentDependencies, { maxAgeMs: AUDIT_MAX_AGE_MS, node: process.version })) throw new Error('Production dependency audit is missing, stale, or older than 24 hours. Run corepack pnpm run verify again.');
 
 const allowedRoots = [
   '.dockerignore', '.env.docker.example', 'AGENTS.md', 'astro.config.mjs', 'compose.yaml',
   'CHANGELOG.md', 'CLA.md', 'CODE_OF_CONDUCT.md', 'COMMERCIAL.md', 'CONTRIBUTING.md', 'DEPLOYMENT.md',
-  'Dockerfile', 'GOVERNANCE.md', 'LICENSE', 'NOTICE', 'PRODUCT_REVIEW.md', 'README.md', 'ROADMAP.md',
+  'Dockerfile', 'GOVERNANCE.md', 'LICENSE', 'NOTICE', 'PRODUCT_REVIEW.md', 'README.md', 'README.en.md', 'ROADMAP.md',
   'SECURITY.md', 'SUPPORT.md', 'THIRD_PARTY_NOTICES.md', 'TODO.md', 'TRADEMARKS.md',
   'package.json', 'password.mjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'server.mjs', 'storage.mjs',
-  '.github', 'deploy', 'dist', 'docs', 'public', 'scripts', 'src', 'tests',
+  '.github', 'deploy', 'dist', 'docs', 'packages/contracts', 'packages/core', 'public', 'scripts', 'src', 'tests',
 ];
-
-// These paths contain instance-specific operations or private compliance data.
-// Keep them in the private operations repository; they must never enter a
-// distributable application archive even when the archive is built locally.
 const excludedReleasePaths = new Set([
-  'docs/DEPLOYMENT_OPERATIONS.md',
-  'docs/private',
+  'docs/private', 'docs/DEPLOYMENT_OPERATIONS.md', 'docs/INSTANCE_MANAGEMENT_AND_SCALE.md',
+  'deploy/postgres', 'src/storage', 'tests',
+  'scripts/benchmark-multitenant.mjs', 'scripts/migrate-sqlite-to-postgres.mjs',
+  'src/server/postgres-inventory-api.mjs', 'src/server/shared-postgres-handler.mjs',
+  'src/server/shared-postgres-runtime.mjs', 'src/server/supabase-context.mjs', 'src/server/supabase-team-access.mjs',
 ]);
-
 function isExcluded(relativePath) {
   const normalized = relativePath.replaceAll('\\', '/').replace(/\/$/, '');
   return [...excludedReleasePaths].some((excluded) => normalized === excluded || normalized.startsWith(`${excluded}/`));
 }
-
 function isForbidden(relativePath) {
   const normalized = relativePath.replaceAll('\\', '/');
   const segments = normalized.split('/');
@@ -141,58 +154,79 @@ function collectFiles(relativePath) {
 }
 
 const files = [...new Set(allowedRoots.flatMap(collectFiles))].sort();
-for (const excluded of excludedReleasePaths) {
-  if (files.some((entry) => entry === excluded || entry.startsWith(`${excluded}/`))) {
-    throw new Error(`Private path entered the release file list: ${excluded}`);
-  }
-}
+const sourceFingerprint = repositoryState(rootDir).fingerprint;
 const required = [
+  '.dockerignore', '.env.docker.example', 'Dockerfile', 'compose.yaml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
   'dist/index.html', 'server.mjs', 'storage.mjs', 'password.mjs', 'scripts/backup.mjs',
-  'scripts/reset-owner-password.mjs', 'package.json', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
+  'scripts/instance-agent.mjs', 'scripts/instance-registry.mjs', 'scripts/reset-owner-password.mjs', 'package.json', 'packages/contracts/package.json', 'packages/core/package.json', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
+  'README.md', 'DEPLOYMENT.md', 'AGENTS.md',
+  'deploy/openlabstock.sh', 'deploy/openlabstock.service', 'deploy/systemd/install-openlabstock.sh', 'deploy/systemd/update-openlabstock.sh',
+  'deploy/systemd/openlabstock-backup.service', 'deploy/systemd/openlabstock-backup.timer',
 ];
 for (const entry of required) {
   if (!files.includes(entry)) throw new Error(`Release file list is missing required entry: ${entry}`);
 }
 
-const tar = spawnSync('tar', ['-czf', outputPath, '-C', rootDir, '--files-from=-'], {
-  input: `${files.join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-});
-if (tar.error) throw tar.error;
-if (tar.status !== 0) throw new Error(`tar failed (${tar.status}): ${String(tar.stderr).trim()}`);
+mkdirSync(dirname(outputPath), { recursive: true });
+mkdirSync(dirname(manifestPath), { recursive: true });
 
-const listing = spawnSync('tar', ['-tzf', outputPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-if (listing.error) throw listing.error;
-if (listing.status !== 0) throw new Error(`tar listing failed (${listing.status}): ${String(listing.stderr).trim()}`);
-const archivedFiles = String(listing.stdout).split(/\r?\n/).filter(Boolean).sort();
-for (const entry of required) {
-  if (!archivedFiles.includes(entry)) throw new Error(`Archive is missing required entry: ${entry}`);
-}
-for (const entry of archivedFiles) {
-  if (isForbidden(entry)) throw new Error(`Archive contains a forbidden entry: ${entry}`);
-}
+const publicArtifact = preparePublicArtifactTree(files, { sourceRoot: rootDir });
+try {
+  const artifactFiles = publicArtifact.paths;
+  assertDockerContextComplete(artifactFiles, readFileSync(join(publicArtifact.root, 'Dockerfile'), 'utf8'));
+  const tar = spawnSync('tar', ['-czf', outputPath, '-C', publicArtifact.root, '--files-from=-'], {
+    input: `${artifactFiles.join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  if (tar.error) throw tar.error;
+  if (tar.status !== 0) throw new Error(`tar failed (${tar.status}): ${String(tar.stderr).trim()}`);
 
-const smoke = spawnSync(process.execPath, ['scripts/release-smoke.mjs', outputPath], {
-  cwd: rootDir,
-  encoding: 'utf8',
-  stdio: 'inherit',
-});
-if (smoke.error || smoke.status !== 0) {
+  const listing = spawnSync('tar', ['-tzf', outputPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (listing.error) throw listing.error;
+  if (listing.status !== 0) throw new Error(`tar listing failed (${listing.status}): ${String(listing.stderr).trim()}`);
+  const archivedFiles = String(listing.stdout).split(/\r?\n/).filter(Boolean).sort();
+  assertDockerContextComplete(archivedFiles, readFileSync(join(publicArtifact.root, 'Dockerfile'), 'utf8'));
+  for (const entry of required) {
+    if (!archivedFiles.includes(entry)) throw new Error(`Archive is missing required entry: ${entry}`);
+  }
+  for (const entry of archivedFiles) {
+    if (isForbidden(entry)) throw new Error(`Archive contains a forbidden entry: ${entry}`);
+  }
+
+  const smoke = spawnSync(process.execPath, ['scripts/release-smoke.mjs', outputPath], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    stdio: 'inherit',
+  });
+  if (smoke.error || smoke.status !== 0) {
+    if (existsSync(outputPath)) unlinkSync(outputPath);
+    if (smoke.error) throw smoke.error;
+    throw new Error(`Release smoke test failed (${smoke.status})`);
+  }
+  if (repositoryState(rootDir).fingerprint !== sourceFingerprint) {
+    unlinkSync(outputPath);
+    throw new Error('Repository files changed while the release archive was being created. Run verification and release again.');
+  }
+
+  const hash = createHash('sha256').update(readFileSync(outputPath)).digest('hex').toUpperCase();
+  const manifest = [
+    `package: ${metadata.name}`,
+    `version: ${version}`,
+    `release: ${releaseTag}`,
+    `archive: ${basename(outputPath)}`,
+    `sha256: ${hash}`,
+    `source-sha256: ${sourceFingerprint}`,
+    `entries: ${archivedFiles.length}`,
+    '',
+    ...archivedFiles,
+    '',
+  ].join('\n');
+  writeFileSync(manifestPath, manifest, 'utf8');
+  console.log(manifest);
+  console.log(`Release archive: ${outputPath}`);
+  console.log(`Release manifest: ${manifestPath}`);
+} catch (error) {
   if (existsSync(outputPath)) unlinkSync(outputPath);
-  if (smoke.error) throw smoke.error;
-  throw new Error(`Release smoke test failed (${smoke.status})`);
+  throw error;
+} finally {
+  publicArtifact.cleanup();
 }
-
-const hash = createHash('sha256').update(readFileSync(outputPath)).digest('hex').toUpperCase();
-const manifest = [
-  `package: ${metadata.name}`,
-  `version: ${version}`,
-  `release: ${releaseTag}`,
-  `archive: ${relative(rootDir, outputPath).replaceAll('\\', '/')}`,
-  `sha256: ${hash}`,
-  `entries: ${archivedFiles.length}`,
-  '',
-  ...archivedFiles,
-  '',
-].join('\n');
-writeFileSync(manifestPath, manifest, 'utf8');
-console.log(manifest);

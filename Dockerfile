@@ -2,20 +2,28 @@
 
 ARG NODE_IMAGE=node:24-bookworm-slim
 
-FROM ${NODE_IMAGE} AS build
+FROM ${NODE_IMAGE} AS dependencies
 WORKDIR /build
 ENV PNPM_HOME=/pnpm
 ENV PATH=${PNPM_HOME}:${PATH}
 
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN --mount=type=cache,id=openlabstock-pnpm,target=/pnpm/store \
-    pnpm config set store-dir /pnpm/store && \
-    pnpm install --frozen-lockfile
+COPY packages/contracts/package.json ./packages/contracts/package.json
+COPY packages/core/package.json ./packages/core/package.json
 
+FROM dependencies AS production-dependencies
+RUN --mount=type=cache,id=openlabstock-pnpm,target=/pnpm/store \
+    pnpm install --store-dir /pnpm/store --prod --frozen-lockfile --ignore-scripts
+
+FROM dependencies AS build
+RUN --mount=type=cache,id=openlabstock-pnpm,target=/pnpm/store \
+    pnpm install --store-dir /pnpm/store --frozen-lockfile
 COPY astro.config.mjs ./
 COPY public ./public
 COPY src ./src
+COPY packages/contracts ./packages/contracts
+COPY packages/core ./packages/core
 RUN pnpm run build
 
 FROM ${NODE_IMAGE} AS runtime
@@ -34,8 +42,11 @@ WORKDIR /app
 RUN install -d -o node -g node -m 700 /var/lib/openlabstock /var/backups/openlabstock
 
 COPY package.json password.mjs server.mjs storage.mjs ./
+COPY --from=production-dependencies /build/node_modules ./node_modules
 COPY scripts ./scripts
 COPY src/server ./src/server
+COPY packages/contracts ./packages/contracts
+COPY packages/core ./packages/core
 COPY --from=build /build/dist ./dist
 
 USER node

@@ -21,6 +21,7 @@ export function buildRecordPageUrl({
   scope = 'all',
   query = '',
   from = '',
+  to = '',
 } = {}) {
   const parameters = new URLSearchParams({
     mode: 'page',
@@ -30,6 +31,7 @@ export function buildRecordPageUrl({
   });
   if (query) parameters.set('q', query);
   if (from) parameters.set('from', from);
+  if (to) parameters.set('to', to);
   if (cursor) parameters.set('cursor', cursor);
   return `/api/transactions?${parameters}`;
 }
@@ -44,15 +46,17 @@ export function createRecordPageState({ pageSize = DEFAULT_RECORD_PAGE_SIZE, sco
     nextCursor: '',
     cursorHistory: [''],
     from: '',
+    to: '',
     page: 1,
     scope,
-    reset({ from = '', scope: nextScope = state.scope } = {}) {
+    reset({ from = '', to = '', scope: nextScope = state.scope } = {}) {
       state.items = [];
       state.total = 0;
       state.hasMore = false;
       state.nextCursor = '';
       state.cursorHistory = [''];
       state.from = from;
+      state.to = to;
       state.page = 1;
       state.scope = nextScope;
     },
