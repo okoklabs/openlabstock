@@ -1,0 +1,25 @@
+[Unit]
+Description=OpenLabStock SQLite consistency backup
+Requires=openlabstock.service
+After=openlabstock.service
+ConditionPathExists=/opt/openlabstock/scripts/backup.mjs
+RequiresMountsFor=/var/lib/openlabstock
+
+[Service]
+Type=oneshot
+User=openlabstock
+Group=openlabstock
+WorkingDirectory=/opt/openlabstock
+EnvironmentFile=-/etc/openlabstock/openlabstock.env
+ExecStart=/usr/bin/node /opt/openlabstock/scripts/backup.mjs
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/openlabstock
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
+LockPersonality=true
+

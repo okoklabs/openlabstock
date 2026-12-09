@@ -18,6 +18,7 @@ on:
       - "storage.mjs"
       - "src/server/**"
       - "scripts/backup.mjs"
+      - "scripts/instance-agent.mjs"
       - "scripts/reset-owner-password.mjs"
   pull_request:
     paths:
@@ -35,6 +36,7 @@ on:
       - "storage.mjs"
       - "src/server/**"
       - "scripts/backup.mjs"
+      - "scripts/instance-agent.mjs"
       - "scripts/reset-owner-password.mjs"
   workflow_dispatch:
 

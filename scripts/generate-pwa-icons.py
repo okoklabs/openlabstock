@@ -54,10 +54,10 @@ def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     regular = render(maskable=False)
     maskable = render(maskable=True)
-    save_resized(regular, 180, "labstock-180-v1.png")
-    save_resized(regular, 192, "labstock-192-v1.png")
-    save_resized(regular, 512, "labstock-512-v1.png")
-    save_resized(maskable, 512, "labstock-maskable-512-v1.png")
+    save_resized(regular, 180, "openlabstock-180-v1.png")
+    save_resized(regular, 192, "openlabstock-192-v1.png")
+    save_resized(regular, 512, "openlabstock-512-v1.png")
+    save_resized(maskable, 512, "openlabstock-maskable-512-v1.png")
 
 
 if __name__ == "__main__":

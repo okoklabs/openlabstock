@@ -2,13 +2,16 @@
 
 本文件只保存公共仓库当前 5-10 个可执行事项。超过一个迭代、需要多人协作或需要公开讨论的事项应转为 GitHub Issue；长期方向进入 [`ROADMAP.md`](./ROADMAP.md)，已发布变化进入 [`CHANGELOG.md`](./CHANGELOG.md)。
 
+## 发布后维护
+
+以下事项不阻塞本次代码冻结，但在对应环境具备后必须单独验收；它们不会作为“已完成”混入稳定版本声明。
+
 ## Now
 
-- [ ] `[PUBLIC]` 完成从公开预览转为 Stable 的产品门禁：复核代码与品牌权利链，在全新 Linux 环境完成安装、升级、备份、恢复和回滚演练，并完成真实手机专项验收。
-- [ ] `[PUBLIC]` 在合并首个外部版权性代码贡献前，专业复核并定稿个人 CLA，启用并测试 CLA Assistant 与相应分支规则；该事项不阻止公开预览、Issue、文档建议或普通用户按 AGPL 试用和部署。
+- [ ] `[PUBLIC]` 使用非维护者测试账号完成“协议修订后重新签署”、多提交者、CLA 服务权限撤销和 Dependabot 明确豁免验收；个人数据与截图只保存在私有合规记录。
 - [ ] `[PUBLIC]` 启用并测试 GitHub Private Vulnerability Reporting，补齐公开安全报告入口。
 - [ ] `[PUBLIC]` 配置并测试 `conduct@okoklabs.com` 后，移除行为准则中的待启用说明。
-- [ ] `[PUBLIC]` 在全新 Linux 环境从 GitHub Release 完成下载校验、安装、空库启动、旧库升级、备份、恢复和回滚演练。
+- [ ] `[PUBLIC]` 在全新 Linux 环境从本仓库完成安装、构建、空库启动、旧库升级、备份、恢复和回滚演练。
 - [ ] `[PUBLIC]` 在具备 Docker Engine 的 Linux 环境运行 `bash deploy/docker/openlabstock.sh smoke`，确认 Compose 不连接任何正式卷。
 
 ## Manual Verification

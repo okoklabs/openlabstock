@@ -20,4 +20,8 @@ test-results/
 .openlabstock-docs-verification.json
 .openlabstock-auto-verification.json
 .openlabstock-public-verification.json
+.sysulab-verification.json
+.sysulab-docs-verification.json
+handoffs/
+.release-*/
 TODO.private.md

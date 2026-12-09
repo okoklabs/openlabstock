@@ -1,0 +1,16 @@
+{
+  "name": "@openlabstock/core",
+  "version": "0.1.0",
+  "description": "Storage-independent OpenLabStock inventory rules and use cases",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "exports": {
+    "./application/inventory/quantity-import": "./src/application/inventory/quantity-import.mjs",
+    "./domain/inventory/expiry": "./src/domain/inventory/expiry.mjs",
+    "./domain/inventory/detail": "./src/domain/inventory/detail.mjs",
+    "./domain/materials/name": "./src/domain/materials/name.mjs"
+  }
+}

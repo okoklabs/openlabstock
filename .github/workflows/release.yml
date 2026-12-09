@@ -3,7 +3,7 @@ name: Publish Preview Release
 on:
   push:
     tags:
-      - '20*-r*'
+      - '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-r[1-9]*'
 
 permissions:
   contents: write
@@ -21,6 +21,7 @@ jobs:
       - name: Check out tagged source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install pnpm
@@ -47,8 +48,20 @@ jobs:
             exit 1
           }
 
+      - name: Verify tagged commit is on main
+        shell: bash
+        run: |
+          git show-ref --verify --quiet refs/remotes/origin/main || {
+            echo "Remote main reference is unavailable; refusing to publish a release." >&2
+            exit 1
+          }
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+            echo "Tag $GITHUB_REF_NAME does not point to a commit contained in main." >&2
+            exit 1
+          }
+
       - name: Verify and build release assets
-        run: pnpm run release:prepare
+        run: pnpm run verify && pnpm run release
 
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
@@ -63,17 +76,9 @@ jobs:
         run: |
           archive="OpenLabStock-production-${GITHUB_REF_NAME}.tar.gz"
           manifest="OpenLabStock-production-${GITHUB_REF_NAME}.manifest.txt"
-          cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
-          ## Public Preview
-
-          此版本用于公开试用和部署流程评估，尚未标记为 Stable。首次评估请使用合成数据；规划生产使用前请阅读仓库中的部署、备份、恢复和安全文档。
-
-          下载生产包时请同时下载 manifest，并在解压前核对其中的 SHA-256。
-
-          This is a public preview, not a stable release. Evaluate with synthetic data first and review the deployment, backup, restore, and security documentation before production use.
-          EOF
-          gh release create "$GITHUB_REF_NAME" "$archive" "$manifest" \
+          release_dir="../openlabstock-releases"
+          gh release create "$GITHUB_REF_NAME" "$release_dir/$archive" "$release_dir/$manifest" \
             --verify-tag \
             --prerelease \
             --title "OpenLabStock Public Preview ${GITHUB_REF_NAME}" \
-            --notes-file "$RUNNER_TEMP/release-notes.md"
+            --notes "Public preview. Download the manifest together with the archive and verify SHA-256 before deployment."
