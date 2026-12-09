@@ -116,7 +116,7 @@ const allowedRoots = [
 ];
 const excludedReleasePaths = new Set([
   'docs/private', 'docs/DEPLOYMENT_OPERATIONS.md', 'docs/INSTANCE_MANAGEMENT_AND_SCALE.md',
-  'deploy/postgres', 'src/storage', 'tests',
+  'deploy/postgres', 'tests',
   'scripts/benchmark-multitenant.mjs', 'scripts/migrate-sqlite-to-postgres.mjs',
   'src/server/postgres-inventory-api.mjs', 'src/server/shared-postgres-handler.mjs',
   'src/server/shared-postgres-runtime.mjs', 'src/server/supabase-context.mjs', 'src/server/supabase-team-access.mjs',
@@ -158,6 +158,8 @@ const sourceFingerprint = repositoryState(rootDir).fingerprint;
 const required = [
   '.dockerignore', '.env.docker.example', 'Dockerfile', 'compose.yaml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
   'dist/index.html', 'server.mjs', 'storage.mjs', 'password.mjs', 'scripts/backup.mjs',
+  'dist/warehouse/index.html', 'src/server/warehouse-terminal.mjs',
+  'src/server/warehouse-sync.mjs', 'src/storage/warehouse-sync.mjs',
   'scripts/instance-agent.mjs', 'scripts/instance-registry.mjs', 'scripts/reset-owner-password.mjs', 'package.json', 'packages/contracts/package.json', 'packages/core/package.json', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
   'README.md', 'DEPLOYMENT.md', 'AGENTS.md',
   'deploy/openlabstock.sh', 'deploy/openlabstock.service', 'deploy/systemd/install-openlabstock.sh', 'deploy/systemd/update-openlabstock.sh',

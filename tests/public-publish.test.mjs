@@ -222,11 +222,13 @@ test('public base refresh advances the remote-tracking ref instead of only FETCH
   }
 });
 
-test('public path scan blocks runtime data but permits example configuration and fixture credentials', async () => {
+test('public path scan blocks runtime data and browser results but permits example configuration and fixture credentials', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-public-publish-'));
   try {
     await mkdir(path.join(root, 'config'), { recursive: true });
     await mkdir(path.join(root, 'fixtures'), { recursive: true });
+    await mkdir(path.join(root, 'warehouse-review-results'), { recursive: true });
+    await writeFile(path.join(root, 'warehouse-review-results', '.last-run.json'), '{}\n');
     await writeFile(path.join(root, '.env.example'), 'PORT=4388\n');
     await writeFile(path.join(root, '.env.production'), 'PASSWORD=do-not-publish\n');
     await writeFile(path.join(root, 'config', 'safe.md'), 'Use https://user:secret@example.invalid/test only in a fixture.\n');
@@ -234,9 +236,10 @@ test('public path scan blocks runtime data but permits example configuration and
     await writeFile(path.join(root, 'fixtures', 'server.txt'), credentialUrl);
     const allowed = scanPublicPaths(root, ['.env.example', 'config/safe.md']);
     assert.deepEqual(allowed.blocked, []);
-    const blocked = scanPublicPaths(root, ['.env.production', 'fixtures/server.txt']);
+    const blocked = scanPublicPaths(root, ['.env.production', 'fixtures/server.txt', 'warehouse-review-results/.last-run.json']);
     assert.equal(blocked.blocked.some((entry) => entry.path === '.env.production'), true);
     assert.equal(blocked.blocked.some((entry) => entry.path === 'fixtures/server.txt'), true);
+    assert.equal(blocked.blocked.some((entry) => entry.path === 'warehouse-review-results/.last-run.json'), true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

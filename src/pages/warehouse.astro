@@ -13,7 +13,11 @@ import '../styles/warehouse.css';
   <body>
     <header class="warehouse-header">
       <strong>OpenLabStock</strong>
-      <a href="/">返回工作台</a>
+      <div class="header-actions">
+        <span id="sync-indicator" class="sync-indicator" hidden></span>
+        <a id="sync-review-link" href="/warehouse/?sync=1" hidden>同步详情</a>
+        <a href="/">返回工作台</a>
+      </div>
     </header>
     <main>
       <div class="intro">
@@ -22,12 +26,12 @@ import '../styles/warehouse.css';
       </div>
       <p id="notice" class="notice" role="status" aria-live="polite"></p>
       <section id="identify" aria-labelledby="identify-title" hidden>
-        <h2 id="identify-title">请扫个人码</h2>
+        <h2 id="identify-title">请刷卡或扫个人码</h2>
         <form id="badge-form" class="inline-form">
-          <label class="input-label">个人码<input id="badge" type="password" maxlength="36" autocomplete="off" aria-describedby="badge-help" required /></label>
+          <label class="input-label">个人码或卡号<input id="badge" type="password" maxlength="128" autocomplete="off" aria-describedby="badge-help" required /></label>
           <button type="submit" class="primary">识别成员</button>
         </form>
-        <p id="badge-help" class="hint">支持扫码枪，以及配置为键盘输入个人码的 NFC 读卡器。</p>
+        <p id="badge-help" class="hint">校园卡需预先绑定。也可用 Tab 切换到「使用账号密码」。</p>
         <details id="manual-login">
           <summary>使用账号密码</summary>
           <form id="login-form" class="login-form">
@@ -36,7 +40,7 @@ import '../styles/warehouse.css';
             <button type="submit" class="primary">开始登记</button>
           </form>
         </details>
-        <a id="badge-settings" class="low-link" href="/warehouse/?setup=1" hidden>管理个人码</a>
+        <a id="badge-settings" class="low-link" href="/warehouse/?setup=1" hidden>管理个人码与卡片</a>
       </section>
 
       <section id="register" aria-labelledby="register-title" hidden>
@@ -44,47 +48,99 @@ import '../styles/warehouse.css';
           <div><strong id="member-name"></strong><span id="member-group"></span></div>
           <button id="end-session" type="button">结束 / 换人</button>
         </div>
-        <fieldset class="directions">
+        <div class="registration-entry">
+        <fieldset class="directions" aria-describedby="direction-help">
           <legend>登记类型</legend>
-          <label><input type="radio" name="direction" value="out" checked /><span><ArrowUpFromLine size={18} aria-hidden="true" /> 出库</span></label>
-          <label><input type="radio" name="direction" value="in" /><span><ArrowDownToLine size={18} aria-hidden="true" /> 入库</span></label>
+          <label><input type="radio" name="direction" value="out" checked /><span><ArrowUpFromLine size={28} aria-hidden="true" /> 出库</span></label>
+          <label><input type="radio" name="direction" value="in" /><span><ArrowDownToLine size={28} aria-hidden="true" /> 入库</span></label>
         </fieldset>
+        <p id="direction-help" class="keyboard-help"><kbd>F2</kbd> 定位到登记类型，按方向键切换。<kbd>Tab</kbd> 切换字段。</p>
         <h2 id="register-title">添加物品</h2>
         <form id="scan-form" class="inline-form">
-          <label class="input-label">耗材码或库存单元码<input id="scan-text" type="text" maxlength="2048" autocomplete="off" spellcheck="false" /></label>
-          <button type="submit"><ScanLine size={18} aria-hidden="true" /> 添加标签</button>
+          <label class="input-label">扫码或查找物品<input id="scan-text" type="text" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="输入名称、规格或盒编号" aria-describedby="lookup-help" /></label>
+          <button type="submit"><ScanLine size={18} aria-hidden="true" /> 查找</button>
         </form>
-        <details id="manual-item">
-          <summary>手工查找物品</summary>
-          <form id="search-form" class="inline-form">
-            <label class="input-label">名称、规格或盒编号<input id="search-text" type="search" maxlength="120" autocomplete="off" /></label>
-            <button type="submit">查找</button>
-          </form>
-        </details>
-        <ul id="search-results" class="item-results" aria-label="可添加的物品" hidden></ul>
+        <p id="lookup-help" class="hint">扫标签直接添加。手工输入后按 <kbd>Enter</kbd> 查找。</p>
+        <div id="search-options" hidden>
+          <p class="keyboard-help">按上下方向键选物品，按 <kbd>Enter</kbd> 添加。</p>
+          <ul id="search-results" class="item-results" aria-label="可添加的物品"></ul>
+        </div>
+        </div>
         <form id="confirm-form">
           <div class="cart-heading"><h2>登记清单</h2><span id="cart-count">0 项</span></div>
-          <p id="cart-empty" class="hint">扫描标签或手工查找，物品会出现在这里。</p>
-          <ol id="cart"></ol>
+          <div class="cart-scroll">
+            <p id="cart-empty" class="hint">添加的物品会出现在这里。</p>
+            <ol id="cart"></ol>
+          </div>
+          <div class="confirmation">
           <div class="confirm-fields">
             <label class="input-label"><span id="counterparty-label">去向</span><input id="counterparty" maxlength="120" autocomplete="off" required /></label>
             <label class="input-label">备注（选填）<input id="note" maxlength="500" autocomplete="off" /></label>
           </div>
-          <button id="confirm" class="primary" type="submit" disabled>确认出库</button>
+          <div class="confirm-actions">
+            <button id="confirm" class="primary" type="submit" aria-describedby="confirm-help" disabled>确认出库</button>
+            <span id="confirm-help" class="keyboard-help">聚焦确认按钮后按空格提交。</span>
+          </div>
+          </div>
         </form>
       </section>
 
+      <dialog id="direction-dialog" aria-labelledby="direction-dialog-title">
+        <h2 id="direction-dialog-title">切换登记类型？</h2>
+        <p class="hint">保留物品和数量。已选的库存明细、来源或去向需要重新填写。</p>
+        <form method="dialog" class="actions">
+          <button value="cancel" autofocus>继续当前登记</button>
+          <button value="accept" class="primary">切换</button>
+        </form>
+      </dialog>
+
+      <section id="sync-review" aria-labelledby="sync-review-title" hidden>
+        <div class="cart-heading"><h2 id="sync-review-title">登记同步</h2><a href="/warehouse/">返回登记终端</a></div>
+        <p id="sync-review-summary" role="status"></p>
+        <p id="sync-last-success" class="hint"></p>
+        <div id="sync-conflict" class="credential-section" hidden>
+          <h3>需要复核的登记</h3>
+          <p id="sync-conflict-reason"></p>
+          <dl id="sync-conflict-details"></dl>
+          <form id="sync-retry-form">
+            <div class="sync-review-fields">
+              <label class="input-label">处理方式<select id="sync-review-action" aria-describedby="sync-retry-help"><option value="retry">重试原单</option><option value="reduce">减少登记数量</option><option value="void">作废整笔登记</option></select></label>
+              <label class="input-label" id="sync-quantity-field" hidden>应入账数量<input type="number" id="sync-review-quantity" min="0.001" step="0.001" inputmode="decimal" /></label>
+            </div>
+            <label class="input-label">复核说明<input id="sync-retry-note" maxlength="200" required aria-describedby="sync-retry-help" /></label>
+            <p id="sync-retry-help" class="hint">核对实物并在中心处理冲突原因后，重新提交这笔原登记。中心会重新校验库存。</p>
+            <div class="actions"><button id="sync-review-submit" class="primary" type="submit">重试原单</button></div>
+          </form>
+        </div>
+        <details id="sync-device-details" hidden>
+          <summary>设备编号</summary>
+          <p id="sync-device-identifiers" class="hint"></p>
+        </details>
+      </section>
+
       <section id="setup" aria-labelledby="setup-title" hidden>
-        <div class="cart-heading"><h2 id="setup-title">成员个人码</h2><a href="/warehouse/">打开登记终端</a></div>
-        <p>发放新码后，旧码立即失效。请把新码单独交给成员本人。</p>
+        <div class="cart-heading"><h2 id="setup-title">个人码与卡片</h2><a href="/warehouse/">打开登记终端</a></div>
+        <div class="input-label member-select"><label for="member-select">成员</label><select id="member-select" required></select></div>
+        <div class="credential-section">
+        <h3>已有校园卡 / NFC 卡</h3>
+        <p id="card-status" class="hint" aria-live="polite">先选择成员。</p>
+        <form id="card-form">
+          <label class="input-label">读取卡号<input id="card" type="password" maxlength="128" autocomplete="off" aria-describedby="card-help" required /></label>
+          <p id="card-help" class="hint">选中输入框后刷卡，再选择「保存绑定」。系统仅记录绑定关系，卡片内容保持原样。</p>
+          <div class="actions"><button id="bind-card" type="submit" class="primary" value="bind" disabled>保存绑定</button><button id="unbind-card" type="submit" value="unbind" formnovalidate disabled>解绑卡片</button></div>
+        </form>
+        </div>
+        <div class="credential-section">
+        <h3>个人二维码</h3>
+        <p class="hint">补发后旧码立即失效。请把新码单独交给成员本人。</p>
         <form id="issue-form">
-          <div class="input-label"><label for="member-select">成员</label><select id="member-select" required></select></div>
           <div class="actions"><button type="submit" class="primary" value="issue">发放或补发</button><button type="submit" value="revoke">吊销个人码</button></div>
         </form>
         <div id="issued" hidden>
           <canvas id="badge-qr" role="img" aria-label="成员个人二维码"></canvas>
           <p><code id="issued-code"></code></p>
           <button id="hide-badge" type="button">隐藏个人码</button>
+        </div>
         </div>
       </section>
     </main>

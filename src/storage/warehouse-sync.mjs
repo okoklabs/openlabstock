@@ -1,0 +1,190 @@
+// The wire schema carries current inventory and directory data only.
+const inventoryTables = [
+  ['materials', 'id,name,category,quantity,safety_stock,expiry_warning_days,unit,spec,tracking_mode,position_code_help,usage_context_help,active,updated_at', 'id'],
+  ['inventory_statuses', 'id,material_id,code,name,usable,terminal,active,sort_order', 'id'],
+  ['inventory_units', 'id,material_id,unit_type,label,position_code,capacity,expiry_date,note,active,created_at,updated_at', 'id'],
+  ['inventory_unit_balances', 'inventory_unit_id,status_id,access_scope,owner_user_id,position_code,quantity', 'inventory_unit_id,status_id,access_scope,owner_user_id,position_code'],
+];
+
+export function readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts = false) {
+  database.exec('BEGIN');
+  try {
+    if (afterOperation) {
+      const row = database.prepare('SELECT result FROM warehouse_sync_receipts WHERE device_id = ? AND operation_id = ?').get(deviceId, afterOperation);
+      if (!row || JSON.parse(row.result).state !== 'applied') return null;
+    }
+    return {
+      groups: database.prepare('SELECT id, name, is_default FROM groups ORDER BY id').all(),
+      members: database.prepare(includeAccounts
+        ? 'SELECT id, name, group_id, active, username FROM users ORDER BY id'
+        : 'SELECT id, name, group_id, active FROM users ORDER BY id').all(),
+      inventory: Object.fromEntries(inventoryTables.map(([table, columns, order]) => [
+        table, database.prepare(`SELECT ${columns} FROM ${table} ORDER BY ${order}`).all(),
+      ])),
+    };
+  } finally {
+    database.exec('ROLLBACK');
+  }
+}
+
+function applyWarehouseBaseline(database, baseline, initializingOwner) {
+  const defaultGroup = baseline.groups.find((group) => group.is_default === 1);
+  if (!defaultGroup || baseline.groups.filter((group) => group.is_default === 1).length !== 1) throw new Error('Invalid warehouse default group');
+  const existingGroups = database.prepare('SELECT id FROM groups').all();
+  const centerGroups = new Set(baseline.groups.map((group) => group.id));
+  // Free up names before applying renames, including two groups swapping names.
+  database.exec("UPDATE groups SET is_default = 0, name = hex(randomblob(16)) || ':' || id");
+  const saveGroup = database.prepare(`INSERT INTO groups (id, name, is_default) VALUES (?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET name = excluded.name, is_default = excluded.is_default`);
+  for (const group of baseline.groups) saveGroup.run(group.id, group.name, group.is_default);
+
+  const ownerId = database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get().value;
+  const members = new Map(baseline.members.map((member) => [member.id, member]));
+  const saveMember = database.prepare('UPDATE users SET name = ?, group_id = ?, active = ? WHERE id = ?');
+  const removeSessions = database.prepare('DELETE FROM sessions WHERE user_id = ?');
+  for (const user of database.prepare('SELECT id, name, group_id, active FROM users').all()) {
+    const member = members.get(user.id);
+    const groupId = member?.group_id ?? defaultGroup.id;
+    if (!centerGroups.has(groupId)) throw new Error('Invalid warehouse member group');
+    const active = user.id === ownerId ? 1 : member?.active ?? 0;
+    if (user.id !== initializingOwner && (!active || groupId !== user.group_id)) removeSessions.run(user.id);
+    saveMember.run(member?.name ?? user.name, groupId, active, user.id);
+  }
+  const removeGroup = database.prepare('DELETE FROM groups WHERE id = ?');
+  for (const group of existingGroups) if (!centerGroups.has(group.id)) removeGroup.run(group.id);
+
+  for (const [table] of inventoryTables.toReversed()) database.exec(`DELETE FROM ${table}`);
+  for (const [table, columns] of inventoryTables) {
+    const fields = columns.split(',');
+    const insert = database.prepare(`INSERT INTO ${table} (${columns}) VALUES (${fields.map(() => '?').join(',')})`);
+    for (const row of baseline.inventory[table]) insert.run(...fields.map((field) => row[field]));
+  }
+}
+
+export function migrateWarehouseSync(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS warehouse_sync_outbox (
+      sequence INTEGER PRIMARY KEY,
+      operation_id TEXT NOT NULL UNIQUE,
+      payload TEXT NOT NULL,
+      local_transaction_ids TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'applied', 'conflict')),
+      result TEXT
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS warehouse_sync_outbox_ready ON warehouse_sync_outbox(sequence) WHERE state <> 'applied';
+    CREATE TABLE IF NOT EXISTS warehouse_sync_reviews (
+      operation_id TEXT NOT NULL REFERENCES warehouse_sync_outbox(operation_id),
+      attempt INTEGER NOT NULL,
+      decision TEXT NOT NULL,
+      PRIMARY KEY (operation_id, attempt)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS warehouse_sync_receipts (
+      device_id TEXT NOT NULL,
+      operation_id TEXT NOT NULL,
+      input_hash TEXT NOT NULL,
+      result TEXT NOT NULL,
+      PRIMARY KEY (device_id, operation_id)
+    ) STRICT;
+  `);
+}
+
+export function warehouseSyncReader(database) {
+  return {
+    head: () => database.prepare(`SELECT operation_id AS operationId, payload, state, result,
+      local_transaction_ids AS localTransactionIds,
+      (SELECT decision FROM warehouse_sync_reviews WHERE operation_id = outbox.operation_id
+        AND attempt = coalesce(json_extract(outbox.result, '$.attempt'), 0) + 1) AS review
+      FROM warehouse_sync_outbox AS outbox WHERE state <> 'applied' ORDER BY sequence LIMIT 1`).get(),
+    counts: () => database.prepare(`SELECT CASE WHEN state = 'applied' AND json_extract(result, '$.review.action') = 'void'
+      THEN 'voided' ELSE state END AS state, COUNT(*) AS count
+      FROM warehouse_sync_outbox GROUP BY 1`).all(),
+    lastOperation: () => database.prepare(`SELECT operation_id AS id
+      FROM warehouse_sync_outbox WHERE state = 'applied' ORDER BY sequence DESC LIMIT 1`).get()?.id ?? '',
+    lastSyncAt: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_last_success'").get()?.value ?? null,
+    canReviewAdjustments: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value === '1',
+    baselineRevision: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_baseline'").get()?.value ?? '',
+    readBaseline: (deviceId, afterOperation, includeAccounts) => readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts),
+    binding: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_binding'").get()?.value,
+    settings: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_settings'").get()?.value,
+    canInitialize: () => Boolean(database.prepare(`SELECT
+      NOT EXISTS (SELECT 1 FROM transactions) AND NOT EXISTS (SELECT 1 FROM inventory_events)
+      AND NOT EXISTS (SELECT 1 FROM materials) AND (SELECT count(*) FROM users) = 1 AS ready`).get().ready),
+    isLocalSetupOwner: (id) => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_local_owner'").get()?.value === id,
+  };
+}
+
+export function warehouseSyncWriter(database, clearSnapshot) {
+  return {
+    ...warehouseSyncReader(database),
+    bind: (binding) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_binding', ?)").run(binding),
+    saveSettings: (config) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_settings', ?)").run(JSON.stringify(config)),
+    initialize(revision, baseline, localOwner, password) {
+      applyWarehouseBaseline(database, baseline, localOwner);
+      insertBaselineMembers(database, baseline.members, password);
+      const save = database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+      save.run('warehouse_sync_baseline', revision);
+      save.run('warehouse_sync_local_owner', localOwner);
+      clearSnapshot();
+    },
+    enqueue: (operation, localTransactionIds) => database.prepare(`INSERT INTO warehouse_sync_outbox
+      (operation_id, payload, local_transaction_ids) VALUES (?, ?, ?)`)
+      .run(operation.operationId, JSON.stringify(operation), JSON.stringify(localTransactionIds)),
+    acknowledge: (operationId, receipt) => database.prepare(`UPDATE warehouse_sync_outbox SET state = ?, result = ?
+      WHERE operation_id = ? AND state = 'pending'`).run(receipt.state, JSON.stringify(receipt), operationId),
+    retryConflict: (operationId) => database.prepare(`UPDATE warehouse_sync_outbox SET state = 'pending'
+      WHERE operation_id = ? AND state = 'conflict'`).run(operationId),
+    saveReview: (operationId, attempt, review) => database.prepare(`INSERT INTO warehouse_sync_reviews
+      (operation_id, attempt, decision) VALUES (?, ?, ?)`).run(operationId, attempt, JSON.stringify(review)),
+    markSyncSuccess: (time) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_last_success', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(time),
+    markReviewCapability: (version) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_review_version', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(version === 1 ? '1' : '0'),
+    applyBaseline(afterOperation, revision, baseline) {
+      const reader = warehouseSyncReader(database);
+      if (reader.head() || reader.lastOperation() !== afterOperation) return;
+      if (reader.baselineRevision() === revision) return;
+      applyWarehouseBaseline(database, baseline);
+      database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_baseline', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(revision);
+      clearSnapshot();
+    },
+    findReceipt: (deviceId, operationId) => database.prepare(`SELECT input_hash AS inputHash, result
+      FROM warehouse_sync_receipts WHERE device_id = ? AND operation_id = ?`).get(deviceId, operationId),
+    saveReceipt: (deviceId, operationId, inputHash, receipt) => database.prepare(`INSERT INTO warehouse_sync_receipts
+      (device_id, operation_id, input_hash, result) VALUES (?, ?, ?, ?)`)
+      .run(deviceId, operationId, inputHash, JSON.stringify(receipt)),
+    updateReceipt: (deviceId, operationId, receipt) => database.prepare(`UPDATE warehouse_sync_receipts SET result = ?
+      WHERE device_id = ? AND operation_id = ?`).run(JSON.stringify(receipt), deviceId, operationId),
+    async applyBatch(apply) {
+      database.exec('SAVEPOINT warehouse_sync_batch');
+      try {
+        const result = await apply();
+        database.exec('RELEASE warehouse_sync_batch');
+        return result;
+      } catch (error) {
+        database.exec('ROLLBACK TO warehouse_sync_batch');
+        database.exec('RELEASE warehouse_sync_batch');
+        clearSnapshot();
+        throw error;
+      }
+    },
+  };
+}
+
+function insertBaselineMembers(database, members, { salt, passwordHash }) {
+  const occupied = new Set(database.prepare('SELECT username FROM users').all().map(({ username }) => username.toLowerCase()));
+  const reserved = new Set(members.map(({ username }) => username.toLowerCase()));
+  const insert = database.prepare(`INSERT INTO users (id, username, name, role, group_id, active, salt, password_hash)
+    VALUES (?, ?, ?, 'member', ?, ?, ?, ?)`);
+  for (const member of members) {
+    let username = member.username;
+    if (occupied.has(username.toLowerCase())) {
+      const prefix = `member-${member.id.slice(0, 8)}`;
+      username = prefix;
+      let suffix = 2;
+      while (occupied.has(username) || reserved.has(username)) username = `${prefix}-${suffix++}`;
+    }
+    occupied.add(username.toLowerCase());
+    insert.run(member.id, username, member.name, member.group_id, member.active, salt, passwordHash);
+  }
+}

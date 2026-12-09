@@ -27,8 +27,8 @@ test('self-hosted Dockerfile inputs are present in the public release path set',
     'packages/core/package.json', 'packages/core/src/domain/materials/name.mjs',
     'astro.config.mjs', 'password.mjs', 'server.mjs', 'storage.mjs', 'scripts/backup.mjs',
     'public/manifest.webmanifest', 'src/pages/index.astro',
-    'src/server/transaction-read.mjs', 'dist/index.html',
+    'src/server/transaction-read.mjs', 'src/storage/warehouse-sync.mjs', 'dist/index.html',
   ];
   assert.doesNotThrow(() => assertDockerContextComplete(sourceEntries, dockerfile));
-  assert.doesNotMatch(dockerfile, /COPY\s+src\/storage\s/u);
+  assert.match(dockerfile, /^COPY src\/storage \.\/src\/storage$/mu);
 });

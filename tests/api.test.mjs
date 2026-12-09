@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer as createHttpServer } from 'node:http';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -91,7 +92,7 @@ async function startServer(origin, serverDataDir = dataDir, extraEnv = {}) {
 }
 
 async function stopServer(processHandle) {
-  if (!processHandle || processHandle.exitCode !== null) return;
+  if (!processHandle || processHandle.exitCode !== null || processHandle.signalCode !== null) return;
   const exited = new Promise((resolve) => processHandle.once('exit', resolve));
   processHandle.kill();
   await exited;
@@ -342,6 +343,15 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     const owner = await login('admin', 'admin123', origin);
     const member = await login('student', 'demo123', origin);
     const user = (await request('/api/bootstrap', { session: member, origin })).payload.user;
+    const ownerId = (await request('/api/bootstrap', { session: owner, origin })).payload.user.id;
+    const card = '0001280475';
+    const manageCard = (body, session = owner) => request('/api/warehouse/card', { body, session, origin, method: 'POST' });
+    const bind = { userId: user.id, action: 'bind', card };
+    assert.equal((await manageCard(bind, member)).response.status, 403);
+    assert.equal((await manageCard({ ...bind, card: Number(card) })).response.status, 400);
+    assert.deepEqual((await manageCard(bind)).payload, { cardBound: true });
+    assert.equal((await manageCard({ ...bind, userId: ownerId })).response.status, 409);
+    assert.equal((await call('identify', { code: card.slice(3) })).response.status, 401);
     const setup = { userId: user.id, action: 'issue' };
     const manage = (body, session = owner) => request('/api/warehouse/badge', { body, session, origin, method: 'POST' });
     assert.equal((await manage(setup, member)).response.status, 403);
@@ -354,7 +364,7 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
       assert.equal(result.payload.name, user.name);
       assert.ok(result.payload.group);
     };
-    await identify({ code: issued.payload.code });
+    await identify({ code: card });
     assert.equal((await request('/api/bootstrap', { session: kiosk, origin })).response.status, 401);
     assert.equal((await call('members')).response.status, 403);
     const before = (await request('/api/bootstrap', { session: owner, origin })).payload;
@@ -396,6 +406,8 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     await stopServer(process);
     process = await startServer(origin, warehouseDataDir, { WAREHOUSE_TERMINAL: '1' });
     assert.equal((await call('register', batch)).response.status, 401);
+    await identify({ code: card });
+    assert.equal((await call('touch', {})).response.status, 200);
     await identify({ code: issued.payload.code });
     assert.deepEqual((await call('register', batch)).payload, results[0].payload);
     assert.equal((await call(label(`material=${basic.id}`))).payload.items[0].quantity, basic.quantity - 1);
@@ -407,9 +419,350 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     await identify({ code: replacement.payload.code });
     assert.equal((await manage({ ...setup, action: 'revoke' })).response.status, 200);
     assert.equal((await call('touch', {})).response.status, 401);
+
+    await identify({ code: card });
+    const newCard = '00D2-B3-99';
+    assert.deepEqual((await manageCard({ ...bind, card: newCard })).payload, { cardBound: true });
+    assert.equal((await call('touch', {})).response.status, 401);
+    assert.equal((await call('identify', { code: card })).response.status, 401);
+    await identify({ code: newCard });
+    assert.deepEqual((await manageCard({ userId: user.id, action: 'unbind' })).payload, { cardBound: false });
+    assert.equal((await call('touch', {})).response.status, 401);
+    assert.equal((await call('identify', { code: newCard })).response.status, 401);
+    assert.equal((await manageCard(bind)).response.status, 200);
+    await identify({ code: card });
+    const audit = await request('/api/audit-logs?mode=export&type=user', { session: owner, origin });
+    assert.match(JSON.stringify(audit.payload), /warehouse\.card_bind/);
+    assert.doesNotMatch(JSON.stringify(audit.payload), /0001280475|00D2-B3-99/);
+    const disable = await request(`/api/users/${user.id}/status`, { method: 'PATCH', session: owner, origin, body: { active: false } });
+    assert.equal(disable.response.status, 200);
+    assert.equal((await call('touch', {})).response.status, 401);
+    assert.equal((await call('identify', { code: card })).response.status, 401);
   } finally {
     await stopServer(process);
     await rm(warehouseDataDir, { recursive: true, force: true });
+  }
+});
+
+test('所有者在界面配对并初始化空白登记机，断线登记后自动补传', async () => {
+  const centerOrigin = `http://127.0.0.1:${await freePort()}`;
+  const terminalOrigin = `http://127.0.0.1:${await freePort()}`;
+  const centerDir = await mkdtemp(path.join(os.tmpdir(), 'ols-ui-center-'));
+  const terminalDir = await mkdtemp(path.join(os.tmpdir(), 'ols-ui-terminal-'));
+  const env = { NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1', INITIAL_ADMIN_PASSWORD: 'test-terminal-password' };
+  const settings = '/api/warehouse-sync/settings';
+  let center;
+  let terminal;
+  const send = (origin, session, pathname, body, requestHeaders = {}) => request(pathname, {
+    origin, session, requestHeaders, method: body ? 'POST' : 'GET', body,
+  });
+  try {
+    center = await startServer(centerOrigin, centerDir);
+    terminal = await startServer(terminalOrigin, terminalDir, env);
+    const centerOwner = await login('admin', 'admin123', centerOrigin);
+    const centerMember = await login('student', 'demo123', centerOrigin);
+    const terminalOwner = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, terminalOrigin);
+    assert.equal((await send(centerOrigin, centerMember, settings)).response.status, 403);
+    assert.equal((await send(terminalOrigin, terminalOwner, settings, undefined, { 'X-Forwarded-For': '127.0.0.1' })).response.status, 403);
+    assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.canInitialize, true);
+    const pairCode = await send(centerOrigin, centerOwner, settings, { action: 'pairing-code', origin: centerOrigin });
+    assert.equal(pairCode.response.status, 200, JSON.stringify(pairCode.payload));
+    assert.match(pairCode.payload.code, /^OLS1\./);
+    const { code } = pairCode.payload;
+    assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code: 'invalid' })).response.status, 400);
+    const invalidToken = JSON.parse(Buffer.from(code.slice(5), 'base64url').toString());
+    invalidToken.token = 'f'.repeat(64);
+    const invalidCode = `OLS1.${Buffer.from(JSON.stringify(invalidToken)).toString('base64url')}`;
+    assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code: invalidCode })).response.status, 400);
+    assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code }, { Origin: 'https://other.example' })).response.status, 403);
+    assert.ok((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code })).payload.materials > 0);
+    assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.configured, false);
+    const paired = await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code });
+    assert.equal(paired.response.status, 200, JSON.stringify(paired.payload));
+    const centerData = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
+    const terminalData = (await send(terminalOrigin, terminalOwner, '/api/bootstrap')).payload;
+    assert.equal(terminalData.warehouseSettings, 'terminal');
+    assert.equal(terminalData.transactionTotal, 0);
+    assert.deepEqual(terminalData.materials.map(({ id }) => id).sort(), centerData.materials.map(({ id }) => id).sort());
+    assert.equal((await send(terminalOrigin, {}, '/api/login', { username: 'student', password: 'demo123' })).response.status, 401);
+    const member = terminalData.members.find(({ username }) => username === 'student');
+    const reset = await send(terminalOrigin, terminalOwner, `/api/users/${member.id}/reset-password`, { newPassword: 'offline-member-password' });
+    assert.equal(reset.response.status, 200, JSON.stringify(reset.payload));
+    const memberSession = await login('student', 'offline-member-password', terminalOrigin);
+    assert.equal((await send(terminalOrigin, memberSession, settings)).response.status, 403);
+
+    await stopServer(center);
+    const material = terminalData.materials.find(({ trackingMode, quantity }) => trackingMode === 'quantity' && quantity > 1);
+    const added = await send(terminalOrigin, memberSession, '/api/transactions', {
+      type: 'out', materialId: material.id, quantity: 1, counterparty: '离线试点',
+    }, { 'X-Request-Id': randomUUID() });
+    assert.equal(added.response.status, 201, JSON.stringify(added.payload));
+    assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code })).response.status, 409);
+    const status = (await send(terminalOrigin, terminalOwner, settings)).payload;
+    assert.equal(status.pending, 1);
+    assert.equal(status.origin, centerOrigin);
+    assert.ok(!JSON.stringify(status).includes(code) && !Object.hasOwn(status, 'token'));
+    await stopServer(terminal);
+    terminal = await startServer(terminalOrigin, terminalDir, env);
+    assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.pending, 1);
+    center = await startServer(centerOrigin, centerDir);
+    assert.equal((await send(centerOrigin, centerOwner, settings)).payload.configured, true);
+    for (let attempt = 0; attempt < 60; attempt++) {
+      if ((await send(terminalOrigin, terminalOwner, settings)).payload.pending === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.pending, 0);
+    const updated = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
+    assert.equal(updated.materials.find(({ id }) => id === material.id).quantity, material.quantity - 1);
+    assert.equal(updated.transactionTotal, centerData.transactionTotal + 1);
+  } finally {
+    await Promise.all([stopServer(center), stopServer(terminal)]);
+    await Promise.all([centerDir, terminalDir].map((dir) => rm(dir, { recursive: true, force: true })));
+  }
+});
+
+test('两仓补传隔离余额，断线重启和丢回执防重，冲突保留原单并回滚整批', async () => {
+  const children = [];
+  const directories = [];
+  let relay;
+  const directory = async () => {
+    const value = await mkdtemp(path.join(os.tmpdir(), 'ols-sync-test-'));
+    directories.push(value);
+    return value;
+  };
+  const launch = async (origin, dir, env) => {
+    const child = await startServer(origin, dir, env);
+    children.push(child);
+    return child;
+  };
+  const getOrigin = async () => `http://127.0.0.1:${await freePort()}`;
+  const poll = async (probe, expectation) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (expectation(await probe())) return;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.fail(`Unexpected sync status: ${JSON.stringify(await probe())}`);
+  };
+  try {
+    const templateDir = await directory();
+    const templateOrigin = await getOrigin();
+    const template = await launch(templateOrigin, templateDir, {});
+    const templateOwner = await login('admin', 'admin123', templateOrigin);
+    const setup = (pathname, body) => request(pathname, { origin: templateOrigin, session: templateOwner, method: body ? 'POST' : 'GET', body });
+    const tracked = await setup('/api/materials', { name: '补传测试库存批次', category: '测试', unit: '盒', trackingMode: 'tracked' });
+    assert.equal(tracked.response.status, 201);
+    const trackedId = tracked.payload.material.id;
+    const statuses = (await setup(`/api/inventory-units?materialId=${trackedId}`)).payload.statuses;
+    const statusId = statuses.find((item) => item.code === 'new').id;
+    const unit = await setup('/api/inventory-units', {
+      materialId: trackedId, unitType: 'lot', label: '补传批次一', balances: [{ statusId, accessScope: 'shared', quantity: 1 }],
+    });
+    assert.equal(unit.response.status, 201);
+    await stopServer(template);
+    const fixture = new DatabaseSync(path.join(templateDir, 'labstock.sqlite'), { readOnly: true });
+    const student = fixture.prepare("SELECT id, group_id FROM users WHERE username = 'student'").get();
+    const [first, second] = fixture.prepare('SELECT id, quantity FROM materials WHERE active = 1 AND quantity > 3 LIMIT 2').all();
+    const seeded = [];
+    try {
+      for (let index = 0; index < 4; index += 1) {
+        const dir = await directory();
+        await backup(fixture, path.join(dir, 'labstock.sqlite'));
+        seeded.push(dir);
+      }
+    } finally { fixture.close(); }
+
+    const [receiverA, receiverB, terminalA, terminalB] = await Promise.all(seeded.map(getOrigin));
+    let dropped = 0;
+    let delivered = 0;
+    let allowBaseline = false;
+    let pauseUploads = false;
+    let holdBaseline;
+    relay = createHttpServer(async (incoming, outgoing) => {
+      try {
+        const upload = incoming.method === 'POST';
+        if (upload ? pauseUploads : !allowBaseline) return outgoing.writeHead(503).end();
+        const chunks = [];
+        for await (const chunk of incoming) chunks.push(chunk);
+        const upstream = await fetch(`${receiverA}${incoming.url}`, {
+          method: incoming.method, body: upload ? Buffer.concat(chunks) : undefined,
+          headers: { 'Content-Type': 'application/json', Authorization: incoming.headers.authorization },
+        });
+        const body = await upstream.text();
+        if (!upload && upstream.ok && holdBaseline) await holdBaseline();
+        if (upload && upstream.ok && dropped === 0) {
+          dropped += 1;
+          return outgoing.destroy();
+        }
+        if (upload && upstream.ok) delivered += 1;
+        outgoing.writeHead(upstream.status, { 'Content-Type': 'application/json' });
+        outgoing.end(body);
+      } catch { outgoing.writeHead(503).end(); }
+    });
+    await new Promise((resolve) => relay.listen(0, '127.0.0.1', resolve));
+    const relayOrigin = `http://127.0.0.1:${relay.address().port}`;
+    const scope = (id) => ({ WAREHOUSE_SYNC_WAREHOUSE_ID: `warehouse-${id}`, WAREHOUSE_SYNC_DEVICE_ID: `terminal-${id}`, WAREHOUSE_SYNC_TOKEN: randomBytes(32).toString('hex') });
+    const a = scope('a');
+    const b = scope('b');
+    const terminalEnv = (settings, origin) => ({ ...settings, WAREHOUSE_TERMINAL: '1', WAREHOUSE_SYNC_MODE: 'terminal', WAREHOUSE_SYNC_URL: origin });
+    const receiverEnv = (settings) => ({ ...settings, WAREHOUSE_SYNC_MODE: 'receiver' });
+    const firstTerminal = await launch(terminalA, seeded[2], terminalEnv(a, relayOrigin));
+    await launch(terminalB, seeded[3], { ...terminalEnv(b, receiverB), WAREHOUSE_TERMINAL: '0' });
+    const ownerA = await login('admin', 'admin123', terminalA);
+    const ownerB = await login('admin', 'admin123', terminalB);
+    const status = async (origin, session) => (await request('/api/warehouse/sync-status', { origin, session })).payload;
+    const register = async (origin) => {
+      const session = { cookie: '' };
+      const identity = await request('/api/warehouse/identify', { origin, session, method: 'POST', body: { username: 'student', password: 'demo123' } });
+      assert.equal(identity.response.status, 200);
+      return (batch) => request('/api/warehouse/register', { origin, session, method: 'POST', body: batch, requestHeaders: { 'X-Warehouse-Session': identity.payload.sessionId } });
+    };
+    const batch = (...lines) => ({ requestId: randomUUID(), type: 'out', counterparty: '补传测试', note: '', lines });
+    const material = ({ id }, quantity) => ({ id, kind: 'material', quantity });
+    let putA = await register(terminalA);
+    const firstBatch = batch(material(first, 1));
+    assert.equal((await putA(batch(material(first, 1), material(second, second.quantity + 1)))).response.status, 409);
+    assert.equal((await putA(firstBatch)).response.status, 201);
+    assert.equal((await putA(firstBatch)).response.status, 200);
+    const direct = (origin, session, pathname, body, id = randomUUID()) => request(pathname, {
+      origin, session, method: 'POST', body, requestHeaders: { 'X-Request-Id': id },
+    });
+    const ordinary = (origin, session, body, id) => direct(origin, session, '/api/transactions', { materialId: first.id, ...body }, id);
+    assert.equal((await ordinary(terminalB, ownerB, { type: 'out', quantity: 2 })).response.status, 201);
+    assert.equal((await request('/api/warehouse/status', { origin: terminalB })).response.status, 404);
+    const adminInbound = { type: 'in', quantity: 3, note: '管理员手填单' };
+    const inboundId = randomUUID();
+    const inbound = await ordinary(terminalA, ownerA, adminInbound, inboundId);
+    assert.equal(inbound.response.status, 201, JSON.stringify(inbound.payload));
+    assert.equal((await ordinary(terminalA, ownerA, { ...adminInbound, quantity: 2 }, inboundId)).response.status, 409);
+    assert.equal((await ordinary(terminalA, ownerA, { type: 'out', quantity: 2 })).response.status, 201);
+    assert.equal((await direct(terminalA, ownerA, '/api/transactions', { type: 'in', quantity: 1, materialName: '离线新建档案' })).response.status, 400);
+    assert.equal((await direct(terminalA, ownerA, '/api/materials', { name: '离线新建档案' })).response.status, 403);
+    const unitPath = `/api/inventory-units/${unit.payload.unit.id}/operation`;
+    const unitOut = { operation: 'out', quantity: 1, fromStatusId: statusId, fromAccessScope: 'shared' };
+    const unitOutId = randomUUID();
+    const checkedOut = await direct(terminalA, ownerA, unitPath, unitOut, unitOutId);
+    assert.equal(checkedOut.response.status, 200, JSON.stringify(checkedOut.payload));
+    const repeated = await direct(terminalA, ownerA, unitPath, unitOut, unitOutId);
+    assert.equal(repeated.payload.transaction.id, checkedOut.payload.transaction.id);
+    assert.equal((await direct(terminalA, ownerA, unitPath, unitOut)).response.status, 409);
+    assert.equal((await direct(terminalA, ownerA, unitPath, { operation: 'in', quantity: 1, toStatusId: statusId, toAccessScope: 'shared' })).response.status, 200);
+    const used = await direct(terminalA, ownerA, unitPath, { ...unitOut, operation: 'use' });
+    assert.equal(used.response.status, 200, JSON.stringify(used.payload));
+    assert.equal(used.payload.inventoryEvent.eventType, 'use');
+    assert.equal((await status(terminalA, ownerA)).pending, 6);
+    assert.equal((await status(terminalB, ownerB)).pending, 1);
+    assert.equal((await request('/api/warehouse/sync-status', { origin: terminalA })).response.status, 403);
+    await stopServer(firstTerminal);
+    await launch(terminalA, seeded[2], terminalEnv(a, relayOrigin));
+    assert.equal((await ordinary(terminalA, ownerA, adminInbound, inboundId)).payload.transaction.id, inbound.payload.transaction.id);
+    assert.equal((await status(terminalA, ownerA)).pending, 6);
+
+    await launch(receiverB, seeded[1], receiverEnv(b));
+    await launch(receiverA, seeded[0], receiverEnv(a));
+    await poll(() => status(terminalA, ownerA), (value) => value.applied === 6);
+    await poll(() => status(terminalB, ownerB), (value) => value.applied === 1);
+    assert.equal(dropped, 1);
+    assert.equal(delivered, 6);
+
+    const centerA = await login('admin', 'admin123', receiverA);
+    const centerB = await login('admin', 'admin123', receiverB);
+    const read = async (origin, session, item) => (await request('/api/bootstrap', { origin, session })).payload.materials.find(({ id }) => id === item.id).quantity;
+    assert.equal(await read(receiverA, centerA, first), first.quantity);
+    const centerMovements = (await request('/api/transactions?mode=export', { origin: receiverA, session: centerA })).payload.transactions;
+    assert.deepEqual(centerMovements.filter((entry) => entry.note === adminInbound.note).map((entry) => entry.userId), [inbound.payload.transaction.userId]);
+    const centerUnit = (await request(`/api/inventory-units?materialId=${trackedId}`, { origin: receiverA, session: centerA })).payload.units[0];
+    assert.deepEqual(centerUnit.balances.map(({ statusId, quantity }) => [statusId, quantity]), [[used.payload.inventoryEvent.toStatusId, 1]]);
+    assert.equal(await read(receiverB, centerB, first), first.quantity - 2);
+
+    const uploaded = { operationId: randomUUID(), warehouseId: a.WAREHOUSE_SYNC_WAREHOUSE_ID, deviceId: a.WAREHOUSE_SYNC_DEVICE_ID,
+      memberId: student.id, groupId: student.group_id, occurredAt: new Date().toISOString(), batch: batch(material(first, 1)) };
+    const receive = (body, token) => request('/api/warehouse-sync/receive', { origin: receiverA, method: 'POST', body, requestHeaders: { Authorization: `Bearer ${token}` } });
+    assert.equal((await receive(uploaded, b.WAREHOUSE_SYNC_TOKEN)).response.status, 401);
+    assert.equal((await receive({ ...uploaded, warehouseId: b.WAREHOUSE_SYNC_WAREHOUSE_ID }, a.WAREHOUSE_SYNC_TOKEN)).response.status, 403);
+    assert.equal((await receive({ ...uploaded, groupId: randomUUID() }, a.WAREHOUSE_SYNC_TOKEN)).payload.state, 'conflict');
+    assert.equal((await receive(uploaded, a.WAREHOUSE_SYNC_TOKEN)).response.status, 409);
+
+    assert.equal((await request('/api/transactions', { origin: receiverA, session: centerA, method: 'POST', body: { materialId: second.id, quantity: second.quantity, type: 'out' } })).response.status, 201);
+    putA = await register(terminalA);
+    assert.equal((await putA(batch(material(first, 1), material(second, 1)))).response.status, 201);
+    assert.equal((await putA(batch(material(first, 1)))).response.status, 201);
+    await poll(() => status(terminalA, ownerA), (value) => value.conflict === 1 && value.pending === 1);
+    assert.match((await status(terminalA, ownerA)).blocked.reason, /库存不足/);
+    assert.equal(await read(receiverA, centerA, first), first.quantity);
+    assert.equal(await read(receiverA, centerA, second), 0);
+    assert.equal(await read(receiverB, centerB, first), first.quantity - 2);
+
+    const blocked = (await status(terminalA, ownerA)).blocked;
+    assert.equal(blocked.lines.length, 2);
+    assert.equal(blocked.lines[1].balance, 0);
+    const retry = (session, body) => request('/api/warehouse/sync-retry', { origin: terminalA, session, method: 'POST', body });
+    const retryInput = { operationId: blocked.operationId, attempt: blocked.attempt, note: '中心补货后核对原单' };
+    assert.equal((await retry(await login('student', 'demo123', terminalA), retryInput)).response.status, 403);
+    assert.equal((await retry(ownerA, { ...retryInput, attempt: blocked.attempt + 1 })).response.status, 409);
+    assert.equal((await retry(ownerA, { ...retryInput, note: '' })).response.status, 400);
+    const centerTransaction = (body) => request('/api/transactions', { origin: receiverA, session: centerA, method: 'POST', body });
+    assert.equal((await centerTransaction({ materialId: second.id, quantity: 2, type: 'in' })).response.status, 201);
+    assert.equal((await retry(ownerA, retryInput)).response.status, 200);
+    assert.equal((await retry(ownerA, retryInput)).response.status, 409);
+    await poll(() => status(terminalA, ownerA), (value) => value.applied === 8 && !value.conflict && !value.pending);
+    assert.equal(await read(receiverA, centerA, first), first.quantity - 2);
+    assert.equal(await read(receiverA, centerA, second), 1);
+    const audit = await request('/api/audit-logs?mode=export', { origin: terminalA, session: ownerA });
+    assert.match(JSON.stringify(audit.payload), /warehouse\.sync_retry/);
+    assert.match(JSON.stringify(audit.payload), /中心补货后核对原单/);
+
+    const baselineUrl = `/api/warehouse-sync/baseline?warehouseId=${a.WAREHOUSE_SYNC_WAREHOUSE_ID}&deviceId=${a.WAREHOUSE_SYNC_DEVICE_ID}`;
+    const readBaseline = (query, token) => request(query, { origin: receiverA, requestHeaders: { Authorization: `Bearer ${token}` } });
+    assert.equal((await readBaseline(baselineUrl, b.WAREHOUSE_SYNC_TOKEN)).response.status, 401);
+    assert.equal((await readBaseline(baselineUrl.replace('warehouse-a', 'warehouse-b'), a.WAREHOUSE_SYNC_TOKEN)).response.status, 403);
+    assert.equal((await readBaseline(`${baselineUrl}&afterOperation=${randomUUID()}`, a.WAREHOUSE_SYNC_TOKEN)).response.status, 409);
+    const baseline = await readBaseline(baselineUrl, a.WAREHOUSE_SYNC_TOKEN);
+    assert.equal(baseline.response.status, 200);
+    assert.deepEqual(Object.keys(baseline.payload.baseline.members[0]).sort(), ['active', 'group_id', 'id', 'name']);
+
+    const created = await request('/api/materials', { origin: receiverA, session: centerA, method: 'POST', body: { name: '中心新耗材', category: '测试', unit: '个' } });
+    assert.equal(created.response.status, 201);
+    const localRecordsBeforePull = (await request('/api/bootstrap', { origin: terminalA, session: ownerA })).payload.transactionTotal;
+    assert.equal((await request('/api/warehouse/card', { origin: terminalA, session: ownerA, method: 'POST', body: { action: 'bind', userId: student.id, card: '0004152' } })).response.status, 200);
+    const centerGroup = await request('/api/groups', { origin: receiverA, session: centerA, method: 'POST', body: { name: '中心更新组' } });
+    assert.equal(centerGroup.response.status, 201);
+    let releaseBaseline;
+    let capturedBaseline = false;
+    holdBaseline = () => {
+      capturedBaseline = true;
+      return new Promise((resolve) => { releaseBaseline = resolve; });
+    };
+    allowBaseline = true;
+    await poll(async () => capturedBaseline, Boolean);
+    pauseUploads = true;
+    const beforeConcurrent = await read(terminalA, ownerA, first);
+    assert.equal((await putA(batch(material(first, 1)))).response.status, 201);
+    allowBaseline = false;
+    holdBaseline = undefined;
+    releaseBaseline();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(await read(terminalA, ownerA, first), beforeConcurrent - 1);
+    assert.equal((await status(terminalA, ownerA)).pending, 1);
+    pauseUploads = false;
+    await poll(() => status(terminalA, ownerA), (value) => value.applied === 9);
+    const memberUpdate = await request(`/api/users/${student.id}`, { origin: receiverA, session: centerA, method: 'PATCH',
+      body: { username: 'student', name: '本地同步成员', groupId: centerGroup.payload.group.id, role: 'member' } });
+    assert.equal(memberUpdate.response.status, 200);
+    allowBaseline = true;
+    await poll(() => read(terminalA, ownerA, second), (quantity) => quantity === 1);
+    assert.equal(await read(terminalA, ownerA, created.payload.material), 0);
+    assert.equal(await read(terminalA, ownerA, first), first.quantity - 3);
+    assert.equal(await read(receiverB, centerB, first), first.quantity - 2);
+    assert.equal((await request('/api/bootstrap', { origin: terminalA, session: ownerA })).payload.transactionTotal, localRecordsBeforePull + 1);
+    assert.equal((await putA(batch(material(first, 1)))).response.status, 401);
+    const identityAfterPull = await request('/api/warehouse/identify', { origin: terminalA, session: { cookie: '' }, method: 'POST', body: { code: '0004152' } });
+    assert.equal(identityAfterPull.response.status, 200);
+    assert.equal(identityAfterPull.payload.name, '本地同步成员');
+    assert.equal(identityAfterPull.payload.group, '中心更新组');
+  } finally {
+    await Promise.all(children.map(stopServer));
+    if (relay) await new Promise((resolve) => { relay.close(resolve); relay.closeAllConnections(); });
+    for (const dir of directories) await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -595,6 +948,7 @@ test('版本 16 的耗材表会自动补齐独立临期提醒天数', async () =
     const materialCountBefore = database.prepare('SELECT COUNT(*) AS count FROM materials').get().count;
     database.exec(`
       ALTER TABLE materials DROP COLUMN expiry_warning_days;
+      DROP TABLE warehouse_cards;
       UPDATE metadata SET value = '16' WHERE key = 'schema_version';
     `);
     database.close();
@@ -604,6 +958,7 @@ test('版本 16 的耗材表会自动补齐独立临期提醒天数', async () =
     database = new DatabaseSync(databasePath, { readOnly: true });
     assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, String(CURRENT_SCHEMA_VERSION));
     assert.ok(database.prepare('PRAGMA table_info(materials)').all().some((column) => column.name === 'expiry_warning_days'));
+    assert.ok(database.prepare('SELECT name FROM sqlite_master WHERE name = ?').get('warehouse_cards'));
     assert.equal(database.prepare('SELECT COUNT(*) AS count FROM materials').get().count, materialCountBefore);
     assert.deepEqual(database.prepare('SELECT id, name, quantity FROM materials WHERE id = ?').get(materialBefore.id), materialBefore);
     assert.equal(database.prepare('SELECT expiry_warning_days FROM materials WHERE id = ?').get(materialBefore.id).expiry_warning_days, 30);
