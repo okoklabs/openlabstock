@@ -45,6 +45,7 @@ COPY package.json password.mjs server.mjs storage.mjs ./
 COPY --from=production-dependencies /build/node_modules ./node_modules
 COPY scripts ./scripts
 COPY src/server ./src/server
+COPY src/storage ./src/storage
 COPY packages/contracts ./packages/contracts
 COPY packages/core ./packages/core
 COPY --from=build /build/dist ./dist
