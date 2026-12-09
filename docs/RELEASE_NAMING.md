@@ -24,7 +24,7 @@
 | Docker Hub/GHCR 镜像 | `ghcr.io/okoklabs/openlabstock:YYYYMMDD-rN` | `ghcr.io/okoklabs/openlabstock:20260919-r1` | 公开镜像（如未来启用） |
 | 代码交接包 | `openlabstock-handoff-YYYYMMDDTHHMMSSZ.tar.gz` | `openlabstock-handoff-20260919T120000Z.tar.gz` | AI/维护者接手，使用 UTC 时间戳避免覆盖 |
 | SQLite 业务备份 | `openlabstock-database-YYYYMMDDTHHMMSSmmmZ.sqlite` 及同名 `.json` | `openlabstock-database-20260919T120000000Z.sqlite` | 运行数据恢复，不进入源码或 handoff |
-| 数据库结构版本 | 非负整数 | `17` | 迁移协议，不等同于应用版本 |
+| 数据库结构版本 | 非负整数 | `18` | 迁移协议，不等同于应用版本 |
 | CLA 文本版本 | `Individual CLA v1.0` | `v1.0` | 法律文本版本，不等同于应用发布版本 |
 | 实例标识 | `[a-z0-9-]` 稳定名称 | `example-lab-prod` | 区分部署实例，不随应用发布变化 |
 

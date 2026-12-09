@@ -17,6 +17,7 @@
 
 - **OKK Lab 云托管**。OKK Lab 为课题组托管 OpenLabStock，负责服务器部署和日常运行。团队负责人可申请开通，开通后通过团队专属网址使用。[了解 OKK Lab 云托管](https://okklab.com/)
 - **自行部署**。OpenLabStock 采用 AGPL-3.0-only 许可证。可在自己的服务器上运行并管理数据。[查看自部署指南](./DEPLOYMENT.md)
+- **Windows 仓库电脑**。从 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 下载 Windows x64 便携 ZIP，完整解压后双击 `Start OpenLabStock.cmd`。在本机断网时，成员仍可扫码或手工登记出入库。[仓库登记指南](./docs/WAREHOUSE_TERMINAL.md)
 
 ![OpenLabStock 产品封面：普通耗材按数量，高价值或可复用物品按单件](./docs/assets/openlabstock-readme-hero-v2.png)
 

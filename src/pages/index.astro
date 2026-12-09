@@ -498,11 +498,14 @@ import '../styles/team-workspace.css';
       .field-heading label { margin: 0; }
       .field-inline-action { min-height: 32px; padding: 0 10px; border: 0; border-radius: 16px; color: var(--primary); background: transparent; font-size: 12px; font-weight: 700; }
       .scanner-modal { width: min(620px, 100%); }
+      .scanner-code-form { display: grid; gap: 6px; margin: 16px 0; }
+      .scanner-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
       .scanner-viewport { position: relative; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 8px; color: white; background: #17201c; }
       .scanner-viewport video { width: 100%; height: 100%; display: block; object-fit: cover; }
       .scanner-placeholder { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; color: #d6ded9; text-align: center; }
       .scanner-placeholder p { max-width: 360px; margin: 0; font-size: 12px; line-height: 1.6; }
       .scanner-viewport.camera-active .scanner-placeholder { display: none; }
+      .scanner-modal[data-keyboard-first] .scanner-viewport:not(.camera-active) { display: none; }
       .scanner-guide { position: absolute; top: 50%; left: 50%; width: min(58%, 260px); aspect-ratio: 1; border: 2px solid rgba(255,255,255,.9); border-radius: 8px; box-shadow: 0 0 0 999px rgba(0,0,0,.22); transform: translate(-50%, -50%); pointer-events: none; }
       .scanner-viewport:not(.camera-active) .scanner-guide { display: none; }
       .scanner-status { min-height: 21px; margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
@@ -1338,7 +1341,7 @@ import '../styles/team-workspace.css';
           <button class="nav-item" type="button" data-view-target="members"><Users size={17} />成员管理</button>
         </nav>
         <div class="nav-label" style="margin-top:24px">系统</div>
-        <nav class="nav"><button class="nav-item" type="button" data-view-target="audit" data-system-admin-only><History size={17} />系统审计</button><button class="nav-item" type="button" data-open-settings><Settings size={17} />系统设置</button></nav>
+        <nav class="nav"><a class="nav-item" href="/warehouse/" data-warehouse-link hidden><ScanLine size={17} />仓库登记</a><button class="nav-item" type="button" data-view-target="audit" data-system-admin-only><History size={17} />系统审计</button><button class="nav-item" type="button" data-open-settings><Settings size={17} />系统设置</button></nav>
         <div class="sidebar-spacer"></div>
         <div class="sidebar-note"><strong>库存提醒</strong><span data-sidebar-stock-note>正在读取库存状态。</span></div>
         <div class="sidebar-version" title="当前系统版本">版本 <span data-app-version>正在读取</span></div>
@@ -1449,6 +1452,14 @@ import '../styles/team-workspace.css';
             <button class="segment" type="button" data-scan-transaction-type="in" aria-pressed="false"><ArrowDownToLine size={14} /> 入库</button>
             <button class="segment active" type="button" data-scan-transaction-type="out" aria-pressed="true"><ArrowUpFromLine size={14} /> 领用 / 使用</button>
           </div>
+          <form class="field scanner-code-form" data-scanner-code-form data-standalone-only>
+            <label for="scanner-code">耗材码或库存单元码</label>
+            <div class="scanner-code-row">
+              <input id="scanner-code" type="text" required maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="scanner-code-hint" />
+              <button class="button primary" type="submit">查找</button>
+            </div>
+            <span class="field-hint" id="scanner-code-hint">用扫码枪扫标签，或粘贴标签链接后按 Enter。</span>
+          </form>
           <div class="scanner-viewport" data-scanner-viewport>
             <video data-scanner-video muted playsinline></video>
             <div class="scanner-placeholder">

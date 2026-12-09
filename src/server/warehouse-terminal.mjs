@@ -1,0 +1,216 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { parseCookies } from './http-input.mjs';
+import { inventoryTargetFromQrText, materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
+import { balancesForUnit, inventoryUnitDisplayLabel, statusesForMaterial } from '../../packages/core/src/domain/inventory/detail.mjs';
+
+const cookieName = 'openlabstock_warehouse';
+const idleMs = 2 * 60_000;
+const lifetimeMs = 15 * 60_000;
+const maxLines = 50;
+const badgePattern = /^OLS1[A-F0-9]{32}$/;
+const digest = (value) => createHash('sha256').update(value).digest('hex');
+const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+
+function sessionCookie(token, age) {
+  return { 'Set-Cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api/warehouse; Max-Age=${age}` };
+}
+
+function itemCatalog(store, user) {
+  const materials = new Map(store.materials.filter((item) => item.active).map((item) => [item.id, item]));
+  const items = [...materials.values()].map(({ id, name, spec, unit, trackingMode, quantity }) => ({
+    id, name, spec, unit, kind: trackingMode === 'quantity' ? 'material' : 'tracked-material', quantity,
+  }));
+  for (const entry of store.inventoryUnits) {
+    const material = materials.get(entry.materialId);
+    if (!entry.active || !material) continue;
+    const statuses = statusesForMaterial(store, material.id);
+    const eligibleStatuses = new Map(statuses.filter((status) => status.usable && !status.terminal).map((status) => [status.id, status]));
+    const choices = balancesForUnit(store, entry.id).flatMap((balance) => {
+      const status = eligibleStatuses.get(balance.statusId);
+      if (!status || balance.quantity <= 0 || (balance.accessScope !== 'shared' && balance.ownerUserId !== user.id)) return [];
+      return [{
+        statusId: status.id, statusName: status.name, accessScope: balance.accessScope,
+        positionCode: balance.positionCode, quantity: balance.quantity,
+      }];
+    });
+    items.push({
+      id: entry.id, materialId: material.id, kind: 'unit', name: material.name,
+      spec: inventoryUnitDisplayLabel(entry), unit: material.unit, choices,
+      statuses: [...eligibleStatuses.values()].map(({ id, name }) => ({ id, name })),
+    });
+  }
+  return items;
+}
+
+export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, getSession, checkPassword, register, audit }) {
+  const sessions = new Map();
+
+  function identify(view, request) {
+    const token = parseCookies(request.headers.cookie)[cookieName];
+    if (!token || !/^[a-f0-9]{64}$/.test(token)) return {};
+    const key = digest(token);
+    const session = sessions.get(key);
+    if (!session) return {};
+    const now = Date.now();
+    const user = view.readActiveUser(session.userId);
+    const badgeIsCurrent = !session.badgeHash || view.findWarehouseBadge(session.badgeHash)?.user_id === session.userId;
+    if (!user || !badgeIsCurrent || now >= Math.min(session.idleUntil, session.expiresAt)) {
+      sessions.delete(key);
+      return { key };
+    }
+    return { key, session, user };
+  }
+
+  function requireIdentity(view, request, extend = false) {
+    const identity = identify(view, request);
+    if (!identity.user || request.headers['x-warehouse-session'] !== identity.session.id) {
+      throw failure(401, '本次登记已结束，请重新识别。');
+    }
+    if (extend) identity.session.idleUntil = Math.min(Date.now() + idleMs, identity.session.expiresAt);
+    return identity;
+  }
+
+  function displayIdentity(view, user, session) {
+    return {
+      sessionId: session.id, name: user.name, group: view.readGroup(user.groupId)?.name ?? '',
+      expiresInMs: Math.max(0, Math.min(session.idleUntil, session.expiresAt) - Date.now()),
+    };
+  }
+
+  function requireAdmin(view, request) {
+    const session = getSession(request);
+    const actor = session && view.readActiveUser(session.userId);
+    if (actor?.role !== 'admin') throw failure(403, '请先在工作台以管理员身份登录。');
+    return actor;
+  }
+
+  async function handle(request, response, url, view) {
+    const route = `${request.method} ${url.pathname}`;
+    switch (route) {
+      case 'GET /api/warehouse/status': {
+        // A refreshed shared terminal always starts at the identification screen.
+        return sendJson(response, 200, { enabled: true, idleMs });
+      }
+      case 'GET /api/warehouse/members': {
+        requireAdmin(view, request);
+        const store = await readStore();
+        const members = store.users.filter((user) => user.active).map(({ id, name, username }) => ({ id, name, username }));
+        return sendJson(response, 200, { members });
+      }
+      case 'POST /api/warehouse/badge': {
+        const actor = requireAdmin(view, request);
+        const input = await readJsonBody(request);
+        const target = view.readActiveUser(String(input?.userId ?? ''));
+        if (!target) throw failure(404, '请选择启用中的成员。');
+        const revoke = input.action === 'revoke';
+        if (!revoke && input.action !== 'issue') throw failure(400, '请选择发放或吊销个人码。');
+        const code = revoke ? '' : `OLS1${randomBytes(16).toString('hex').toUpperCase()}`;
+        if (revoke) view.revokeWarehouseBadge(target.id);
+        else view.setWarehouseBadge(target.id, digest(code));
+        await audit(request, actor, target, revoke);
+        return sendJson(response, 200, { code });
+      }
+      case 'POST /api/warehouse/identify': {
+        const previous = identify(view, request);
+        if (previous.key) sessions.delete(previous.key);
+        const input = await readJsonBody(request);
+        const badge = typeof input?.code === 'string' ? input.code.trim().toUpperCase() : '';
+        const badgeHash = badgePattern.test(badge) ? digest(badge) : '';
+        const badgeUserId = badgeHash && view.findWarehouseBadge(badgeHash)?.user_id;
+        const user = typeof input?.code === 'string'
+          ? (badgeUserId && view.readActiveUser(badgeUserId))
+          : checkPassword(view, request, input);
+        if (!user) return sendJson(response, 401, { error: '个人码无效或账号密码不正确，请重试。' }, sessionCookie('', 0));
+        const now = Date.now();
+        for (const [key, session] of sessions) if (Math.min(session.idleUntil, session.expiresAt) <= now) sessions.delete(key);
+        if (sessions.size >= 64) throw failure(429, '登记会话过多，请稍后再试。');
+        const token = randomBytes(32).toString('hex');
+        const session = { id: randomBytes(16).toString('hex'), userId: user.id, badgeHash, idleUntil: now + idleMs, expiresAt: now + lifetimeMs };
+        sessions.set(digest(token), session);
+        return sendJson(response, 200, displayIdentity(view, user, session), sessionCookie(token, lifetimeMs / 1000));
+      }
+      case 'POST /api/warehouse/end': {
+        const { key, session } = identify(view, request);
+        if (session && request.headers['x-warehouse-session'] === session.id) {
+          sessions.delete(key);
+          return sendJson(response, 200, { ok: true }, sessionCookie('', 0));
+        }
+        return sendJson(response, 200, { ok: true });
+      }
+      case 'POST /api/warehouse/touch': {
+        const { session, user } = requireIdentity(view, request, true);
+        return sendJson(response, 200, displayIdentity(view, user, session));
+      }
+      case 'GET /api/warehouse/items': {
+        const { user } = requireIdentity(view, request);
+        const catalog = itemCatalog(await readStore(), user);
+        const code = url.searchParams.get('code');
+        if (code !== null) {
+          const target = code.length <= 2048 && inventoryTargetFromQrText(code);
+          const match = target && catalog.find((item) => item.id === target.id.toLowerCase()
+            && (target.type === 'unit' ? item.kind === 'unit' : item.kind !== 'unit'));
+          if (!target) throw failure(400, '请扫描耗材或库存单元标签。');
+          if (!match) throw failure(404, '本机找不到此标签。它可能已归档或属于其他仓库。');
+          if (match.kind === 'tracked-material') return sendJson(response, 200, { items: catalog.filter((item) => item.materialId === match.id).slice(0, 30) });
+          return sendJson(response, 200, { items: [match] });
+        }
+        const query = (url.searchParams.get('q') ?? '').trim().slice(0, 120).toLowerCase();
+        const items = catalog.filter((item) => item.kind !== 'tracked-material'
+          && (!query || `${item.name} ${item.spec}`.toLowerCase().includes(query))).slice(0, 30);
+        return sendJson(response, 200, { items });
+      }
+      case 'POST /api/warehouse/register': {
+        const { user } = requireIdentity(view, request, true);
+        const input = await readJsonBody(request);
+        const batch = normalizeBatch(input);
+        const hash = digest(JSON.stringify(batch));
+        const previous = view.findWarehouseReceipt(user.id, batch.requestId);
+        if (previous) {
+          if (previous.input_hash !== hash) throw failure(409, '此登记编号已用于不同的清单，请重新开始。');
+          return sendJson(response, 200, JSON.parse(previous.result));
+        }
+        const transactionIds = [];
+        const member = { ...user, role: 'member', isOwner: false };
+        for (const line of batch.lines) {
+          const transactionId = await register(view, member, batch, line);
+          transactionIds.push(transactionId);
+        }
+        const receipt = { count: transactionIds.length, transactionIds };
+        view.saveWarehouseReceipt(user.id, batch.requestId, hash, JSON.stringify(receipt));
+        return sendJson(response, 201, receipt);
+      }
+      default:
+        return sendJson(response, 404, { error: '登记终端接口不存在。' });
+    }
+  }
+
+  return {
+    handle,
+    clear: () => sessions.clear(),
+    clearMember(userId) {
+      for (const [key, session] of sessions) if (session.userId === userId) sessions.delete(key);
+    },
+  };
+}
+
+function normalizeBatch(input) {
+  const { requestId, type, counterparty, note, lines } = input ?? {};
+  if (typeof requestId !== 'string' || !materialIdPattern.test(requestId) || !['in', 'out'].includes(type)) throw failure(400, '登记批次或类型无效。');
+  if (!Array.isArray(lines) || !lines.length || lines.length > maxLines) throw failure(400, '一次请登记 1 至 50 项物品。');
+  if (typeof counterparty !== 'string' || !counterparty.trim() || counterparty.length > 120) throw failure(400, '请填写来源或去向，最多 120 字。');
+  if (typeof note !== 'string' || note.length > 500) throw failure(400, '备注最多 500 字。');
+  const seen = new Set();
+  const cleanLines = lines.map((line) => {
+    if (!line || typeof line.id !== 'string' || !materialIdPattern.test(line.id) || !['material', 'unit'].includes(line.kind)
+      || typeof line.quantity !== 'number' || !Number.isFinite(line.quantity) || line.quantity <= 0) throw failure(400, '请检查物品与数量。');
+    const id = line.id.toLowerCase();
+    if (seen.has(id)) throw failure(400, '同一标签只登记一行，请调整该行数量。');
+    seen.add(id);
+    if (line.kind === 'material') return { id, kind: line.kind, quantity: line.quantity };
+    if (typeof line.statusId !== 'string' || !materialIdPattern.test(line.statusId)
+      || typeof line.positionCode !== 'string' || line.positionCode.length > 60
+      || !['shared', 'user'].includes(line.accessScope)) throw failure(400, '请选择库存单元状态与范围。');
+    return { id, kind: line.kind, quantity: line.quantity, statusId: line.statusId, positionCode: line.positionCode, accessScope: line.accessScope };
+  });
+  return { requestId: requestId.toLowerCase(), type, counterparty: counterparty.trim(), note: note.trim(), lines: cleanLines };
+}

@@ -28,6 +28,7 @@ import {
 } from './packages/core/src/domain/inventory/detail.mjs';
 import { normalizeInstanceId, readLatestBackupStatus } from './src/server/instance-health.mjs';
 import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejectOversizedBody, responseCanWrite } from './src/server/http-input.mjs';
+import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const packageMetadata = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
@@ -57,6 +58,7 @@ const loginProtection = createLoginProtection({
 // 组内账号保持易用，不强制字符组合；公网部署仍拒绝过短密码。
 const minimumPasswordLength = 8;
 const trustProxy = ['1', 'true'].includes(String(process.env.TRUST_PROXY ?? '').toLowerCase());
+const warehouseEnabled = process.env.WAREHOUSE_TERMINAL === '1' && host === '127.0.0.1' && !trustProxy;
 const forceSecureCookies = ['1', 'true'].includes(String(process.env.COOKIE_SECURE ?? '').toLowerCase());
 const sessionCookieName = forceSecureCookies ? '__Host-labstock_session' : 'labstock_session';
 const fineAuth = fineAuthConfiguration(process.env);
@@ -778,6 +780,7 @@ async function handleDatabaseRestore(request, response, body, authorization) {
     await rename(temporaryPath, databasePath);
     temporaryMoved = true;
     storage = await openStorage({ dataDir, createDefaultStore, normalizeStore, busyTimeoutMs: sqliteBusyTimeoutMs });
+    warehouseTerminal.clear();
     writeStandaloneAuditLog(standaloneAuditLog(request, user, {
       action: 'database.restore',
       targetType: 'database',
@@ -822,6 +825,7 @@ function clearSessionsForUser(userId, exceptToken = '') {
   const view = requestStorage.getStore();
   if (!view?.clearSessionsForUser) throw new Error('Session mutation attempted outside a database transaction');
   view.clearSessionsForUser(userId, exceptToken);
+  warehouseTerminal.clearMember(userId);
 }
 
 function createBufferedResponse() {
@@ -1484,7 +1488,286 @@ function formatExportSnapshot(store, user, exportedAt, recordFilter = {}) {
   };
 }
 
+async function registerQuantity(response, view, user, input) {
+  const type = input.type === 'out' ? 'out' : input.type === 'in' ? 'in' : null;
+  const quantity = Number(input.quantity);
+  const requestedName = String(input.materialName ?? '').trim();
+  const counterparty = String(input.counterparty ?? '').trim();
+  const note = String(input.note ?? '').trim();
+  const materials = view.readMaterials();
+  let material = materials.find((item) => item.id === input.materialId || (requestedName && item.name.toLowerCase() === requestedName.toLowerCase()));
+  if (!type || !Number.isFinite(quantity) || quantity <= 0) return sendJson(response, 400, { error: '耗材、类型或数量无效' });
+  if (counterparty.length > 120) return sendJson(response, 400, { error: '来源或去向不能超过 120 个字符' });
+  if (note.length > 500) return sendJson(response, 400, { error: '备注不能超过 500 个字符' });
+  let createdMaterial = false;
+  if (!material && type === 'in' && requestedName) {
+    const safetyStock = Number(input.safetyStock ?? 0);
+    let expiryWarningDays;
+    try {
+      expiryWarningDays = normalizeExpiryWarningDays(input.expiryWarningDays);
+    } catch (error) {
+      return sendJson(response, 400, { error: error.message });
+    }
+    const spec = String(input.spec ?? '').trim();
+    const category = String(input.category ?? '未分类').trim() || '未分类';
+    const unit = String(input.unit ?? '件').trim() || '件';
+    if (requestedName.length > 120) return sendJson(response, 400, { error: '耗材名称不能超过 120 个字符' });
+    if (category.length > 80) return sendJson(response, 400, { error: '分类不能超过 80 个字符' });
+    if (spec.length > 120) return sendJson(response, 400, { error: '规格、型号不能超过 120 个字符' });
+    if (unit.length > 20) return sendJson(response, 400, { error: '单位不能超过 20 个字符' });
+    if (!Number.isFinite(safetyStock) || safetyStock < 0) return sendJson(response, 400, { error: '安全库存必须是大于或等于 0 的数字' });
+    const duplicate = similarMaterial({ materials }, requestedName);
+    if (duplicate) return sendJson(response, 409, { error: `可能与已有耗材“${duplicate.name}”重复，请从候选项中选择；不同规格请在名称中写明` });
+    material = {
+      id: randomUUID(),
+      name: requestedName,
+      category,
+      quantity: 0,
+      safetyStock,
+      expiryWarningDays,
+      unit,
+      spec,
+      trackingMode: 'quantity',
+      positionCodeHelp: '',
+      usageContextHelp: '',
+      active: true,
+      updatedAt: new Date().toISOString(),
+    };
+    createdMaterial = true;
+  }
+  if (!material) return sendJson(response, 400, { error: type === 'out' ? '出库必须选择已有耗材' : '请填写或选择耗材' });
+  if (!material.active) return sendJson(response, 409, { error: `耗材“${material.name}”已归档，请先由管理员恢复` });
+  if (material.trackingMode !== 'quantity') return sendJson(response, 409, { error: `耗材“${material.name}”启用了状态化库存，请在库存单元登记中选择状态和使用范围` });
+  if (type === 'out' && material.quantity < quantity) return sendJson(response, 409, { error: `${material.name} 库存不足，当前仅 ${material.quantity} ${material.unit}` });
+  material.quantity += type === 'in' ? quantity : -quantity;
+  material.updatedAt = new Date().toISOString();
+  const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
+  if (Number.isNaN(occurredAt.valueOf())) return sendJson(response, 400, { error: '发生时间无效' });
+  if (occurredAt.valueOf() > Date.now() + 10 * 60_000) return sendJson(response, 400, { error: '发生时间不能晚于当前时间' });
+  const transactionGroup = view.readGroup(user.groupId);
+  const transaction = {
+    id: randomUUID(), type, materialId: material.id, materialName: material.name, quantity, unit: material.unit,
+    userId: user.id, userName: user.name, groupId: transactionGroup?.id ?? '', groupName: transactionGroup?.name ?? '', sourceType: 'manual', counterparty,
+    note, occurredAt: occurredAt.toISOString(), operation: 'stock', inventoryUnitId: '', inventoryUnitLabel: '', statusId: '', statusName: '', accessScope: '', ownerUserId: '', ownerName: '', positionCode: '',
+  };
+  await writeStore({ operation: 'quantityTransaction', material, transaction, createdMaterial });
+  return sendJson(response, 201, { transaction, material, createdMaterial });
+}
+
+async function registerInventoryUnit(response, store, user, unitId, input) {
+  const unit = store.inventoryUnits.find((candidate) => candidate.id === unitId);
+  if (!unit) return sendJson(response, 404, { error: '库存单元不存在' });
+  const material = store.materials.find((candidate) => candidate.id === unit.materialId);
+  if (!material) return sendJson(response, 404, { error: '库存单元对应的耗材不存在' });
+  if (!material.active) return sendJson(response, 409, { error: '耗材已归档，请先恢复耗材档案' });
+  if (!unit.active) return sendJson(response, 409, { error: '该库存单元已归档，请先恢复后再登记' });
+  const operation = ['in', 'use', 'out', 'state_change', 'access_change', 'position_change', 'dispose'].includes(input.operation) ? input.operation : null;
+  const quantity = Number(input.quantity);
+  if (!operation || !Number.isFinite(quantity) || quantity <= 0) return sendJson(response, 400, { error: '库存单元操作或数量无效' });
+  const statuses = statusesForMaterial(store, material.id);
+  const statusById = new Map(statuses.map((status) => [status.id, status]));
+  const isInbound = operation === 'in';
+  const occurredAt = occurredAtFromInput(input.occurredAt);
+  const note = String(input.note ?? '').trim();
+  const counterparty = String(input.counterparty ?? '').trim();
+  if (note.length > 500) return sendJson(response, 400, { error: '备注不能超过 500 个字符' });
+  if (counterparty.length > 120) return sendJson(response, 400, { error: '来源或去向不能超过 120 个字符' });
+  let fromStatus = null;
+  let fromAccess = null;
+  let fromPositionCode = '';
+  let sourceBalance = null;
+  let targetStatus = null;
+  let targetAccess = null;
+  let targetPositionCode = '';
+
+  if (isInbound) {
+    const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
+    if (expiry.status === 'expired') {
+      return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit)}”已于 ${expiry.expiryDate} 过期，不能继续入库；请新建批次并填写新的有效期` });
+    }
+    targetStatus = statusById.get(String(input.toStatusId ?? input.statusId ?? ''));
+    if (!targetStatus) return sendJson(response, 400, { error: '请选择有效的入库状态' });
+    targetAccess = validateAccessTarget(store, input.toAccessScope === 'user' || input.accessScope === 'user' ? 'user' : 'shared', input.toOwnerUserId ?? input.ownerUserId);
+    targetPositionCode = normalizedPositionCode(input.toPositionCode ?? input.positionCode);
+    if (user.role !== 'admin' && targetAccess.accessScope === 'user' && targetAccess.ownerUserId !== user.id) return sendJson(response, 403, { error: '只有系统管理员可以把自用库存登记给其他成员' });
+    if (!canManageInventory(user) && targetStatus.terminal) return sendJson(response, 403, { error: '不可用状态只能由库存管理员直接入库' });
+    assertUnitCapacity(store, unit, quantity);
+    const targetIdentity = {
+      inventoryUnitId: unit.id,
+      statusId: targetStatus.id,
+      accessScope: targetAccess.accessScope,
+      ownerUserId: targetAccess.ownerUserId,
+      positionCode: targetPositionCode,
+    };
+    assertPositionBalance(store, targetIdentity, quantity);
+    upsertInventoryBalance(store, targetIdentity, quantity);
+  } else {
+    fromStatus = statusById.get(String(input.fromStatusId ?? ''));
+    if (!fromStatus) return sendJson(response, 400, { error: '请选择有效的原状态' });
+    fromAccess = validateAccessSource(store, input.fromAccessScope === 'user' ? 'user' : 'shared', input.fromOwnerUserId);
+    fromPositionCode = normalizedPositionCode(input.fromPositionCode);
+    const fromIdentity = {
+      inventoryUnitId: unit.id,
+      statusId: fromStatus.id,
+      accessScope: fromAccess.accessScope,
+      ownerUserId: fromAccess.ownerUserId,
+      positionCode: fromPositionCode,
+    };
+    sourceBalance = store.inventoryUnitBalances.find((balance) => balanceIdentity(balance) === balanceIdentity(fromIdentity));
+    if (!sourceBalance || sourceBalance.quantity < quantity) return sendJson(response, 409, { error: `该明细只有 ${sourceBalance?.quantity ?? 0} ${material.unit}` });
+    const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
+    if (['use', 'out'].includes(operation) && expiry.status === 'expired') {
+      return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit, fromPositionCode)}”已于 ${expiry.expiryDate} 过期，不能继续使用或出库；请先登记处置或选择其他批次` });
+    }
+    if (fromPositionCode && (Math.abs(sourceBalance.quantity - 1) > 1e-9 || Math.abs(quantity - sourceBalance.quantity) > 1e-9)) {
+      return sendJson(response, 409, { error: '按位置追踪的库存必须是一件且整条登记；旧数据异常请联系系统管理员处理' });
+    }
+    const firstUseStatus = operation === 'use' && fromStatus.code === 'new'
+      ? statuses.find((status) => status.code === 'active' && status.active && status.usable && !status.terminal)
+        ?? statuses.find((status) => status.id !== fromStatus.id && status.active && status.usable && !status.terminal)
+      : null;
+    if (operation === 'use' && fromStatus.code === 'new' && !firstUseStatus) {
+      return sendJson(response, 409, { error: '全新库存首次使用后必须进入另一个可用状态，请先启用或新增“已启用”状态' });
+    }
+    targetStatus = operation === 'state_change' ? statusById.get(String(input.toStatusId ?? '')) : firstUseStatus ?? fromStatus;
+    if (!targetStatus) return sendJson(response, 400, { error: '请选择有效的新状态' });
+    targetAccess = operation === 'access_change'
+      ? validateAccessTarget(store, input.toAccessScope === 'user' ? 'user' : 'shared', input.toOwnerUserId)
+      : fromAccess;
+    targetPositionCode = normalizedPositionCode(input.toPositionCode ?? fromPositionCode);
+    const requiresContainerPosition = unit.unitType === 'container' && !fromPositionCode
+      && ['use', 'state_change', 'access_change', 'position_change'].includes(operation);
+    if (requiresContainerPosition) {
+      if (!targetPositionCode) return sendJson(response, 400, { error: '操作盒内单件时必须填写唯一位置或单件编号，例如 2-2' });
+      if (Math.abs(quantity - 1) > 1e-9) return sendJson(response, 400, { error: '操作盒内具体位置时数量必须为 1' });
+    }
+    if (fromPositionCode && operation !== 'position_change' && targetPositionCode !== fromPositionCode) {
+      return sendJson(response, 400, { error: '当前操作不能同时调整格位，请单独选择“调整格位”' });
+    }
+
+    if (operation === 'access_change') {
+      if (!canChangeInventoryAccess(user, sourceBalance, targetAccess)) return sendJson(response, 403, { error: '普通成员只能把开放库存设为本人自用，或把本人自用库存重新开放' });
+    } else if (operation === 'use' && !canRegisterInventoryUse(user, sourceBalance)) {
+      return sendJson(response, 403, { error: '该库存明细属于其他成员自用，只有自用人可以登记使用' });
+    } else if (!canUseInventoryBalance(user, sourceBalance)) {
+      return sendJson(response, 403, { error: '该库存明细属于其他成员自用，不能登记' });
+    }
+    if (['use', 'out'].includes(operation) && !fromStatus.usable) return sendJson(response, 409, { error: '不可用库存不能登记使用，请选择处置或由管理员修正状态' });
+    if (operation === 'dispose' && fromStatus.usable && !canManageInventory(user)) return sendJson(response, 409, { error: '请先将状态改为不可用，再登记处置' });
+    if (fromStatus.terminal && !canManageInventory(user) && operation !== 'dispose') return sendJson(response, 403, { error: '不可用状态只能由库存管理员修正或由成员处置' });
+    if (['state_change', 'access_change', 'position_change'].includes(operation)
+      && targetStatus.id === fromStatus.id
+      && targetAccess.accessScope === fromAccess.accessScope
+      && targetAccess.ownerUserId === fromAccess.ownerUserId
+      && targetPositionCode === fromPositionCode) {
+      return sendJson(response, 400, { error: '状态、使用范围或位置没有变化' });
+    }
+
+    const targetIdentity = {
+      inventoryUnitId: unit.id,
+      statusId: targetStatus.id,
+      accessScope: targetAccess.accessScope,
+      ownerUserId: targetAccess.ownerUserId,
+      positionCode: targetPositionCode,
+    };
+    const movesBalance = ['state_change', 'access_change', 'position_change'].includes(operation)
+      || (operation === 'use' && balanceIdentity(targetIdentity) !== balanceIdentity(fromIdentity));
+    if (movesBalance) {
+      assertPositionBalance(store, targetIdentity, quantity, { ignoreIdentity: fromIdentity });
+    }
+
+    if (operation !== 'use' || movesBalance) upsertInventoryBalance(store, fromIdentity, -quantity);
+    if (movesBalance) {
+      upsertInventoryBalance(store, targetIdentity, quantity);
+    }
+  }
+
+  let transaction = null;
+  if (operation === 'out' || operation === 'in' || operation === 'dispose') {
+    const group = transactionGroupSnapshot(store, user);
+    const snapshotStatus = isInbound ? targetStatus : fromStatus;
+    const snapshotAccess = isInbound ? targetAccess : fromAccess;
+    const snapshotPositionCode = isInbound ? targetPositionCode : fromPositionCode;
+    transaction = {
+      id: randomUUID(), type: isInbound ? 'in' : 'out', materialId: material.id, materialName: material.name, quantity, unit: material.unit,
+      userId: user.id, userName: user.name, ...group, sourceType: 'manual', counterparty, note, occurredAt,
+      ...inventoryTransactionSnapshot(store, unit, snapshotStatus, snapshotAccess.accessScope, snapshotAccess.owner, snapshotPositionCode),
+      operation: operation === 'dispose' ? 'dispose' : 'stock',
+    };
+    store.transactions.push(transaction);
+  }
+  let inventoryEvent = null;
+  if (['use', 'state_change', 'access_change', 'position_change', 'dispose'].includes(operation)) {
+    inventoryEvent = appendInventoryEvent(store, user, {
+      materialId: material.id, materialName: material.name, inventoryUnitId: unit.id, inventoryUnitLabel: inventoryUnitDisplayLabel(unit, operation === 'dispose' ? fromPositionCode : targetPositionCode || fromPositionCode), quantity,
+      eventType: operation === 'position_change' ? 'transfer' : operation,
+      fromStatusId: fromStatus.id, fromStatusName: fromStatus.name,
+      toStatusId: operation === 'dispose' ? '' : targetStatus.id, toStatusName: operation === 'dispose' ? '' : targetStatus.name,
+      fromAccessScope: fromAccess.accessScope, fromOwnerUserId: fromAccess.ownerUserId, fromOwnerName: fromAccess.owner?.name ?? '',
+      fromPositionCode,
+      toAccessScope: operation === 'dispose' ? '' : targetAccess.accessScope,
+      toOwnerUserId: operation === 'dispose' ? '' : targetAccess.ownerUserId,
+      toOwnerName: operation === 'dispose' ? '' : targetAccess.owner?.name ?? '',
+      toPositionCode: operation === 'dispose' ? '' : targetPositionCode,
+      counterparty, note, occurredAt,
+    });
+  }
+  unit.updatedAt = new Date().toISOString();
+  refreshTrackedMaterialQuantity(store, material);
+  await writeStore({ operation: 'syncStore', store });
+  return sendJson(response, 200, { unit: inventoryUnitPayload(store, unit), material, transaction, inventoryEvent, summary: inventorySummary(store, material.id) });
+}
+
+const warehouseTerminal = createWarehouseTerminal({
+  sendJson, readJsonBody, readStore, getSession,
+  checkPassword(view, request, input) {
+    const username = typeof input?.username === 'string' ? input.username.trim() : '';
+    const password = typeof input?.password === 'string' ? input.password : '';
+    const attempt = loginAttemptState(request, username, 'warehouse');
+    if (attempt.limited) throw Object.assign(new Error('尝试次数过多，请稍后再试。'), { statusCode: 429 });
+    const user = username.length <= 120 && view.readActiveUserByUsername(username);
+    if (!user || !password || password.length > 128 || !verifyPassword(password, user)) {
+      loginProtection.recordFailure(attempt);
+      return null;
+    }
+    loginProtection.resetAccount(attempt);
+    return user;
+  },
+  async register(view, user, batch, line) {
+    const entryResponse = createBufferedResponse();
+    const input = { type: batch.type, quantity: line.quantity, counterparty: batch.counterparty, note: batch.note };
+    if (line.kind === 'material') {
+      await registerQuantity(entryResponse.response, view, user, { ...input, materialId: line.id });
+    } else {
+      const ownerUserId = line.accessScope === 'user' ? user.id : '';
+      const selection = batch.type === 'out'
+        ? { fromStatusId: line.statusId, fromAccessScope: line.accessScope, fromOwnerUserId: ownerUserId, fromPositionCode: line.positionCode }
+        : { toStatusId: line.statusId, toAccessScope: line.accessScope, toOwnerUserId: ownerUserId, toPositionCode: line.positionCode };
+      await registerInventoryUnit(entryResponse.response, await readStore(), user, line.id, { ...input, ...selection, operation: batch.type });
+    }
+    const { statusCode, payload } = entryResponse.result();
+    if (statusCode >= 400) throw Object.assign(new Error(payload.error), { statusCode });
+    if (!payload.transaction?.id) throw new Error('Warehouse registration did not produce a transaction');
+    return payload.transaction.id;
+  },
+  audit: (request, actor, target, revoke) => appendAuditLog(request, actor, {
+    action: revoke ? 'warehouse.badge_revoke' : 'warehouse.badge_issue',
+    targetType: 'user', targetId: target.id, targetName: target.name,
+    summary: revoke ? '吊销仓库个人码' : '发放仓库个人码',
+  }),
+});
+
+function warehouseLocalRequest(request) {
+  return warehouseEnabled && !sharedPostgresRuntime && request.socket.remoteAddress === '127.0.0.1'
+    && new Set([`127.0.0.1:${port}`, `localhost:${port}`]).has(request.headers.host)
+    && !Object.keys(request.headers).some((name) => name === 'forwarded' || name.startsWith('x-forwarded-'));
+}
+
 async function handleApi(request, response, url) {
+  if (url.pathname.startsWith('/api/warehouse/')) {
+    if (!warehouseLocalRequest(request)) return sendJson(response, 404, { error: '仓库终端未启用。' });
+    return warehouseTerminal.handle(request, response, url, requestStorage.getStore());
+  }
   if (url.pathname === '/api/health' && request.method === 'GET') {
     if (url.searchParams.get('detail') !== '1') {
       const payload = { ok: true, version: appVersion };
@@ -1854,70 +2137,7 @@ async function handleApi(request, response, url) {
     const view = requestStorage.getStore();
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    const input = await readJsonBody(request);
-    const type = input.type === 'out' ? 'out' : input.type === 'in' ? 'in' : null;
-    const quantity = Number(input.quantity);
-    const requestedName = String(input.materialName ?? '').trim();
-    const counterparty = String(input.counterparty ?? '').trim();
-    const note = String(input.note ?? '').trim();
-    const materials = view.readMaterials();
-    let material = materials.find((item) => item.id === input.materialId || (requestedName && item.name.toLowerCase() === requestedName.toLowerCase()));
-    if (!type || !Number.isFinite(quantity) || quantity <= 0) return sendJson(response, 400, { error: '耗材、类型或数量无效' });
-    if (counterparty.length > 120) return sendJson(response, 400, { error: '来源或去向不能超过 120 个字符' });
-    if (note.length > 500) return sendJson(response, 400, { error: '备注不能超过 500 个字符' });
-    let createdMaterial = false;
-    if (!material && type === 'in' && requestedName) {
-      const safetyStock = Number(input.safetyStock ?? 0);
-      let expiryWarningDays;
-      try {
-        expiryWarningDays = normalizeExpiryWarningDays(input.expiryWarningDays);
-      } catch (error) {
-        return sendJson(response, 400, { error: error.message });
-      }
-      const spec = String(input.spec ?? '').trim();
-      const category = String(input.category ?? '未分类').trim() || '未分类';
-      const unit = String(input.unit ?? '件').trim() || '件';
-      if (requestedName.length > 120) return sendJson(response, 400, { error: '耗材名称不能超过 120 个字符' });
-      if (category.length > 80) return sendJson(response, 400, { error: '分类不能超过 80 个字符' });
-      if (spec.length > 120) return sendJson(response, 400, { error: '规格、型号不能超过 120 个字符' });
-      if (unit.length > 20) return sendJson(response, 400, { error: '单位不能超过 20 个字符' });
-      if (!Number.isFinite(safetyStock) || safetyStock < 0) return sendJson(response, 400, { error: '安全库存必须是大于或等于 0 的数字' });
-      const duplicate = similarMaterial({ materials }, requestedName);
-      if (duplicate) return sendJson(response, 409, { error: `可能与已有耗材“${duplicate.name}”重复，请从候选项中选择；不同规格请在名称中写明` });
-      material = {
-        id: randomUUID(),
-        name: requestedName,
-        category,
-        quantity: 0,
-        safetyStock,
-        expiryWarningDays,
-        unit,
-        spec,
-        trackingMode: 'quantity',
-        positionCodeHelp: '',
-        usageContextHelp: '',
-        active: true,
-        updatedAt: new Date().toISOString(),
-      };
-      createdMaterial = true;
-    }
-    if (!material) return sendJson(response, 400, { error: type === 'out' ? '出库必须选择已有耗材' : '请填写或选择耗材' });
-    if (!material.active) return sendJson(response, 409, { error: `耗材“${material.name}”已归档，请先由管理员恢复` });
-    if (material.trackingMode !== 'quantity') return sendJson(response, 409, { error: `耗材“${material.name}”启用了状态化库存，请在库存单元登记中选择状态和使用范围` });
-    if (type === 'out' && material.quantity < quantity) return sendJson(response, 409, { error: `${material.name} 库存不足，当前仅 ${material.quantity} ${material.unit}` });
-    material.quantity += type === 'in' ? quantity : -quantity;
-    material.updatedAt = new Date().toISOString();
-    const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
-    if (Number.isNaN(occurredAt.valueOf())) return sendJson(response, 400, { error: '发生时间无效' });
-    if (occurredAt.valueOf() > Date.now() + 10 * 60_000) return sendJson(response, 400, { error: '发生时间不能晚于当前时间' });
-    const transactionGroup = view.readGroup(user.groupId);
-    const transaction = {
-      id: randomUUID(), type, materialId: material.id, materialName: material.name, quantity, unit: material.unit,
-      userId: user.id, userName: user.name, groupId: transactionGroup?.id ?? '', groupName: transactionGroup?.name ?? '', sourceType: 'manual', counterparty,
-      note, occurredAt: occurredAt.toISOString(), operation: 'stock', inventoryUnitId: '', inventoryUnitLabel: '', statusId: '', statusName: '', accessScope: '', ownerUserId: '', ownerName: '', positionCode: '',
-    };
-    await writeStore({ operation: 'quantityTransaction', material, transaction, createdMaterial });
-    return sendJson(response, 201, { transaction, material, createdMaterial });
+    return registerQuantity(response, view, user, await readJsonBody(request));
   }
 
   const directTransactionCorrectionMatch = url.pathname.match(/^\/api\/transactions\/([^/]+)\/correction$/);
@@ -2454,168 +2674,7 @@ async function handleApi(request, response, url) {
 
   const inventoryUnitOperationMatch = url.pathname.match(/^\/api\/inventory-units\/([^/]+)\/operation$/);
   if (inventoryUnitOperationMatch && request.method === 'POST') {
-    const unit = store.inventoryUnits.find((candidate) => candidate.id === decodePathSegment(inventoryUnitOperationMatch[1]));
-    if (!unit) return sendJson(response, 404, { error: '库存单元不存在' });
-    const material = store.materials.find((candidate) => candidate.id === unit.materialId);
-    if (!material) return sendJson(response, 404, { error: '库存单元对应的耗材不存在' });
-    if (!material.active) return sendJson(response, 409, { error: '耗材已归档，请先恢复耗材档案' });
-    if (!unit.active) return sendJson(response, 409, { error: '该库存单元已归档，请先恢复后再登记' });
-    const input = await readJsonBody(request);
-    const operation = ['in', 'use', 'out', 'state_change', 'access_change', 'position_change', 'dispose'].includes(input.operation) ? input.operation : null;
-    const quantity = Number(input.quantity);
-    if (!operation || !Number.isFinite(quantity) || quantity <= 0) return sendJson(response, 400, { error: '库存单元操作或数量无效' });
-    const statuses = statusesForMaterial(store, material.id);
-    const statusById = new Map(statuses.map((status) => [status.id, status]));
-    const isInbound = operation === 'in';
-    const occurredAt = occurredAtFromInput(input.occurredAt);
-    const note = String(input.note ?? '').trim();
-    const counterparty = String(input.counterparty ?? '').trim();
-    if (note.length > 500) return sendJson(response, 400, { error: '备注不能超过 500 个字符' });
-    if (counterparty.length > 120) return sendJson(response, 400, { error: '来源或去向不能超过 120 个字符' });
-    let fromStatus = null;
-    let fromAccess = null;
-    let fromPositionCode = '';
-    let sourceBalance = null;
-    let targetStatus = null;
-    let targetAccess = null;
-    let targetPositionCode = '';
-
-    if (isInbound) {
-      const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
-      if (expiry.status === 'expired') {
-        return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit)}”已于 ${expiry.expiryDate} 过期，不能继续入库；请新建批次并填写新的有效期` });
-      }
-      targetStatus = statusById.get(String(input.toStatusId ?? input.statusId ?? ''));
-      if (!targetStatus) return sendJson(response, 400, { error: '请选择有效的入库状态' });
-      targetAccess = validateAccessTarget(store, input.toAccessScope === 'user' || input.accessScope === 'user' ? 'user' : 'shared', input.toOwnerUserId ?? input.ownerUserId);
-      targetPositionCode = normalizedPositionCode(input.toPositionCode ?? input.positionCode);
-      if (user.role !== 'admin' && targetAccess.accessScope === 'user' && targetAccess.ownerUserId !== user.id) return sendJson(response, 403, { error: '只有系统管理员可以把自用库存登记给其他成员' });
-      if (!canManageInventory(user) && targetStatus.terminal) return sendJson(response, 403, { error: '不可用状态只能由库存管理员直接入库' });
-      assertUnitCapacity(store, unit, quantity);
-      const targetIdentity = {
-        inventoryUnitId: unit.id,
-        statusId: targetStatus.id,
-        accessScope: targetAccess.accessScope,
-        ownerUserId: targetAccess.ownerUserId,
-        positionCode: targetPositionCode,
-      };
-      assertPositionBalance(store, targetIdentity, quantity);
-      upsertInventoryBalance(store, targetIdentity, quantity);
-    } else {
-      fromStatus = statusById.get(String(input.fromStatusId ?? ''));
-      if (!fromStatus) return sendJson(response, 400, { error: '请选择有效的原状态' });
-      fromAccess = validateAccessSource(store, input.fromAccessScope === 'user' ? 'user' : 'shared', input.fromOwnerUserId);
-      fromPositionCode = normalizedPositionCode(input.fromPositionCode);
-      const fromIdentity = {
-        inventoryUnitId: unit.id,
-        statusId: fromStatus.id,
-        accessScope: fromAccess.accessScope,
-        ownerUserId: fromAccess.ownerUserId,
-        positionCode: fromPositionCode,
-      };
-      sourceBalance = store.inventoryUnitBalances.find((balance) => balanceIdentity(balance) === balanceIdentity(fromIdentity));
-      if (!sourceBalance || sourceBalance.quantity < quantity) return sendJson(response, 409, { error: `该明细只有 ${sourceBalance?.quantity ?? 0} ${material.unit}` });
-      const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
-      if (['use', 'out'].includes(operation) && expiry.status === 'expired') {
-        return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit, fromPositionCode)}”已于 ${expiry.expiryDate} 过期，不能继续使用或出库；请先登记处置或选择其他批次` });
-      }
-      if (fromPositionCode && (Math.abs(sourceBalance.quantity - 1) > 1e-9 || Math.abs(quantity - sourceBalance.quantity) > 1e-9)) {
-        return sendJson(response, 409, { error: '按位置追踪的库存必须是一件且整条登记；旧数据异常请联系系统管理员处理' });
-      }
-      const firstUseStatus = operation === 'use' && fromStatus.code === 'new'
-        ? statuses.find((status) => status.code === 'active' && status.active && status.usable && !status.terminal)
-          ?? statuses.find((status) => status.id !== fromStatus.id && status.active && status.usable && !status.terminal)
-        : null;
-      if (operation === 'use' && fromStatus.code === 'new' && !firstUseStatus) {
-        return sendJson(response, 409, { error: '全新库存首次使用后必须进入另一个可用状态，请先启用或新增“已启用”状态' });
-      }
-      targetStatus = operation === 'state_change' ? statusById.get(String(input.toStatusId ?? '')) : firstUseStatus ?? fromStatus;
-      if (!targetStatus) return sendJson(response, 400, { error: '请选择有效的新状态' });
-      targetAccess = operation === 'access_change'
-        ? validateAccessTarget(store, input.toAccessScope === 'user' ? 'user' : 'shared', input.toOwnerUserId)
-        : fromAccess;
-      targetPositionCode = normalizedPositionCode(input.toPositionCode ?? fromPositionCode);
-      const requiresContainerPosition = unit.unitType === 'container' && !fromPositionCode
-        && ['use', 'state_change', 'access_change', 'position_change'].includes(operation);
-      if (requiresContainerPosition) {
-        if (!targetPositionCode) return sendJson(response, 400, { error: '操作盒内单件时必须填写唯一位置或单件编号，例如 2-2' });
-        if (Math.abs(quantity - 1) > 1e-9) return sendJson(response, 400, { error: '操作盒内具体位置时数量必须为 1' });
-      }
-      if (fromPositionCode && operation !== 'position_change' && targetPositionCode !== fromPositionCode) {
-        return sendJson(response, 400, { error: '当前操作不能同时调整格位，请单独选择“调整格位”' });
-      }
-
-      if (operation === 'access_change') {
-        if (!canChangeInventoryAccess(user, sourceBalance, targetAccess)) return sendJson(response, 403, { error: '普通成员只能把开放库存设为本人自用，或把本人自用库存重新开放' });
-      } else if (operation === 'use' && !canRegisterInventoryUse(user, sourceBalance)) {
-        return sendJson(response, 403, { error: '该库存明细属于其他成员自用，只有自用人可以登记使用' });
-      } else if (!canUseInventoryBalance(user, sourceBalance)) {
-        return sendJson(response, 403, { error: '该库存明细属于其他成员自用，不能登记' });
-      }
-      if (['use', 'out'].includes(operation) && !fromStatus.usable) return sendJson(response, 409, { error: '不可用库存不能登记使用，请选择处置或由管理员修正状态' });
-      if (operation === 'dispose' && fromStatus.usable && !canManageInventory(user)) return sendJson(response, 409, { error: '请先将状态改为不可用，再登记处置' });
-      if (fromStatus.terminal && !canManageInventory(user) && operation !== 'dispose') return sendJson(response, 403, { error: '不可用状态只能由库存管理员修正或由成员处置' });
-      if (['state_change', 'access_change', 'position_change'].includes(operation)
-        && targetStatus.id === fromStatus.id
-        && targetAccess.accessScope === fromAccess.accessScope
-        && targetAccess.ownerUserId === fromAccess.ownerUserId
-        && targetPositionCode === fromPositionCode) {
-        return sendJson(response, 400, { error: '状态、使用范围或位置没有变化' });
-      }
-
-      const targetIdentity = {
-        inventoryUnitId: unit.id,
-        statusId: targetStatus.id,
-        accessScope: targetAccess.accessScope,
-        ownerUserId: targetAccess.ownerUserId,
-        positionCode: targetPositionCode,
-      };
-      const movesBalance = ['state_change', 'access_change', 'position_change'].includes(operation)
-        || (operation === 'use' && balanceIdentity(targetIdentity) !== balanceIdentity(fromIdentity));
-      if (movesBalance) {
-        assertPositionBalance(store, targetIdentity, quantity, { ignoreIdentity: fromIdentity });
-      }
-
-      if (operation !== 'use' || movesBalance) upsertInventoryBalance(store, fromIdentity, -quantity);
-      if (movesBalance) {
-        upsertInventoryBalance(store, targetIdentity, quantity);
-      }
-    }
-
-    let transaction = null;
-    if (operation === 'out' || operation === 'in' || operation === 'dispose') {
-      const group = transactionGroupSnapshot(store, user);
-      const snapshotStatus = isInbound ? targetStatus : fromStatus;
-      const snapshotAccess = isInbound ? targetAccess : fromAccess;
-      const snapshotPositionCode = isInbound ? targetPositionCode : fromPositionCode;
-      transaction = {
-        id: randomUUID(), type: isInbound ? 'in' : 'out', materialId: material.id, materialName: material.name, quantity, unit: material.unit,
-        userId: user.id, userName: user.name, ...group, sourceType: 'manual', counterparty, note, occurredAt,
-        ...inventoryTransactionSnapshot(store, unit, snapshotStatus, snapshotAccess.accessScope, snapshotAccess.owner, snapshotPositionCode),
-        operation: operation === 'dispose' ? 'dispose' : 'stock',
-      };
-      store.transactions.push(transaction);
-    }
-    let inventoryEvent = null;
-    if (['use', 'state_change', 'access_change', 'position_change', 'dispose'].includes(operation)) {
-      inventoryEvent = appendInventoryEvent(store, user, {
-        materialId: material.id, materialName: material.name, inventoryUnitId: unit.id, inventoryUnitLabel: inventoryUnitDisplayLabel(unit, operation === 'dispose' ? fromPositionCode : targetPositionCode || fromPositionCode), quantity,
-        eventType: operation === 'position_change' ? 'transfer' : operation,
-        fromStatusId: fromStatus.id, fromStatusName: fromStatus.name,
-        toStatusId: operation === 'dispose' ? '' : targetStatus.id, toStatusName: operation === 'dispose' ? '' : targetStatus.name,
-        fromAccessScope: fromAccess.accessScope, fromOwnerUserId: fromAccess.ownerUserId, fromOwnerName: fromAccess.owner?.name ?? '',
-        fromPositionCode,
-        toAccessScope: operation === 'dispose' ? '' : targetAccess.accessScope,
-        toOwnerUserId: operation === 'dispose' ? '' : targetAccess.ownerUserId,
-        toOwnerName: operation === 'dispose' ? '' : targetAccess.owner?.name ?? '',
-        toPositionCode: operation === 'dispose' ? '' : targetPositionCode,
-        counterparty, note, occurredAt,
-      });
-    }
-    unit.updatedAt = new Date().toISOString();
-    refreshTrackedMaterialQuantity(store, material);
-    await writeStore({ operation: 'syncStore', store });
-    return sendJson(response, 200, { unit: inventoryUnitPayload(store, unit), material, transaction, inventoryEvent, summary: inventorySummary(store, material.id) });
+    return registerInventoryUnit(response, store, user, decodePathSegment(inventoryUnitOperationMatch[1]), await readJsonBody(request));
   }
 
   const inventoryUnitStatusMatch = url.pathname.match(/^\/api\/inventory-units\/([^/]+)\/status$/);
@@ -2856,7 +2915,10 @@ async function handleApi(request, response, url) {
       if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者账号不能停用' });
       if (target.id === user.id && !active) return sendJson(response, 400, { error: '不能停用当前登录账号' });
       target.active = active;
-      if (!active) clearSessionsForUser(target.id);
+      if (!active) {
+        clearSessionsForUser(target.id);
+        requestStorage.getStore().revokeWarehouseBadge(target.id);
+      }
       await writeStore({ operation: 'syncStore', store });
       return sendJson(response, 200, { user: publicUser(target) });
     }
@@ -2881,6 +2943,7 @@ async function handleApi(request, response, url) {
       }
       store.users = store.users.filter((candidate) => candidate.id !== target.id);
       clearSessionsForUser(target.id);
+      requestStorage.getStore().revokeWarehouseBadge(target.id);
       await writeStore({ operation: 'syncStore', store });
       return sendJson(response, 200, { ok: true });
     }
@@ -2958,6 +3021,8 @@ async function serveStatic(request, response, url) {
   if (requestedPath === '/') requestedPath = '/index.html';
   const resolvedPath = path.resolve(distDir, `.${requestedPath}`);
   if (!resolvedPath.startsWith(`${distDir}${path.sep}`)) return sendJson(response, 403, { error: '禁止访问' });
+  const routeName = path.relative(distDir, resolvedPath).split(path.sep)[0].toLowerCase();
+  if (routeName === 'warehouse' && !warehouseLocalRequest(request)) return sendJson(response, 404, { error: '仓库终端未启用。' });
   try {
     const info = await stat(resolvedPath);
     const filePath = info.isDirectory() ? path.join(resolvedPath, 'index.html') : resolvedPath;
@@ -3310,7 +3375,7 @@ const server = createServer(async (request, response) => {
     else sendJson(response, 405, { error: '请求方法不支持' });
   } catch (error) {
     if (isResponseClosedError(error)) return;
-    console.error(error);
+    if (!error.statusCode) console.error(error);
     if (!responseCanWrite(response)) return;
     if (isDatabaseBusy(error)) {
       return sendJson(response, 503, { error: '当前登记较多，数据库正在处理其他提交；本次操作未保存，请稍后重试' }, { 'Retry-After': '2' });

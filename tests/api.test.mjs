@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { hashPassword } from '../password.mjs';
+import { CURRENT_SCHEMA_VERSION } from '../storage.mjs';
 import {
   createInventoryUnitQrPayload,
   createMaterialQrPayload,
@@ -323,6 +325,94 @@ test('记录导出按起止时间、类型和本人范围筛选', async () => {
   }
 });
 
+test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后防重', async () => {
+  const warehouseDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-warehouse-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  let process;
+  const kiosk = { cookie: '' };
+  let kioskSessionId = '';
+  const call = (pathname, body, sessionId = kioskSessionId) => request(`/api/warehouse/${pathname}`, {
+    session: kiosk, origin, requestHeaders: { 'X-Warehouse-Session': sessionId },
+    body, method: body ? 'POST' : 'GET',
+  });
+  try {
+    assert.equal((await request('/api/warehouse/status')).response.status, 404);
+    process = await startServer(origin, warehouseDataDir, { WAREHOUSE_TERMINAL: '1' });
+    assert.equal((await request('/api/warehouse/status', { origin, requestHeaders: { Forwarded: 'host=example.test' } })).response.status, 404);
+    const owner = await login('admin', 'admin123', origin);
+    const member = await login('student', 'demo123', origin);
+    const user = (await request('/api/bootstrap', { session: member, origin })).payload.user;
+    const setup = { userId: user.id, action: 'issue' };
+    const manage = (body, session = owner) => request('/api/warehouse/badge', { body, session, origin, method: 'POST' });
+    assert.equal((await manage(setup, member)).response.status, 403);
+    const issued = await manage(setup);
+    assert.equal(issued.response.status, 200, JSON.stringify(issued.payload));
+    const identify = async (body) => {
+      const result = await call('identify', body);
+      assert.equal(result.response.status, 200, JSON.stringify(result.payload));
+      kioskSessionId = result.payload.sessionId;
+      assert.equal(result.payload.name, user.name);
+      assert.ok(result.payload.group);
+    };
+    await identify({ code: issued.payload.code });
+    assert.equal((await request('/api/bootstrap', { session: kiosk, origin })).response.status, 401);
+    assert.equal((await call('members')).response.status, 403);
+    const before = (await request('/api/bootstrap', { session: owner, origin })).payload;
+    const basic = before.materials.find((item) => item.trackingMode === 'quantity' && item.quantity > 2);
+    const tracked = await request('/api/materials', {
+      body: { name: '仓库验收批次', category: '测试', unit: '盒', trackingMode: 'tracked' }, session: owner, origin, method: 'POST',
+    });
+    assert.equal(tracked.response.status, 201);
+    const materialId = tracked.payload.material.id;
+    const inventory = await request(`/api/inventory-units?materialId=${materialId}`, { session: owner, origin });
+    const statusId = inventory.payload.statuses.find((status) => status.code === 'new').id;
+    const unit = await request('/api/inventory-units', {
+      body: { materialId, unitType: 'lot', label: '验收盒', balances: [{ statusId, accessScope: 'shared', quantity: 2 }] },
+      session: owner, origin, method: 'POST',
+    });
+    assert.equal(unit.response.status, 201, JSON.stringify(unit.payload));
+    const unitId = unit.payload.unit.id;
+    const label = (target) => `items?code=${encodeURIComponent(`https://former-inventory.example.test/?${target}`)}`;
+    assert.equal((await call(label(`material=${basic.id}`))).payload.items[0].id, basic.id);
+    assert.equal((await call(label(`unit=${unitId}`))).payload.items[0].choices[0].quantity, 2);
+    assert.equal((await call(label(`material=${randomUUID()}`))).response.status, 404);
+    const batch = { requestId: randomUUID(), type: 'out', counterparty: '测试仓', note: '', lines: [
+      { id: basic.id, quantity: 1, kind: 'material' },
+      { id: unitId, kind: 'unit', quantity: 3, statusId, accessScope: 'shared', positionCode: '' },
+    ] };
+    const rejected = await call('register', batch);
+    assert.equal(rejected.response.status, 409, JSON.stringify(rejected.payload));
+    assert.equal((await call(label(`material=${basic.id}`))).payload.items[0].quantity, basic.quantity);
+    assert.equal((await call('register', { ...batch, lines: [batch.lines[0], batch.lines[0]] })).response.status, 400);
+    batch.lines[1].quantity = 1;
+    const staleSessionId = kioskSessionId;
+    await identify({ username: 'student', password: 'demo123' });
+    assert.equal((await call('register', batch, staleSessionId)).response.status, 401);
+    const results = await Promise.all([call('register', batch), call('register', batch)]);
+    assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 201]);
+    assert.deepEqual(results[0].payload, results[1].payload);
+    assert.equal((await call(label(`unit=${unitId}`))).payload.items[0].choices[0].quantity, 1);
+
+    await stopServer(process);
+    process = await startServer(origin, warehouseDataDir, { WAREHOUSE_TERMINAL: '1' });
+    assert.equal((await call('register', batch)).response.status, 401);
+    await identify({ code: issued.payload.code });
+    assert.deepEqual((await call('register', batch)).payload, results[0].payload);
+    assert.equal((await call(label(`material=${basic.id}`))).payload.items[0].quantity, basic.quantity - 1);
+    assert.equal((await call('register', { ...batch, counterparty: '不同去向' })).response.status, 409);
+    const replacement = await manage(setup);
+    assert.equal(replacement.response.status, 200);
+    assert.equal((await call('touch', {})).response.status, 401);
+    assert.equal((await call('identify', { code: issued.payload.code })).response.status, 401);
+    await identify({ code: replacement.payload.code });
+    assert.equal((await manage({ ...setup, action: 'revoke' })).response.status, 200);
+    assert.equal((await call('touch', {})).response.status, 401);
+  } finally {
+    await stopServer(process);
+    await rm(warehouseDataDir, { recursive: true, force: true });
+  }
+});
+
 test('批次有效期会提醒、排除可用量并阻止过期出库', async () => {
   const expiryDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-expiry-'));
   const origin = `http://127.0.0.1:${await freePort()}`;
@@ -480,7 +570,7 @@ test('版本 14 的库存单元表会自动补齐有效期字段', async () => {
     database = null;
     migrationServer = await startServer(origin, migrationDataDir);
     database = new DatabaseSync(databasePath, { readOnly: true });
-    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
+    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, String(CURRENT_SCHEMA_VERSION));
     assert.ok(database.prepare('PRAGMA table_info(inventory_units)').all().some((column) => column.name === 'expiry_date'));
     assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   } finally {
@@ -512,7 +602,7 @@ test('版本 16 的耗材表会自动补齐独立临期提醒天数', async () =
 
     migrationServer = await startServer(origin, migrationDataDir);
     database = new DatabaseSync(databasePath, { readOnly: true });
-    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
+    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, String(CURRENT_SCHEMA_VERSION));
     assert.ok(database.prepare('PRAGMA table_info(materials)').all().some((column) => column.name === 'expiry_warning_days'));
     assert.equal(database.prepare('SELECT COUNT(*) AS count FROM materials').get().count, materialCountBefore);
     assert.deepEqual(database.prepare('SELECT id, name, quantity FROM materials WHERE id = ?').get(materialBefore.id), materialBefore);
@@ -615,13 +705,13 @@ test('受令牌保护的详细健康检查只返回运行时诊断摘要', async
     assert.equal(authorized.payload.instanceId, 'health-test-instance');
     assert.match(authorized.payload.observedAt, /^\d{4}-\d{2}-\d{2}T/);
     assert.equal(authorized.payload.version, expectedVersion);
-    assert.equal(authorized.payload.schemaVersion, 17);
+    assert.equal(authorized.payload.schemaVersion, CURRENT_SCHEMA_VERSION);
     assert.equal(typeof authorized.payload.uptimeSeconds, 'number');
     assert.equal(authorized.payload.database.integrity, 'ok');
     assert.equal(authorized.payload.database.foreignKeys, true);
     assert.equal(typeof authorized.payload.database.bytes, 'number');
     assert.equal(authorized.payload.backup.status, 'ok');
-    assert.equal(authorized.payload.backup.schemaVersion, 17);
+    assert.equal(authorized.payload.backup.schemaVersion, CURRENT_SCHEMA_VERSION);
     assert.match(authorized.payload.backup.sha256, /^[A-F0-9]{64}$/);
     assert.equal('dataDir' in authorized.payload, false);
     assert.equal('backupDir' in authorized.payload, false);
@@ -2283,7 +2373,7 @@ test('旧角色约束会自动迁移并保留所有者与账号数据', async ()
     const migrated = new DatabaseSync(databasePath, { readOnly: true });
     try {
       assert.match(migrated.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get().sql, /'inventory'/);
-         assert.equal(migrated.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
+         assert.equal(migrated.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, String(CURRENT_SCHEMA_VERSION));
          assert.equal(migrated.prepare('SELECT app_name FROM settings WHERE id = 1').get().app_name, '旧版自定义名称');
         assert.ok(migrated.prepare('PRAGMA table_info(materials)').all().some((column) => column.name === 'active'));
         const migratedMaterialColumns = new Set(migrated.prepare('PRAGMA table_info(materials)').all().map((column) => column.name));
@@ -2313,7 +2403,7 @@ test('旧角色约束会自动迁移并保留所有者与账号数据', async ()
   }
 });
 
-test('版本 12 数据库会直接迁移到版本 17 并开始记录系统审计', async () => {
+test('版本 12 数据库会直接迁移到当前版本并开始记录系统审计', async () => {
   const version12DataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-schema-v12-audit-'));
   const origin = `http://127.0.0.1:${await freePort()}`;
   const databasePath = path.join(version12DataDir, 'labstock.sqlite');
@@ -2344,7 +2434,7 @@ test('版本 12 数据库会直接迁移到版本 17 并开始记录系统审计
     assert.equal(audit.payload.items[0].action, 'settings.update');
 
     database = new DatabaseSync(databasePath, { readOnly: true });
-    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
+    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, String(CURRENT_SCHEMA_VERSION));
     assert.equal(database.prepare('SELECT COUNT(*) AS count FROM materials').get().count, materialCountBefore);
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'audit_logs'").get().count, 1);
     assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
@@ -2428,7 +2518,7 @@ test('版本 8 库存事件会自动迁移并保留历史事实', async () => {
 
     const migrated = new DatabaseSync(databasePath, { readOnly: true });
     try {
-      assert.equal(migrated.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
+      assert.equal(migrated.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, String(CURRENT_SCHEMA_VERSION));
       assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'audit_logs'").get().count, 1);
       assert.match(migrated.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'transactions_occurred_at'").get().sql, /occurred_at DESC, id DESC/);
       assert.match(migrated.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'inventory_events_occurred_at'").get().sql, /occurred_at DESC, id DESC/);
@@ -2755,7 +2845,7 @@ test('版本 13 数据库会迁移盘点批次表并保留现有数据', async (
 
     version13Server = await startServer(origin, version13DataDir);
     database = new DatabaseSync(databasePath, { readOnly: true });
-    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, '17');
+    assert.equal(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get().value, String(CURRENT_SCHEMA_VERSION));
     assert.equal(database.prepare('SELECT COUNT(*) AS count FROM materials').get().count, materialCount);
     assert.equal(database.prepare('SELECT COUNT(*) AS count FROM transactions').get().count, transactionCount);
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('stocktakes', 'stocktake_items')").get().count, 2);

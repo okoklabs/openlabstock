@@ -1,0 +1,128 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Archive)
+
+$ErrorActionPreference = 'Stop'
+$zip = Get-Item -LiteralPath $Archive
+$expectedHash = ((Get-Content -LiteralPath "$($zip.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+if ($expectedHash -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expectedHash) {
+    throw 'Portable ZIP SHA-256 mismatch.'
+}
+
+$scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('OpenLabStock ' + [char]0x5e93 + ' ' + [guid]::NewGuid().ToString('N')))
+$previousProfile = $env:LOCALAPPDATA
+$previousInitialPassword = $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD
+$service = $null
+$result = $false
+$baseUrl = 'http://127.0.0.1:4388'
+$password = [guid]::NewGuid().ToString('N')
+
+function Start-Portable {
+    $stdout = Join-Path $scratch.FullName 'stdout.log'
+    $stderr = Join-Path $scratch.FullName 'stderr.log'
+    $script:service = Start-Process -FilePath $runtime -ArgumentList @('launcher.mjs', '--no-browser') `
+        -WorkingDirectory $root.FullName -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        if ($script:service.HasExited) { throw "Portable launcher exited. $(Get-Content -LiteralPath $stderr -Raw)" }
+        try {
+            $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -NoProxy -OperationTimeoutSeconds 1 -ConnectionTimeoutSeconds 1
+            if ($health.ok -and (Select-String -LiteralPath $stdout -SimpleMatch "$baseUrl/" -Quiet)) { return }
+        } catch {}
+        Start-Sleep -Milliseconds 200
+    }
+    throw 'Portable application did not start.'
+}
+
+function Stop-Portable {
+    if ($null -ne $script:service -and !$script:service.HasExited) {
+        Stop-Process -InputObject $script:service
+        $script:service.WaitForExit()
+    }
+    $script:service = $null
+}
+
+function Open-AdminSession {
+    $login = Invoke-RestMethod -Uri "$baseUrl/api/login" -NoProxy -Method Post -ContentType 'application/json' `
+        -Headers @{ Origin = $baseUrl } -Body (@{username = 'admin'; password = $password} | ConvertTo-Json) -SessionVariable admin
+    if ($login.user.username -ne 'admin') { throw 'Portable admin login failed.' }
+    return $admin
+}
+
+function Send-InventoryCommand($route, $body, $session) {
+    return Invoke-RestMethod -Uri "$baseUrl/api/$route" -NoProxy -Method Post -ContentType 'application/json' `
+        -Headers @{ Origin = $baseUrl } -Body ($body | ConvertTo-Json) -WebSession $session
+}
+
+try {
+    Expand-Archive -LiteralPath $zip.FullName -DestinationPath $scratch.FullName
+    $root = Get-Item -LiteralPath (Join-Path $scratch.FullName $zip.BaseName)
+    $runtime = Join-Path $root.FullName 'runtime/node.exe'
+    $env:LOCALAPPDATA = Join-Path $scratch.FullName 'profile'
+    $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
+    Start-Portable
+    $session = Open-AdminSession
+    $material = (Send-InventoryCommand -route 'materials' -session $session -body @{
+        name = 'Portable check fixture'; unit = 'box'; category = 'Test'; trackingMode = 'quantity'
+    }).material
+    Send-InventoryCommand -route 'transactions' -session $session -body @{
+        type = 'in'; materialId = $material.id; quantity = 7; counterparty = 'Portable check supplier'
+    } | Out-Null
+    $terminal = Invoke-WebRequest -Uri "$baseUrl/warehouse/" -NoProxy
+    if ($terminal.StatusCode -ne 200) { throw 'The packaged warehouse page did not load.' }
+    $members = (Invoke-RestMethod -Uri "$baseUrl/api/warehouse/members" -NoProxy -WebSession $session).members
+    $adminId = ($members | Where-Object username -eq 'admin').id
+    $badge = Send-InventoryCommand -route 'warehouse/badge' -session $session -body @{ userId = $adminId; action = 'issue' }
+    $identity = Invoke-RestMethod -Uri "$baseUrl/api/warehouse/identify" -NoProxy -Method Post -ContentType 'application/json' `
+        -Headers @{ Origin = $baseUrl } -Body (@{ code = $badge.code } | ConvertTo-Json) -SessionVariable operator
+    $terminalHeaders = @{ Origin = $baseUrl; 'X-Warehouse-Session' = $identity.sessionId }
+    $oldLabel = [Uri]::EscapeDataString("https://previous.example.test/?material=$($material.id)")
+    $found = Invoke-RestMethod -Uri "$baseUrl/api/warehouse/items?code=$oldLabel" -NoProxy -Headers $terminalHeaders -WebSession $operator
+    if ($found.items.Count -ne 1 -or $found.items[0].id -ne $material.id) { throw 'Portable terminal could not resolve the old label.' }
+    $batch = @{
+        requestId = [guid]::NewGuid().ToString(); type = 'out'; counterparty = 'Portable check room'; note = ''
+        lines = @(@{ id = $material.id; kind = 'material'; quantity = 2 })
+    } | ConvertTo-Json -Depth 4
+    $post = @{ Uri = "$baseUrl/api/warehouse/register"; NoProxy = $true; Method = 'Post'; ContentType = 'application/json'; Headers = $terminalHeaders; WebSession = $operator; Body = $batch }
+    $receipt = Invoke-RestMethod @post
+    $retry = Invoke-RestMethod @post
+    if ($receipt.count -ne 1 -or $retry.transactionIds[0] -ne $receipt.transactionIds[0]) { throw 'Portable terminal retry did not return the same receipt.' }
+    Stop-Portable
+    $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $null
+    Start-Portable
+    $session = Open-AdminSession
+    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session
+    if ($snapshot.transactionTotal -ne 2 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 5) {
+        throw 'Portable database failed the restart check.'
+    }
+
+    & $runtime (Join-Path $root.FullName 'launcher.mjs') --backup
+    if ($LASTEXITCODE -ne 0) { throw 'Portable backup failed.' }
+    $backups = Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/backups'
+    $backup = @(Get-ChildItem -LiteralPath $backups -Filter '*.sqlite' -File)
+    if ($backup.Count -ne 1) { throw 'Expected one SQLite backup.' }
+    $manifest = Get-Content -LiteralPath "$($backup[0].FullName).json" -Raw | ConvertFrom-Json
+    if ($manifest.integrity -ne 'ok' -or !$manifest.foreignKeys -or $manifest.sha256 -ne (Get-FileHash -LiteralPath $backup[0].FullName).Hash) {
+        throw 'Portable backup verification failed.'
+    }
+
+    Stop-Portable
+    $env:LOCALAPPDATA = Join-Path $scratch.FullName 'restored-profile'
+    $restoreData = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/data')
+    Copy-Item -LiteralPath $backup[0].FullName -Destination (Join-Path $restoreData.FullName 'labstock.sqlite')
+    Start-Portable
+    $session = Open-AdminSession
+    $restored = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session
+    if ($restored.transactionTotal -ne 2 -or ($restored.materials | Where-Object id -eq $material.id).quantity -ne 5) {
+        throw 'Portable backup did not restore the expected inventory and records.'
+    }
+    $result = $true
+    Write-Output 'Verified Windows portable ZIP: startup, warehouse registration, deduplication, restart, backup and restore.'
+} finally {
+    Stop-Portable
+    $env:LOCALAPPDATA = $previousProfile
+    $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $previousInitialPassword
+    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+    $target = (Resolve-Path -LiteralPath $scratch.FullName).ProviderPath
+    if ($result -and $target.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $target) -like 'OpenLabStock *') {
+        Remove-Item -LiteralPath $target -Recurse -Force
+    }
+}

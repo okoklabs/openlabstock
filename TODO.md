@@ -15,6 +15,7 @@
 
 ## Manual Verification
 
+- [ ] 用仓库 Windows 电脑断开 Wi-Fi 并重启，实测 USB 扫码枪、支持键盘输入的 NFC 读卡器和无外设的手工登记。[验收流程](./docs/WAREHOUSE_TERMINAL.md#试点验收)
 - [ ] 在 Android Chrome 和 iOS Safari 验收 PWA 安装、版本更新、登录保持和断网不重放写请求。
 - [ ] 验收二维码后置摄像头、拒绝后重新授权、后台切换和关闭弹窗后的摄像头释放。
 - [ ] 在目标 Android 浏览器与常用输入法复测弹窗：输入法打开后底边贴合、遮罩完整、背景不滚动；收起后恢复安全区和圆角。

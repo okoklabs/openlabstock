@@ -88,4 +88,4 @@ corepack pnpm run release:tag
 corepack pnpm run release:tag -- --push --yes
 ```
 
-该命令不会给本地私有提交打标签，只会给公开 `main` 的精确提交创建一个规范标签。随后 `.github/workflows/release.yml` 再次确认标签属于 `main`，生成并发布公开预览 Release。生产服务器更新继续使用 manifest、SHA-256、一致性数据库备份和失败回滚流程。
+该命令只给公开 `main` 的精确提交创建规范标签。`.github/workflows/release.yml` 确认标签属于 `main`，在 Linux 构建生产归档，再将同一份归档交给 Windows 打包和验收。公开预览 Release 同时上传生产归档及 manifest、Windows x64 便携 ZIP 及 `.zip.sha256`。需要预验收时，可手动运行发布工作流生成两个候选产物。手动运行只生成工作流产物。生产服务器更新继续使用 manifest、SHA-256、一致性数据库备份和失败回滚流程。

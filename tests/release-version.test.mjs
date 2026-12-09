@@ -51,7 +51,7 @@ test('release artifact names derive from the package version', () => {
   assert.equal(path.basename(paths.manifestPath), 'OpenLabStock-production-20260918-r5.manifest.txt');
 });
 
-test('local and GitHub releases publish paired assets from the sibling release directory', () => {
+test('GitHub publishes the tested production and Windows portable asset pairs', () => {
   const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const releaseScript = readFileSync(path.join(rootDir, 'scripts', 'release.mjs'), 'utf8');
   const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
@@ -60,8 +60,12 @@ test('local and GitHub releases publish paired assets from the sibling release d
   assert.match(releaseScript, /defaultPaths\.manifestPath/);
   assert.match(releaseScript, /writeFileSync\(manifestPath, manifest/);
   assert.match(releaseScript, /`source-sha256: \$\{sourceFingerprint\}`/);
-  assert.match(workflow, /release_dir="\.\.\/openlabstock-releases"/);
-  assert.match(workflow, /"\$release_dir\/\$archive" "\$release_dir\/\$manifest"/);
+  assert.match(workflow, /\.\.\/openlabstock-releases\/OpenLabStock-production-.*\.tar\.gz/);
+  assert.match(workflow, /\.\.\/openlabstock-releases\/OpenLabStock-production-.*\.manifest\.txt/);
+  assert.match(workflow, /name: Test extracted Windows ZIP\s+shell: pwsh\s+run: .*portable\/smoke\.ps1/);
+  assert.match(workflow, /publish:\s*if: github\.event_name == 'push'\s*needs: \[build, windows-portable\]/);
+  assert.match(workflow, /"release-assets\/production-archive\/\$archive" "release-assets\/production-archive\/\$manifest"/);
+  assert.match(workflow, /"release-assets\/windows-portable\/\$portable" "release-assets\/windows-portable\/\$portable\.sha256"/);
 });
 
 test('production release includes every workspace package used at runtime', () => {

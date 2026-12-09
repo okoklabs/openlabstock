@@ -17,6 +17,8 @@
 
 ## 本机运行
 
+Windows x64 仓库电脑可使用 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 中的便携 ZIP。解压后双击 `Start OpenLabStock.cmd` 即可启动，随包提供 Node.js。首次启动、扫码配置和单机备份见[仓库登记指南](./docs/WAREHOUSE_TERMINAL.md)。以下命令用于从源码运行。
+
 要求 Node.js `>=22.12.0` 与仓库声明的 pnpm 版本：
 
 ```bash
