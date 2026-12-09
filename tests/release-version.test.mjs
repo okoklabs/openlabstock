@@ -60,8 +60,8 @@ test('GitHub publishes the tested production and Windows portable asset pairs', 
   assert.match(releaseScript, /defaultPaths\.manifestPath/);
   assert.match(releaseScript, /writeFileSync\(manifestPath, manifest/);
   assert.match(releaseScript, /`source-sha256: \$\{sourceFingerprint\}`/);
-  assert.match(workflow, /\.\.\/openlabstock-releases\/OpenLabStock-production-.*\.tar\.gz/);
-  assert.match(workflow, /\.\.\/openlabstock-releases\/OpenLabStock-production-.*\.manifest\.txt/);
+  assert.match(workflow, /cp "\.\.\/openlabstock-releases\/\$base\.tar\.gz" "\.\.\/openlabstock-releases\/\$base\.manifest\.txt" release-output\//);
+  assert.match(workflow, /name: production-archive\s+path: \|\s+release-output\/OpenLabStock-production-.*\.tar\.gz\s+release-output\/OpenLabStock-production-.*\.manifest\.txt/);
   assert.match(workflow, /name: Test extracted Windows ZIP\s+shell: pwsh\s+run: .*portable\/smoke\.ps1/);
   assert.match(workflow, /publish:\s*if: github\.event_name == 'push'\s*needs: \[build, windows-portable\]/);
   assert.match(workflow, /"release-assets\/production-archive\/\$archive" "release-assets\/production-archive\/\$manifest"/);

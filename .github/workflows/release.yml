@@ -75,13 +75,22 @@ jobs:
       - name: Run browser smoke tests
         run: pnpm run test:e2e
 
+      - name: Stage tested production archive
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          base="OpenLabStock-production-${RELEASE_TAG}"
+          mkdir -p release-output
+          cp "../openlabstock-releases/$base.tar.gz" "../openlabstock-releases/$base.manifest.txt" release-output/
+
       - name: Transfer tested production archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: production-archive
           path: |
-            ../openlabstock-releases/OpenLabStock-production-${{ steps.version.outputs.tag }}.tar.gz
-            ../openlabstock-releases/OpenLabStock-production-${{ steps.version.outputs.tag }}.manifest.txt
+            release-output/OpenLabStock-production-${{ steps.version.outputs.tag }}.tar.gz
+            release-output/OpenLabStock-production-${{ steps.version.outputs.tag }}.manifest.txt
           if-no-files-found: error
           compression-level: 0
 
