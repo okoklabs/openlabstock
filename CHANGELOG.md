@@ -2,6 +2,13 @@
 
 本文件记录用户可感知的正式版本变化，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。完整测试输出和发布包校验值由 CI、GitHub Release 或随包清单保存。
 
+## [2026.12.9-r5] - 2026-12-09
+
+### Fixed
+
+- 自部署 Docker 镜像包含共享库存规则和接口包。发布前检查 Dockerfile 所需的文件是否全部进入归档。
+- Windows 运维启动器在 Git 检出和源码归档中保留 CRLF 换行。共享包改动也会触发 Docker 验收。
+
 ## [2026.12.9-r2] - 2026-12-09
 
 ### Changed

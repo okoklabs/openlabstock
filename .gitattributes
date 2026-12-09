@@ -1,5 +1,8 @@
 * text=auto eol=lf
 
+# Keep Windows launchers byte-identical in both checkouts and source archives.
+OpenLabStock-Operations.cmd -text !eol
+
 *.png binary
 *.jpg binary
 *.jpeg binary
