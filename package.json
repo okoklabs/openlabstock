@@ -40,8 +40,6 @@
     "handoff:restore": "node scripts/handoff.mjs restore",
     "instance-agent": "node scripts/instance-agent.mjs",
     "benchmark:capacity": "node scripts/benchmark-capacity.mjs",
-    "benchmark:multitenant": "node scripts/benchmark-multitenant.mjs",
-    "migrate:sqlite-to-postgres": "node scripts/migrate-sqlite-to-postgres.mjs",
     "release": "node scripts/release.mjs",
     "release:prepare": "node scripts/prepare-release.mjs",
     "release:tag": "node scripts/publish-release-tag.mjs",
