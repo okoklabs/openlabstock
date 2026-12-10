@@ -1,4 +1,5 @@
 import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
+import { warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 
 type Direction = 'in' | 'out';
 type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; positionCode: string; quantity: number };
@@ -7,8 +8,7 @@ type Item = BaseItem & ({ kind: 'material'; quantity: number } | { kind: 'unit';
 type Line = { item: Item; quantity: number; choice: string };
 type Identity = { sessionId: string; name: string; group: string; expiresInMs: number };
 type Member = { id: string; name: string; username: string; cardBound: boolean };
-type SyncStatus = { enabled: boolean; pending?: number; applied?: number; conflict?: number; voided?: number;
-  connection?: 'online' | 'unreachable' | 'attention' | 'checking'; lastSyncAt?: string | null };
+type SyncStatus = WarehouseSyncProgress & { enabled: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
 type SyncReview = SyncStatus & { warehouseId?: string; deviceId?: string; awaitingReview?: boolean; blocked?: {
   reason: string; operationId: string; attempt?: number; occurredAt: string; direction: string; itemCount: number;
   canReduce: boolean; canVoid: boolean;
@@ -400,8 +400,8 @@ onSubmit('confirm-form', async (event) => {
   }
   try {
     const receipt = await api<{ count: number; syncQueued?: boolean }>('register', pending);
-    const suffix = receipt.syncQueued ? ' · 待同步' : '';
-    waitForMember(`已保存 ${receipt.count} 项${direction === 'out' ? '出库' : '入库'}登记到本机${suffix}。`);
+    const subject = `${receipt.count} 项${direction === 'out' ? '出库' : '入库'}登记`;
+    waitForMember(receipt.syncQueued ? `${subject}${warehouseQueuedReceipt}` : `${subject}已保存在这台电脑。`);
     if (receipt.syncQueued) void refreshSync();
   } catch (error) {
     if (error instanceof RequestError && error.status < 500) {
@@ -481,17 +481,12 @@ onSubmit('issue-form', async (event) => {
   await qr.toCanvas(element<HTMLCanvasElement>('badge-qr'), code, { width: 192 });
 });
 
-const syncConnectionLabels = { online: '中心已连接', unreachable: '中心连接中断', attention: '中心同步异常', checking: '正在检查中心连接' };
-
 function displaySync(status: SyncStatus) {
   syncStatus = status;
   const indicator = element('sync-indicator');
   indicator.hidden = false;
   indicator.toggleAttribute('data-attention', Boolean(status.conflict || status.connection === 'attention' || status.connection === 'unreachable'));
-  const connection = syncConnectionLabels[status.connection ?? 'checking'];
-  indicator.textContent = !status.enabled ? '仅本机保存' : [connection,
-    status.conflict ? `${status.conflict} 笔待复核` : status.pending ? `${status.pending} 笔待同步` : '',
-  ].filter(Boolean).join(' · ');
+  indicator.textContent = status.enabled ? warehouseSyncSummary(status) : '仅保存在这台电脑';
 }
 
 async function refreshSync() {
@@ -505,14 +500,12 @@ async function refreshSync() {
 
 function displaySyncReview(review: SyncReview) {
   const summary = element('sync-review-summary');
-  const counts = [`待同步 ${review.pending ?? 0} 笔`, `中心已入账 ${review.applied ?? 0} 笔`];
-  if (review.conflict) counts.unshift(`待复核 ${review.conflict} 笔`);
+  const counts = [warehouseSyncSummary(review, true), `已同步到服务器 ${review.applied ?? 0} 笔`];
   if (review.voided) counts.push(`已作废 ${review.voided} 笔`);
-  summary.textContent = !review.enabled ? '此电脑仅在本机保存登记。'
-    : [syncConnectionLabels[review.connection ?? 'checking'], ...counts].join(' · ');
+  summary.textContent = review.enabled ? counts.join(' · ') : '登记仅保存在这台电脑，未配置服务器同步。';
   const lastSuccess = element('sync-last-success');
-  lastSuccess.textContent = !review.enabled ? '' : `最近同步 ${review.lastSyncAt ? new Date(review.lastSyncAt).toLocaleString('zh-CN') : '尚未完成'}`;
-  if (review.awaitingReview) lastSuccess.textContent += ' · 复核决定等待中心确认，此期间可登记其他耗材。';
+  lastSuccess.textContent = !review.enabled ? '' : `最近成功同步：${review.lastSyncAt ? new Date(review.lastSyncAt).toLocaleString('zh-CN') : '暂无'}`;
+  if (review.awaitingReview) lastSuccess.textContent += ' · 核对结果正等待服务器确认，仍可登记其他耗材。';
   element('sync-device-details').hidden = !review.enabled;
   element('sync-device-identifiers').textContent = review.enabled
     ? `仓库：${review.warehouseId} · 登记机：${review.deviceId}` : '';
@@ -527,13 +520,14 @@ function displaySyncReview(review: SyncReview) {
   if (reviewAction.selectedOptions[0]?.disabled) reviewAction.value = 'retry';
   updateReviewAction();
   const { reason, operationId, occurredAt, direction: operationDirection, itemCount, lines } = review.blocked;
-  element('sync-conflict-reason').textContent = reason;
+  element('sync-conflict-reason').textContent = `服务器未接收的原因：${reason}`;
   const details = element('sync-conflict-details');
   details.replaceChildren();
   const entries = [
     ['登记编号', operationId], ['登记时间', new Date(occurredAt).toLocaleString('zh-CN')],
     ['登记内容', `${({ in: '入库', out: '出库', consume: '使用' } as Record<string, string>)[operationDirection] ?? '库存操作'} · ${itemCount} 项`],
-    ...lines.map((line) => [line.name, `${line.quantity} ${line.unit}${line.balance === undefined ? '' : ` · 中心冲突时可用 ${line.balance} ${line.unit}`}`]),
+    ...lines.map(({ name, quantity, unit, balance }) => [name,
+      `原登记：${quantity}${unit ? ` ${unit}` : ''}${balance === undefined ? '' : ` · 同步失败时服务器库存：${balance}${unit ? ` ${unit}` : ''}`}`]),
   ];
   for (const [label, value] of entries) {
     const term = document.createElement('dt');
@@ -546,9 +540,9 @@ function displaySyncReview(review: SyncReview) {
 
 const reviewAction = element<HTMLSelectElement>('sync-review-action');
 const reviewActions = {
-  retry: ['重试原单', '在中心处理冲突原因后，按原数量重新提交。'],
-  reduce: ['提交调减', '填写实际出入库数量。中心确认后，本机会保留原单并冲回差额。'],
-  void: ['提交作废', '仅在实物未发生出入库时作废。中心确认后，本机会冲回整笔数量，原单仍可查。'],
+  retry: ['重试原单', '先核对实物并处理上方原因，再按原数量提交。服务器会重新检查这笔登记。'],
+  reduce: ['提交调减', '填写实际出入库数量。服务器确认后，本机会保留原单，并按差额更正本机库存。'],
+  void: ['提交作废', '仅在实物没有出入库时作废。服务器确认后，本机会撤回这笔登记对本机库存的变动，原单仍可查。'],
 } as const;
 function updateReviewAction() {
   const action = reviewAction.value as keyof typeof reviewActions;
@@ -579,7 +573,7 @@ onSubmit('sync-retry-form', async () => {
   form('sync-retry-form').reset();
   displaySync(review);
   displaySyncReview(review);
-  message(action === 'retry' ? '原登记已重新排队，等待中心重新校验。' : '复核决定已保存，等待中心确认。');
+  message(action === 'retry' ? '原单已重新排队，等待服务器校验。' : '核对结果已保存在这台电脑，等待服务器确认。');
 });
 
 void run(async () => {

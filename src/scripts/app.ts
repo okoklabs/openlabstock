@@ -4,6 +4,7 @@ import { terminalStateConfirmation } from './inventory-operation.mjs';
 import { effectiveManualOutboundTransactions, groupConsumptionRows } from './inventory-export.mjs';
 import { inventoryAnomalyEntryLabel, inventoryAnomalyResolutionBody } from './inventory-anomaly.mjs';
 import { serializeJsonRequestBody } from './api-request.mjs';
+import { warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import {
   createInventoryUnitQrPayload,
   createMaterialQrPayload,
@@ -61,7 +62,7 @@ type UnitStats = { unit: string; totalIn: number; totalOut: number; inRecords: n
 type MaterialStats = { materialId: string; currentUnit: UnitStats; otherUnits: UnitStats[]; lastInAt: string | null; lastOutAt: string | null };
 type TrendPoint = { label: string; in: number; out: number };
 type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showExpiry: boolean };
-type LabSettings = { appName: string; labName: string; brandIcon: string; alertPreferences: AlertPreferences };
+type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
 type Bootstrap = { version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
@@ -559,6 +560,7 @@ const switchView = (name = 'dashboard') => {
 };
 
 const closeModals = () => {
+  if (settingsModal?.classList.contains('open')) resetDatabaseRestore();
   scannedInventoryLink = null;
   const hadOpenModal = Boolean($('.modal-backdrop.open'));
   stopScanner();
@@ -3881,6 +3883,14 @@ async function initialize() {
           if (state) return;
           renderBranding(result.settings);
           renderVersion(result.version);
+          const usernameInput = $<HTMLInputElement>('#login-username');
+          const usernameHint = $('[data-login-username-hint]');
+          const usernameLabel = $('[data-login-username]');
+          if (result.settings.loginUsername && usernameInput && usernameHint && usernameLabel) {
+            usernameInput.value = result.settings.loginUsername;
+            usernameLabel.textContent = result.settings.loginUsername;
+            usernameHint.removeAttribute('hidden');
+          }
         })
         .catch(() => undefined);
   try {
@@ -4387,7 +4397,7 @@ $<HTMLFormElement>('[data-transaction-form]')?.addEventListener('submit', async 
     updateMaterialSelection();
     closeModals();
     await loadBootstrap();
-    toast(receipt.syncQueued ? '已保存到本机，等待中心入账。' : `${type === 'out' ? '领用 / 使用' : '入库'}记录已保存`);
+    toast(receipt.syncQueued ? warehouseQueuedReceipt : `${type === 'out' ? '领用 / 使用' : '入库'}记录已保存`);
   } catch (failure) {
     toast((failure as Error).message);
   } finally {
@@ -5080,7 +5090,9 @@ function selectSettingsPanel(panel: SettingsPanel) {
     maintenance: isManager,
     warehouse: Boolean(warehouseSettingsMode()),
   };
-  activeSettingsPanel = panelAccess[panel] ? panel : 'account';
+  const nextPanel = panelAccess[panel] ? panel : 'account';
+  if (activeSettingsPanel === 'data' && nextPanel !== 'data') resetDatabaseRestore();
+  activeSettingsPanel = nextPanel;
 
   $$<HTMLButtonElement>('[data-settings-tab]').forEach((button) => {
     const tab = button.dataset.settingsTab as SettingsPanel;
@@ -5088,6 +5100,10 @@ function selectSettingsPanel(panel: SettingsPanel) {
     button.classList.toggle('is-hidden', !panelAccess[tab]);
     button.classList.toggle('active', active);
     button.setAttribute('aria-selected', String(active));
+    if (tab === 'warehouse') {
+      const label = $('[data-warehouse-tab-label]', button);
+      if (label) label.textContent = warehouseSettingsMode() === 'receiver' ? '仓库同步' : '仓库登记';
+    }
   });
   $$<HTMLElement>('[data-settings-panel]').forEach((content) => {
     content.hidden = content.dataset.settingsPanel !== activeSettingsPanel;
@@ -5101,9 +5117,8 @@ function selectSettingsPanel(panel: SettingsPanel) {
   if (activeSettingsPanel === 'groups') selectOrganizationSettingsPanel(organizationSettingsView);
 }
 
-type WarehouseSetupStatus = { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean;
-  origin: string | null; pending?: number; conflict?: number; lastSyncAt?: string | null;
-  connection?: 'online' | 'unreachable' | 'attention' | 'checking' };
+type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean;
+  origin: string | null; lastSyncAt?: string | null };
 
 function ensureWarehouseSettingsPanel() {
   const account = $('[data-settings-panel="account"]');
@@ -5117,24 +5132,38 @@ function ensureWarehouseSettingsPanel() {
   tab.setAttribute('aria-selected', 'false');
   const icon = cloneButtonIcon('[data-open-settings]');
   if (icon) tab.append(icon);
-  tab.append('仓库同步');
+  const tabLabel = document.createElement('span');
+  tabLabel.dataset.warehouseTabLabel = '';
+  tabLabel.textContent = '仓库登记';
+  tab.append(tabLabel);
   tabs.append(tab);
 
   const panel = document.createElement('div');
   panel.dataset.settingsPanel = 'warehouse';
   panel.hidden = true;
   panel.innerHTML = `
-    <div class="settings-section-heading"><div><h3 data-sync-heading>仓库同步</h3><p data-sync-intro></p></div></div>
-    <div class="field" data-sync-code-field hidden>
-      <label for="warehouse-pairing-code">配对码</label>
-      <input id="warehouse-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴中心生成的配对码" />
-      <span class="field-hint" data-sync-code-hint></span>
+    <div class="settings-section-heading"><div><h3 data-sync-heading>仓库登记</h3><p data-sync-intro></p></div></div>
+    <div class="warehouse-settings-entry" data-warehouse-entry hidden>
+      <a class="button" href="/warehouse/">打开共享登记</a>
     </div>
-    <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
-    <div class="modal-footer" data-sync-actions></div>`;
+    <details class="warehouse-settings-connection" data-sync-connection open>
+      <summary data-sync-disclosure hidden>连接库存服务器（可选）</summary>
+      <p class="field-hint" data-sync-explanation hidden></p>
+      <div class="field" data-sync-code-field hidden>
+        <label for="warehouse-pairing-code">配对码</label>
+        <input id="warehouse-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴服务器生成的配对码" />
+        <span class="field-hint" data-sync-code-hint></span>
+      </div>
+      <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
+      <div class="modal-footer" data-sync-actions></div>
+    </details>`;
   account.before(panel);
   const heading = $('[data-sync-heading]', panel)!;
   const intro = $('[data-sync-intro]', panel)!;
+  const shared = $('[data-warehouse-entry]', panel)!;
+  const connection = $<HTMLDetailsElement>('[data-sync-connection]', panel)!;
+  const disclosure = $('[data-sync-disclosure]', panel)!;
+  const explanation = $('[data-sync-explanation]', panel)!;
   const codeField = $('[data-sync-code-field]', panel)!;
   const code = $<HTMLInputElement>('#warehouse-pairing-code', panel)!;
   const hint = $('[data-sync-code-hint]', panel)!;
@@ -5161,6 +5190,13 @@ function ensureWarehouseSettingsPanel() {
 
   async function loadPanel() {
     const request = ++generation;
+    const terminalMode = warehouseSettingsMode() === 'terminal';
+    heading.textContent = terminalMode ? '仓库登记' : '连接仓库登记机';
+    intro.textContent = '';
+    shared.hidden = !terminalMode;
+    disclosure.hidden = true;
+    explanation.hidden = true;
+    connection.open = true;
     code.value = '';
     codeField.hidden = true;
     $$('[data-sync-member-help]', panel).forEach((item) => item.remove());
@@ -5173,7 +5209,7 @@ function ensureWarehouseSettingsPanel() {
       hint.textContent = '';
       if (config.mode === 'receiver') {
         heading.textContent = '连接仓库登记机';
-        intro.textContent = '在仓库电脑打开 OpenLabStock 的「系统设置 → 仓库同步」，粘贴这里生成的配对码。';
+        intro.textContent = '复制配对码，在仓库电脑的「系统设置 → 仓库登记」中展开「连接库存服务器」，再粘贴配对码。';
         status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
         addAction(config.configured ? '显示配对码' : '生成配对码', true, async () => {
           const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({ action: 'pairing-code', origin: window.location.origin }) });
@@ -5203,26 +5239,19 @@ function ensureWarehouseSettingsPanel() {
         return;
       }
 
-      heading.textContent = '中心库存连接';
-      intro.textContent = config.configured ? '断网时登记保存在这台电脑，重新连上中心后自动补传。'
-        : '粘贴 OKK Lab 或自建 OpenLabStock 中心生成的配对码。首次连接会下载库存和成员。';
-      if (!config.configured && !config.canInitialize) {
-        status.textContent = '首次配对需要空白登记机。这台电脑已有库存或成员，现有数据已保留。';
-        return;
-      }
       if (config.configured) {
-        const connection = { online: '中心已连接', unreachable: '中心连接中断', attention: '中心同步异常', checking: '正在检查中心连接' };
-        status.textContent = `${connection[config.connection ?? 'checking']} · 待同步 ${config.pending ?? 0} 笔 · 待复核 ${config.conflict ?? 0} 笔`;
-        hint.textContent = '';
-        const shared = document.createElement('a');
-        shared.className = 'button';
-        shared.href = '/warehouse/';
-        shared.textContent = '打开共享登记';
-        actions.append(shared);
+        heading.textContent = '已连接库存服务器';
+        intro.textContent = '断网时登记保存在这台电脑，重新连上服务器后自动同步。';
+        status.textContent = warehouseSyncSummary(config, true);
+        const review = document.createElement('a');
+        review.href = '/warehouse/?sync=1';
+        review.className = config.conflict ? 'button primary' : 'button';
+        review.textContent = config.conflict ? '核对未同步的登记' : '查看同步详情';
+        actions.append(review);
         const instruction = document.createElement('p');
         instruction.className = 'field-hint';
         instruction.dataset.syncMemberHelp = '';
-        instruction.textContent = `${config.origin} · 最近同步 ${config.lastSyncAt ? formatExportTime(config.lastSyncAt) : '尚未完成'}`;
+        instruction.textContent = `服务器地址：${config.origin} · 最近成功同步：${config.lastSyncAt ? formatExportTime(config.lastSyncAt) : '暂无'}`;
         status.after(instruction);
         const memberHelp = document.createElement('p');
         memberHelp.className = 'field-hint';
@@ -5230,14 +5259,18 @@ function ensureWarehouseSettingsPanel() {
         memberHelp.textContent = '首次使用请到「成员管理」为同步来的成员设置本机密码，也可在共享登记中绑定个人码或校园卡。';
         instruction.after(memberHelp);
       } else {
+        heading.textContent = '单机工作台';
+        intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。多人轮流操作时，可打开共享登记，手动输入或扫码。';
+        disclosure.hidden = false;
+        connection.open = false;
+        explanation.hidden = false;
+        if (!config.canInitialize) {
+          explanation.textContent = '这台电脑已有本机数据。仍可粘贴服务器配对码并测试连接；首次配对目前只支持空白登记机，不会合并或上传本机库存和流水。';
+        } else {
+          explanation.textContent = '如果库存服务器提供配对码，可用它初始化这台空白登记机。配对后会下载库存和成员，库存档案由服务器管理。';
+        }
         code.readOnly = false;
         codeField.hidden = false;
-        hint.textContent = '成员使用各自的本机密码、个人码或校园卡在这台电脑登记。';
-        const shared = document.createElement('a');
-        shared.className = 'button';
-        shared.href = '/warehouse/';
-        shared.textContent = '打开共享登记';
-        actions.append(shared);
       }
       const command = async (action: 'test' | 'pair') => {
         if (!config.configured && !code.value.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
@@ -5246,7 +5279,7 @@ function ensureWarehouseSettingsPanel() {
           { method: 'POST', body: JSON.stringify({ action, ...(config.configured ? {} : { code: code.value }) }) });
         if (action === 'test') {
           status.textContent = config.configured
-            ? `中心可访问 · ${result.origin}`
+            ? `服务器可连接 · ${result.origin}`
             : `测试通过，尚未初始化 · ${result.materials} 项耗材 · ${result.members} 位成员`;
         } else {
           code.value = '';
@@ -5255,7 +5288,7 @@ function ensureWarehouseSettingsPanel() {
         }
       };
       addAction('测试连接', false, () => command('test'));
-      if (!config.configured) addAction('连接并初始化', true, () => command('pair'));
+      if (!config.configured && config.canInitialize) addAction('连接并初始化', true, () => command('pair'));
     } catch (error) {
       if (request === generation) status.textContent = (error as Error).message;
     }
@@ -5271,7 +5304,7 @@ function ensureWarehouseSettingsPanel() {
   });
 }
 
-let databaseRestoreToken = '';
+let resetDatabaseRestore = () => {};
 let databaseBackupPanel: HTMLElement | null = null;
 let alertSettingsPanel: HTMLElement | null = null;
 let maintenanceStatusPanel: HTMLElement | null = null;
@@ -5370,7 +5403,29 @@ function ensureDatabaseBackupPanel() {
   }
   const section = document.createElement('section');
   section.className = 'database-backup-panel';
-  section.innerHTML = '<div class="settings-section-heading"><span class="settings-section-icon" aria-hidden="true"></span><div><h3>数据备份与恢复</h3><p>仅系统所有者可以下载完整数据库，或从可信的 SQLite 备份恢复。</p></div></div><div class="import-warning"><span aria-hidden="true">!</span><span>恢复会替换当前库存、流水、账号和设置，并让所有成员重新登录。恢复前系统会自动保留一份 pre-restore 快照。</span></div><div class="database-backup-actions"><button class="button" type="button" data-download-database><span>下载数据库备份</span></button><div class="database-restore-form"><div class="field"><label for="database-restore-file">SQLite 备份文件</label><input id="database-restore-file" type="file" accept=".sqlite,.db,application/vnd.sqlite3" /></div><div class="field"><label for="database-restore-password">当前所有者密码</label><input id="database-restore-password" type="password" autocomplete="current-password" /></div><div class="database-restore-buttons"><button class="button tonal" type="button" data-authorize-database-restore><span>验证密码并授权</span></button><button class="button danger-filled" type="button" data-restore-database disabled><span>确认恢复数据库</span></button></div><span class="field-hint" data-database-restore-status>选择文件并验证密码后，授权有效 5 分钟。</span></div></div>';
+  section.innerHTML = `
+    <div class="settings-section-heading"><span class="settings-section-icon" aria-hidden="true"></span><div>
+      <h3>备份数据</h3><p>备份包含库存、出入库流水、账号和设置。请另存一份到其他设备或受控存储。</p>
+    </div></div>
+    <div class="database-backup-actions">
+      <button class="button" type="button" data-download-database><span>下载完整备份</span></button>
+      <details class="database-restore">
+        <summary>从备份恢复 / 换电脑</summary>
+        <div class="database-restore-form">
+          <p class="field-hint">换电脑前请先在旧电脑停止登记，再下载最终备份。恢复会替换当前库存、流水、账号和设置，不会合并。</p>
+          <div class="field"><label for="database-restore-file">OpenLabStock 备份文件</label><input id="database-restore-file" type="file" accept=".sqlite,.db,application/vnd.sqlite3" /></div>
+          <form class="database-restore-authorization">
+            <div class="field"><label for="database-restore-password">当前系统的所有者密码</label><input id="database-restore-password" type="password" autocomplete="current-password" required aria-describedby="database-restore-login-hint" /></div>
+            <p class="field-hint" id="database-restore-login-hint">在新电脑上，请输入新电脑刚设置的密码。恢复后则使用备份里的账号和密码登录。</p>
+            <div class="database-restore-buttons">
+              <button class="button tonal" type="submit" data-authorize-database-restore disabled><span>验证密码</span></button>
+              <button class="button danger-filled" type="button" data-restore-database disabled><span>替换并恢复</span></button>
+            </div>
+          </form>
+          <p class="field-hint" role="status" data-database-restore-status></p>
+        </div>
+      </details>
+    </div>`;
   const downloadButton = $<HTMLButtonElement>('[data-download-database]', section)!;
   const downloadIcon = cloneButtonIcon('[data-download-records]');
   if (downloadIcon) $('.settings-section-icon', section)?.append(downloadIcon.cloneNode(true));
@@ -5382,8 +5437,35 @@ function ensureDatabaseBackupPanel() {
   const fileInput = $<HTMLInputElement>('#database-restore-file', section)!;
   const passwordInput = $<HTMLInputElement>('#database-restore-password', section)!;
   const status = $('[data-database-restore-status]', section)!;
-  const syncRestoreButton = () => { restoreButton.disabled = !databaseRestoreToken || !fileInput.files?.length; };
-  fileInput.addEventListener('change', () => { databaseRestoreToken = ''; status.textContent = '文件已选择，请输入当前所有者密码并验证。'; syncRestoreButton(); });
+  const disclosure = $<HTMLDetailsElement>('.database-restore', section)!;
+  const authorizationForm = $<HTMLFormElement>('.database-restore-authorization', section)!;
+  let authorization: { token: string; expiresAt: number } | null = null;
+  let expiryTimer: number | undefined;
+  let selection = 0;
+  let busy = false;
+  const updateControls = () => {
+    const hasFile = Boolean(fileInput.files?.length);
+    fileInput.disabled = busy;
+    passwordInput.disabled = busy || !hasFile || Boolean(authorization);
+    authorizeButton.disabled = passwordInput.disabled;
+    restoreButton.disabled = busy || !hasFile || !authorization;
+  };
+  const clearAuthorization = (message: string) => {
+    window.clearTimeout(expiryTimer);
+    authorization = null;
+    selection++;
+    passwordInput.value = '';
+    status.textContent = message;
+    updateControls();
+  };
+  resetDatabaseRestore = () => {
+    disclosure.open = false;
+    fileInput.value = '';
+    clearAuthorization('');
+  };
+  disclosure.addEventListener('toggle', () => { if (!disclosure.open) resetDatabaseRestore(); });
+  fileInput.addEventListener('change', () => clearAuthorization(''));
+  updateControls();
   downloadButton.addEventListener('click', async () => {
     downloadButton.disabled = true;
     try {
@@ -5398,34 +5480,61 @@ function ensureDatabaseBackupPanel() {
       link.download = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] ?? 'OpenLabStock-database.sqlite';
       link.click();
       URL.revokeObjectURL(link.href);
-      toast('数据库备份已下载');
+      toast('下载已开始。请将备份另存一份到其他设备。');
     } catch (failure) { toast((failure as Error).message); }
     finally { downloadButton.disabled = false; }
   });
-  authorizeButton.addEventListener('click', async () => {
-    if (!state?.user.isOwner) return;
-    authorizeButton.disabled = true;
+  authorizationForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!state?.user.isOwner || authorizeButton.disabled) return;
+    const requestSelection = selection;
+    const currentPassword = passwordInput.value;
+    const startedAt = Date.now();
+    busy = true;
+    updateControls();
+    status.textContent = '正在验证密码…';
     try {
-      const result = await api<{ token: string }>('/api/admin/database-restore/authorize', { method: 'POST', body: JSON.stringify({ currentPassword: passwordInput.value }) });
-      databaseRestoreToken = result.token;
-      status.textContent = '密码验证通过。授权有效 5 分钟，请确认文件无误后恢复。';
-      syncRestoreButton();
-    } catch (failure) { databaseRestoreToken = ''; syncRestoreButton(); toast((failure as Error).message); }
-    finally { authorizeButton.disabled = false; }
+      const result = await api<{ token: string; expiresInSeconds: number }>('/api/admin/database-restore/authorize', { method: 'POST', body: JSON.stringify({ currentPassword }) });
+      if (requestSelection !== selection) return;
+      authorization = { token: result.token, expiresAt: startedAt + result.expiresInSeconds * 1000 };
+      status.textContent = '密码已验证。请确认选择的是要恢复的备份。';
+      expiryTimer = window.setTimeout(() => clearAuthorization('验证已过期，请重新输入密码。'), Math.max(0, authorization.expiresAt - Date.now()));
+    } catch (failure) {
+      if (requestSelection === selection) clearAuthorization((failure as Error).message);
+    } finally {
+      passwordInput.value = '';
+      busy = false;
+      updateControls();
+      if (requestSelection === selection && authorization) restoreButton.focus({ preventScroll: true });
+    }
   });
   restoreButton.addEventListener('click', async () => {
     const file = fileInput.files?.[0];
-    if (!file || !databaseRestoreToken) return;
-    if (!await askConfirmation({ title: '确认替换数据库？', message: '这会覆盖当前库存、流水、成员和系统设置，所有成员需要重新登录。系统会先自动保存 pre-restore 快照。', confirmLabel: '替换并恢复' })) return;
-    restoreButton.disabled = true;
+    const approved = authorization;
+    if (!file || !approved || busy) return;
+    if (!await askConfirmation({ title: '用备份替换当前数据？', message: '系统会先自动备份当前数据，再用你选的文件替换。恢复后请使用备份里的账号和密码重新登录。', confirmLabel: '确认替换并恢复' })) return;
+    if (approved !== authorization) return;
+    if (approved.expiresAt <= Date.now()) {
+      clearAuthorization('验证已过期，请重新输入密码。');
+      return;
+    }
+    busy = true;
+    clearAuthorization('正在恢复，请不要关闭页面…');
+    const requestSelection = selection;
     try {
-      const response = await fetch('/api/admin/database-restore', { method: 'POST', headers: { 'Content-Type': 'application/vnd.sqlite3', 'X-OpenLabStock-Restore-Token': databaseRestoreToken }, body: file });
+      const response = await fetch('/api/admin/database-restore', { method: 'POST', headers: { 'Content-Type': 'application/vnd.sqlite3', 'X-OpenLabStock-Restore-Token': approved.token }, body: file });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error ?? '数据库恢复失败');
-      databaseRestoreToken = '';
       closeModals();
-      showLogin('数据库已恢复，请使用备份中的账号重新登录');
-    } catch (failure) { toast((failure as Error).message); syncRestoreButton(); }
+      showLogin('恢复完成，请使用备份里的账号和密码登录。');
+    } catch (failure) {
+      const message = (failure as Error).message;
+      if (requestSelection === selection) status.textContent = `${message}。再次尝试前请重新验证密码。`;
+      else toast(message);
+    } finally {
+      busy = false;
+      updateControls();
+    }
   });
   databaseSettingsPanel.append(section);
   databaseBackupPanel = section;

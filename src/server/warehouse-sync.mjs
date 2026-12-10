@@ -55,14 +55,14 @@ function warehousePairingSettings({ warehouseId, deviceId, token }, origin) {
 
 export function readWarehousePairingCode(input) {
   const code = typeof input === 'string' ? input.trim() : '';
-  if (code.length > 2048 || !/^OLS1\.[a-zA-Z0-9_-]+$/.test(code)) throw failure(400, '请粘贴中心生成的完整配对码。');
+  if (code.length > 2048 || !/^OLS1\.[a-zA-Z0-9_-]+$/.test(code)) throw failure(400, '请粘贴服务器生成的完整配对码。');
   try {
     const { warehouseId, deviceId, token, origin } = JSON.parse(Buffer.from(code.slice(5), 'base64url').toString('utf8'));
     if (![warehouseId, deviceId, token, origin].every((value) => typeof value === 'string')) throw new Error('Invalid pairing fields');
     return readWarehouseSyncConfig({ WAREHOUSE_SYNC_MODE: 'terminal', WAREHOUSE_SYNC_WAREHOUSE_ID: warehouseId,
       WAREHOUSE_SYNC_DEVICE_ID: deviceId, WAREHOUSE_SYNC_TOKEN: token, WAREHOUSE_SYNC_URL: origin });
   } catch {
-    throw failure(400, '配对码无效，请从中心重新复制。');
+    throw failure(400, '配对码无效，请从服务器重新复制。');
   }
 }
 
@@ -75,20 +75,20 @@ export async function checkWarehouseConnection(config, { initialize = false, aft
     response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
       headers: { Authorization: `Bearer ${config.token}` } });
   } catch {
-    throw failure(502, '无法连接中心。请检查网络、证书和中心地址。');
+    throw failure(502, '无法连接服务器。请检查网络、证书和服务器地址。');
   }
   if (!response.ok) {
     await response.body?.cancel();
-    if ([401, 403].includes(response.status)) throw failure(400, '中心未认出这台登记机，请核对配对码。');
-    if (response.status === 409) throw failure(409, '中心缺少这台登记机的入账回执，请检查中心是否恢复了旧备份。');
-    throw failure(502, '中心未能提供仓库数据，请确认已启用接收登记。');
+    if ([401, 403].includes(response.status)) throw failure(400, '服务器未认出这台登记机，请核对配对码。');
+    if (response.status === 409) throw failure(409, '服务器找不到这台登记机的同步记录，请检查服务器是否恢复了旧备份。');
+    throw failure(502, '服务器未能提供仓库数据，请确认已启用接收登记。');
   }
   const payload = await response.json().catch(() => null);
   if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
     || payload.afterOperation !== afterOperation || !payload.baseline
     || payload.revision !== hash(JSON.stringify([1, afterOperation, payload.baseline])).toString('hex')
     || (initialize && !validSetupBaseline(payload.baseline))) {
-    throw failure(502, '中心返回的数据不支持首次配对，请确认中心已升级。');
+    throw failure(502, '服务器返回的数据不支持首次配对，请确认服务器已升级。');
   }
   return payload;
 }
@@ -112,13 +112,13 @@ export function queueWarehouseRegistration(view, config, user, registration, occ
 function queueOperation(view, config, user, content, occurredAt, recordIds) {
   if (config?.mode !== 'terminal') return;
   if (view.warehouseSync.isLocalSetupOwner(user.id)) {
-    throw failure(403, '请使用从中心同步的成员账号登记。本机管理员负责设置和成员密码。');
+    throw failure(403, '请使用从服务器同步的成员账号登记。本机管理员负责设置和成员密码。');
   }
   const head = view.warehouseSync.head();
   if (head?.state === 'pending' && head.review) {
     const locked = new Set(operationLines(JSON.parse(head.payload)).map(({ id }) => id));
     if (operationLines(content).some(({ id }) => locked.has(id))) {
-      throw failure(409, '该耗材正在等待中心确认复核结果。请确认后再登记此耗材。');
+      throw failure(409, '这项耗材的核对结果正等待服务器确认。确认后才能再次登记这项耗材。');
     }
   }
   view.warehouseSync.enqueue({
@@ -185,7 +185,7 @@ export function retryWarehouseConflict(view, config, input, actor, validateCorre
   const head = view.warehouseSync.head();
   const receipt = head?.result && JSON.parse(head.result);
   const note = typeof input?.note === 'string' ? input.note.trim() : '';
-  if (!note || note.length > 200) throw failure(400, '请填写 200 字以内的复核说明。');
+  if (!note || note.length > 200) throw failure(400, '请填写 200 字以内的核对说明。');
   if (head?.state !== 'conflict' || head.operationId !== input.operationId || (receipt?.attempt ?? 0) !== input.attempt) {
     throw failure(409, '该登记状态已变化，请刷新同步详情。');
   }
@@ -194,7 +194,7 @@ export function retryWarehouseConflict(view, config, input, actor, validateCorre
   const attempt = (receipt.attempt ?? 0) + 1;
   let review;
   if (action !== 'retry') {
-    if (!view.warehouseSync.canReviewAdjustments()) throw failure(409, '请先连接支持调减和作废的新版中心。');
+    if (!view.warehouseSync.canReviewAdjustments()) throw failure(409, '请先连接支持调减和作废的新版服务器。');
     const operation = JSON.parse(head.payload);
     review = normalizeWarehouseReview({ action, quantity: input.quantity, note, reviewerId: actor.id,
       reviewerName: actor.name, reviewedAt: new Date().toISOString() }, operation);
@@ -285,7 +285,7 @@ export function warehouseBaselineCursor(config, query) {
 }
 
 export function warehouseBaselineEnvelope(config, query, afterOperation, baseline) {
-  if (!baseline) throw failure(409, '中心缺少登记机最近的入账回执。');
+  if (!baseline) throw failure(409, '服务器找不到登记机最近一次的同步记录。');
   const revision = hash(JSON.stringify([1, afterOperation, baseline])).toString('hex');
   return { version: 1, reviewVersion: 1, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision,
     baseline: revision === query.get('revision') ? null : baseline };
@@ -352,13 +352,13 @@ export function replayWarehouseReceipt({ identity: { attempt }, inputHash, revie
     const result = typeof previous.result === 'string' ? JSON.parse(previous.result) : previous.result;
     if (result.state === 'applied' || attempt <= (result.attempt ?? 0)) {
       if ((review || result.review) && (attempt !== result.attempt || !sameReview(review, result.review))) {
-        throw failure(409, '中心已记录不同的复核结果。');
+        throw failure(409, '服务器已记录不同的核对结果。');
       }
       return result;
     }
-    if (attempt !== (result.attempt ?? 0) + 1) throw failure(409, '登记复核次数与中心回执不一致。');
+    if (attempt !== (result.attempt ?? 0) + 1) throw failure(409, '登记核对次数与服务器记录不一致。');
   } else if (attempt !== 0) {
-    throw failure(409, '中心未找到待复核的登记回执。');
+    throw failure(409, '服务器未找到这笔需要核对的登记。');
   }
   return null;
 }

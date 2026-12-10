@@ -109,9 +109,10 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
 #direction-dialog { max-width: 29rem; border: 1px solid var(--line); border-radius: .85rem; padding: 1.35rem; color: inherit; }
 #direction-dialog::backdrop { background: rgb(23 36 47 / .48); }
 #direction-dialog .actions { justify-content: end; margin-bottom: 0; }
-#sync-conflict-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .4rem 1rem; }
+#sync-conflict > p { margin-top: .55rem; overflow-wrap: anywhere; }
+#sync-conflict-details { display: grid; grid-template-columns: fit-content(44%) minmax(0, 1fr); gap: .4rem 1rem; overflow-wrap: anywhere; }
 #sync-conflict-details dt { color: var(--muted); }
-#sync-conflict-details dd { margin: 0; overflow-wrap: anywhere; }
+#sync-conflict-details dd { margin: 0; }
 #sync-device-identifiers { overflow-wrap: anywhere; }
 #sync-retry-form { display: grid; gap: .55rem; }
 #sync-retry-form .actions { margin-top: .2rem; }
