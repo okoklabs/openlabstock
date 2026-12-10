@@ -1,5 +1,13 @@
 # Windows 运维向导
 
+## 仓库电脑安装版
+
+Windows x64 安装器和免安装便携版都从 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 获取。Setup EXE 按当前 Windows 用户安装并创建开始菜单入口；程序与本地 SQLite 数据分开放置，卸载会保留数据库和备份。安装器尚未代码签名，Windows SmartScreen 可能提示未知发布者；分发时应同时提供 `.sha256` 校验文件和包内 `BUILD.txt`。
+
+如果不想安装，可继续使用 Windows x64 便携 ZIP；两种模式都无需另装 Node.js，并将本机库存和备份放在 `%LOCALAPPDATA%\OpenLabStock\Warehouse\`。
+
+安装包的可重复构建和隔离安装/升级/卸载验收脚本见 [`installer/`](./installer/)。
+
 `OpenLabStock-Operations.cmd` 是面向 Windows 维护者的双击入口，用于连接一台已经安装好 OpenLabStock 的 Linux/systemd 实例。它把常用操作收敛为一个菜单：
 
 1. **更新 VPS 应用**：选择或生成生产包，先备份数据库，再安全切换程序并检查健康；不更新 GitHub 或公开官网。

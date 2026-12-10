@@ -45,7 +45,7 @@ try {
 
     $existing = Find-InstalledProcess
     if ($null -ne $existing) {
-        Start-Process -FilePath $url
+        if ($env:OPENLABSTOCK_NO_BROWSER -ne '1') { Start-Process -FilePath $url }
         exit 0
     }
 
@@ -57,7 +57,6 @@ try {
         -RedirectStandardError $stderr -PassThru
 
     $ready = $false
-    $isSetup = $false
     for ($attempt = 0; $attempt -lt 80; $attempt++) {
         $appProcess.Refresh()
         if ($appProcess.HasExited) {
@@ -83,13 +82,7 @@ try {
     }
     if (!$ready) { throw "OpenLabStock did not respond on 127.0.0.1:$port. Check the launcher log under LocalAppData." }
 
-    try {
-        $setup = Invoke-WebRequest -Uri ($url + 'setup') -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
-        $isSetup = $setup.StatusCode -eq 200
-    } catch {
-        $isSetup = $false
-    }
-    if (!$isSetup) { Start-Process -FilePath $url }
+    if ($env:OPENLABSTOCK_NO_BROWSER -ne '1') { Start-Process -FilePath $url }
 } catch {
     Show-OpenLabStockError ($_.Exception.Message + "`n`nLogs: " + (Join-Path $base 'logs'))
     exit 1

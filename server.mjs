@@ -3786,7 +3786,7 @@ const warehouseSyncTimer = setInterval(() => {
 }, 1000).unref();
 
 let shutdownStarted = false;
-function shutdown(signal) {
+export function shutdown(signal) {
   if (shutdownStarted) return;
   shutdownStarted = true;
   maintenanceMode = true;

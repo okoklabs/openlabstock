@@ -12,5 +12,6 @@ Uninstalling OpenLabStock removes the installed program but intentionally keeps
 the database and backups. Copy a verified backup to another device regularly.
 The Windows x64 portable ZIP remains available if you prefer not to install.
 
-The installer is not code-signed. Windows may show a publisher confirmation.
-The included BUILD.txt identifies the source commit and verified package.
+The installer is not code-signed, so Windows SmartScreen may warn about an
+unknown publisher. Check the SHA-256 file and the included BUILD.txt, which
+identifies the source commit and verified package.

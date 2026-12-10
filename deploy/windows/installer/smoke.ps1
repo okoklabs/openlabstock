@@ -21,8 +21,48 @@ $previousLocalAppData = $env:LOCALAPPDATA
 $previousInitialPassword = $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD
 $previousNoErrorDialog = $env:OPENLABSTOCK_NO_ERROR_DIALOG
 $previousPortablePort = $env:OPENLABSTOCK_PORTABLE_PORT
+$previousNoBrowser = $env:OPENLABSTOCK_NO_BROWSER
+$proxyVariables = @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')
+$previousProxyValues = @{}
+foreach ($name in $proxyVariables) { $previousProxyValues[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+$registryPaths = @(
+    'HKCU:\Software\OpenLabStock',
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock'
+)
+$registrySnapshots = foreach ($path in $registryPaths) {
+    if (!(Test-Path -LiteralPath $path)) {
+        [pscustomobject]@{ Path = $path; Existed = $false; Values = @{} }
+        continue
+    }
+    $key = Get-Item -LiteralPath $path
+    $values = @{}
+    foreach ($name in $key.GetValueNames()) {
+        $values[$name] = [pscustomobject]@{
+            Value = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            Kind = $key.GetValueKind($name).ToString()
+        }
+    }
+    [pscustomobject]@{ Path = $path; Existed = $true; Values = $values }
+}
+$programsPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+$desktopPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+$shortcutPaths = @(
+    (Join-Path $programsPath 'OpenLabStock\OpenLabStock.lnk'),
+    (Join-Path $programsPath 'OpenLabStock\Stop OpenLabStock.lnk'),
+    (Join-Path $programsPath 'OpenLabStock\Backup OpenLabStock.lnk'),
+    (Join-Path $desktopPath 'OpenLabStock.lnk')
+)
+$shortcutBackupDirectory = New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'original-shortcuts')
+$shortcutSnapshots = foreach ($path in $shortcutPaths) {
+    $backup = Join-Path $shortcutBackupDirectory.FullName ([guid]::NewGuid().ToString('N') + '.lnk')
+    $existed = Test-Path -LiteralPath $path -PathType Leaf
+    if ($existed) { Copy-Item -LiteralPath $path -Destination $backup }
+    [pscustomobject]@{ Path = $path; Existed = $existed; Backup = $backup }
+}
 $env:LOCALAPPDATA = $profile
 $env:OPENLABSTOCK_NO_ERROR_DIALOG = '1'
+$env:OPENLABSTOCK_NO_BROWSER = '1'
+foreach ($name in $proxyVariables) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
 $portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $portProbe.Start()
 $testPort = $portProbe.LocalEndpoint.Port
@@ -34,9 +74,10 @@ $success = $false
 $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 function Install-OpenLabStock {
-    $process = Start-Process -FilePath $setup.FullName -ArgumentList @(
-        '/S', "/D=$installPath"
-    ) -PassThru -WindowStyle Hidden
+    Write-Output '[smoke] launching installer'
+    New-Item -Path 'HKCU:\Software\OpenLabStock' -Force | Out-Null
+    Set-ItemProperty -LiteralPath 'HKCU:\Software\OpenLabStock' -Name InstallDir -Value $installPath
+    $process = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -PassThru -WindowStyle Hidden
     if (!$process.WaitForExit(120000)) {
         $process.Refresh()
         if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
@@ -44,18 +85,30 @@ function Install-OpenLabStock {
     }
     $process.Refresh()
     if ($process.ExitCode -ne 0) { throw "Installer exited with code $($process.ExitCode)." }
+    Write-Output '[smoke] installer exited successfully'
 }
 
 function Start-OpenLabStock([switch]$FirstStart) {
     $scriptPath = Join-Path $installPath 'Start OpenLabStock.ps1'
     $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '"'
-    $process = Start-Process -FilePath $windowsPowerShell -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+    Write-Output '[smoke] invoking installed launcher script'
+    $process = Start-Process -FilePath $windowsPowerShell -ArgumentList $arguments -PassThru -WindowStyle Hidden
+    if (!$process.WaitForExit(30000)) {
+        $process.Refresh()
+        if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+        throw 'The installed launcher script did not return within 30 seconds.'
+    }
+    $process.Refresh()
     if ($process.ExitCode -ne 0) { throw "Start shortcut script exited with code $($process.ExitCode). See $profile\OpenLabStock\Warehouse\logs." }
+    Write-Output '[smoke] launcher script returned'
     if ($FirstStart) { $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $null }
     for ($attempt = 0; $attempt -lt 80; $attempt++) {
         try {
-            $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -Proxy $null -TimeoutSec 2
-            if ($health.ok) { return }
+            $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -NoProxy -ConnectionTimeoutSeconds 2 -OperationTimeoutSeconds 5
+            if ($health.ok) {
+                Write-Output '[smoke] service health check passed'
+                return
+            }
         } catch {}
         Start-Sleep -Milliseconds 250
     }
@@ -65,26 +118,31 @@ function Start-OpenLabStock([switch]$FirstStart) {
 function Stop-OpenLabStock {
     $scriptPath = Join-Path $installPath 'Stop OpenLabStock.ps1'
     $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '" -Quiet'
+    Write-Output '[smoke] requesting graceful service stop'
     $process = Start-Process -FilePath $windowsPowerShell -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw "Stop script exited with code $($process.ExitCode)." }
+    Write-Output '[smoke] service stopped'
 }
 
 function Invoke-AdminLogin {
+    Write-Output '[smoke] authenticating as local warehouse administrator'
     $script:session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
     $body = @{ username = 'warehouse-admin'; password = $password } | ConvertTo-Json -Compress
-    $login = Invoke-RestMethod -Uri "$baseUrl/api/login" -Proxy $null -Method Post -ContentType 'application/json' `
-        -Headers @{ Origin = $baseUrl } -Body $body -WebSession $session
+    $login = Invoke-RestMethod -Uri "$baseUrl/api/login" -NoProxy -Method Post -ContentType 'application/json' `
+        -Headers @{ Origin = $baseUrl } -Body $body -WebSession $session -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
     if ($login.user.username -ne 'warehouse-admin') { throw 'Local administrator login failed.' }
 }
 
 function Invoke-InventoryCommand([string]$Route, [hashtable]$Body) {
-    return Invoke-RestMethod -Uri "$baseUrl/api/$Route" -Proxy $null -Method Post -ContentType 'application/json' `
-        -Headers @{ Origin = $baseUrl } -Body ($Body | ConvertTo-Json -Depth 10 -Compress) -WebSession $session
+    return Invoke-RestMethod -Uri "$baseUrl/api/$Route" -NoProxy -Method Post -ContentType 'application/json' `
+        -Headers @{ Origin = $baseUrl } -Body ($Body | ConvertTo-Json -Depth 10 -Compress) -WebSession $session `
+        -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
 }
 
 try {
     # The NSIS finish page may launch the app after a silent install; seed the test-only password first.
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
+    Write-Output '[smoke] clean per-user install'
     Install-OpenLabStock
     $shortcuts = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenLabStock'
     foreach ($shortcut in @('OpenLabStock.lnk', 'Stop OpenLabStock.lnk', 'Backup OpenLabStock.lnk')) {
@@ -93,33 +151,38 @@ try {
     $uninstaller = Join-Path $installPath 'Uninstall.exe'
     if (!(Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'The installer did not create its uninstaller.' }
 
+    Write-Output '[smoke] first service startup'
     Start-OpenLabStock -FirstStart
     Invoke-AdminLogin
+    Write-Output '[smoke] create stock and issue a transaction'
     $material = (Invoke-InventoryCommand 'materials' @{
         name = 'Installer smoke fixture'; unit = 'box'; category = 'Test'; trackingMode = 'quantity'
     }).material
     Invoke-InventoryCommand 'transactions' @{
         type = 'in'; materialId = $material.id; quantity = 9; counterparty = 'Installer smoke supplier'
     } | Out-Null
+    Write-Output '[smoke] stop and restart the service'
     Stop-OpenLabStock
 
     Start-OpenLabStock
     Invoke-AdminLogin
-    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -Proxy $null -WebSession $session
+    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
     if ($snapshot.transactionTotal -ne 1 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 9) {
         throw 'The installed database did not persist across service restart.'
     }
     Stop-OpenLabStock
 
+    Write-Output '[smoke] upgrade install while retaining SQLite data'
     Install-OpenLabStock
     Start-OpenLabStock
     Invoke-AdminLogin
-    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -Proxy $null -WebSession $session
+    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
     if ($snapshot.transactionTotal -ne 1 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 9) {
         throw 'Reinstall/upgrade did not preserve the local inventory database.'
     }
     Stop-OpenLabStock
 
+    Write-Output '[smoke] create and verify a database backup'
     $backupLauncher = Join-Path $installPath 'launcher.mjs'
     & (Join-Path $installPath 'runtime\node.exe') $backupLauncher --backup
     if ($LASTEXITCODE -ne 0) { throw 'The installed backup command failed.' }
@@ -129,6 +192,7 @@ try {
         throw 'Expected local database and backup files before uninstall.'
     }
 
+    Write-Output '[smoke] uninstall without deleting database or backup'
     $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S') -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw "Uninstaller exited with code $($process.ExitCode)." }
     if (!(Test-Path -LiteralPath $database -PathType Leaf) -or !(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File)) {
@@ -136,9 +200,10 @@ try {
     }
 
     Install-OpenLabStock
+    Write-Output '[smoke] reinstall and verify retained inventory'
     Start-OpenLabStock
     Invoke-AdminLogin
-    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -Proxy $null -WebSession $session
+    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
     if ($snapshot.transactionTotal -ne 1 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 9) {
         throw 'Reinstall after uninstall did not find the retained database.'
     }
@@ -158,6 +223,35 @@ try {
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $previousInitialPassword
     $env:OPENLABSTOCK_NO_ERROR_DIALOG = $previousNoErrorDialog
     $env:OPENLABSTOCK_PORTABLE_PORT = $previousPortablePort
+    $env:OPENLABSTOCK_NO_BROWSER = $previousNoBrowser
+    foreach ($name in $proxyVariables) { [Environment]::SetEnvironmentVariable($name, $previousProxyValues[$name], 'Process') }
+    foreach ($snapshot in $registrySnapshots) {
+        if (!$snapshot.Existed) {
+            if (Test-Path -LiteralPath $snapshot.Path) { Remove-Item -LiteralPath $snapshot.Path -Recurse -Force }
+            continue
+        }
+        New-Item -Path $snapshot.Path -Force | Out-Null
+        $key = Get-Item -LiteralPath $snapshot.Path
+        foreach ($name in $key.GetValueNames()) {
+            if (!$snapshot.Values.ContainsKey($name)) { Remove-ItemProperty -LiteralPath $snapshot.Path -Name $name -ErrorAction SilentlyContinue }
+        }
+        foreach ($name in $snapshot.Values.Keys) {
+            $entry = $snapshot.Values[$name]
+            if ($name -eq '') {
+                Set-Item -LiteralPath $snapshot.Path -Value $entry.Value
+            } else {
+                New-ItemProperty -LiteralPath $snapshot.Path -Name $name -Value $entry.Value -PropertyType $entry.Kind -Force | Out-Null
+            }
+        }
+    }
+    foreach ($snapshot in $shortcutSnapshots) {
+        if ($snapshot.Existed) {
+            New-Item -ItemType Directory -Path (Split-Path -Parent $snapshot.Path) -Force | Out-Null
+            Copy-Item -LiteralPath $snapshot.Backup -Destination $snapshot.Path -Force
+        } elseif (Test-Path -LiteralPath $snapshot.Path -PathType Leaf) {
+            Remove-Item -LiteralPath $snapshot.Path -Force
+        }
+    }
     $resolved = (Resolve-Path -LiteralPath $scratch.FullName).ProviderPath
     if ($success -and $resolved.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $resolved) -like 'OpenLabStock-setup-smoke-*') {
         Remove-Item -LiteralPath $resolved -Recurse -Force

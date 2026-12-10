@@ -182,12 +182,16 @@ async function main() {
   const stopFile = path.join(base, 'stop.request');
   try { unlinkSync(stopFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   writeFileSync(pidFile, String(process.pid), 'utf8');
-  // Installer stop requests are converted into SIGTERM so server.mjs can drain
-  // requests and close SQLite through its existing graceful-shutdown handler.
+  let stopRequestedBeforeReady = false;
+  let stopServer;
+  // Windows does not provide POSIX signal delivery for a process to signal
+  // itself. Call the server's shutdown hook directly so active requests drain
+  // and SQLite is closed before the launcher releases its lock.
   const stopWatcher = setInterval(() => {
     if (!existsSync(stopFile)) return;
     try { unlinkSync(stopFile); } catch {}
-    process.kill(process.pid, 'SIGTERM');
+    if (stopServer) stopServer('installer');
+    else stopRequestedBeforeReady = true;
   }, 250);
   stopWatcher.unref();
   process.once('exit', () => {
@@ -212,7 +216,10 @@ async function main() {
     INITIAL_ADMIN_PASSWORD: needsSetup ? await firstPassword() : '',
   });
   delete process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD;
-  await import(new URL('server.mjs', app));
+  const serverRuntime = await import(new URL('server.mjs', app));
+  stopServer = serverRuntime.shutdown;
+  if (typeof stopServer !== 'function') throw new Error('The server does not expose its graceful shutdown hook.');
+  if (stopRequestedBeforeReady) stopServer('installer');
   delete process.env.INITIAL_ADMIN_PASSWORD;
   await waitForApp(appVersion, token);
   const openUrl = openWarehouse ? `${url}warehouse/` : url;
