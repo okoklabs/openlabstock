@@ -180,18 +180,37 @@ async function main() {
 
   const pidFile = path.join(base, 'launcher.pid');
   const stopFile = path.join(base, 'stop.request');
+  const stopCompleteFile = path.join(base, 'stop.complete');
   try { unlinkSync(stopFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  try { unlinkSync(stopCompleteFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   writeFileSync(pidFile, String(process.pid), 'utf8');
   let stopRequestedBeforeReady = false;
+  let stopPromise;
   let stopServer;
+  let stopWatcher;
+  const requestGracefulStop = () => {
+    if (stopPromise) return stopPromise;
+    if (!stopServer) {
+      stopRequestedBeforeReady = true;
+      return undefined;
+    }
+    clearInterval(stopWatcher);
+    console.log('收到停止请求，正在安全关闭服务并保存数据…');
+    stopPromise = stopServer('installer').then(() => {
+      writeFileSync(stopCompleteFile, String(process.pid), 'utf8');
+      process.exit(0);
+    });
+    return stopPromise;
+  };
   // Windows does not provide POSIX signal delivery for a process to signal
   // itself. Call the server's shutdown hook directly so active requests drain
   // and SQLite is closed before the launcher releases its lock.
-  const stopWatcher = setInterval(() => {
+  stopWatcher = setInterval(() => {
     if (!existsSync(stopFile)) return;
     try { unlinkSync(stopFile); } catch {}
-    if (stopServer) stopServer('installer');
-    else stopRequestedBeforeReady = true;
+    void requestGracefulStop().catch((error) => {
+      console.error('Could not stop OpenLabStock safely:', error);
+    });
   }, 250);
   stopWatcher.unref();
   process.once('exit', () => {
@@ -219,7 +238,7 @@ async function main() {
   const serverRuntime = await import(new URL('server.mjs', app));
   stopServer = serverRuntime.shutdown;
   if (typeof stopServer !== 'function') throw new Error('The server does not expose its graceful shutdown hook.');
-  if (stopRequestedBeforeReady) stopServer('installer');
+  if (stopRequestedBeforeReady) await requestGracefulStop();
   delete process.env.INITIAL_ADMIN_PASSWORD;
   await waitForApp(appVersion, token);
   const openUrl = openWarehouse ? `${url}warehouse/` : url;

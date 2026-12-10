@@ -3785,10 +3785,9 @@ const warehouseSyncTimer = setInterval(() => {
     .finally(() => { warehouseUpload = undefined; });
 }, 1000).unref();
 
-let shutdownStarted = false;
+let shutdownPromise;
 export function shutdown(signal) {
-  if (shutdownStarted) return;
-  shutdownStarted = true;
+  if (shutdownPromise) return shutdownPromise;
   maintenanceMode = true;
   if (warehouseSyncTimer) clearInterval(warehouseSyncTimer);
   console.log(`Received ${signal}; waiting for active requests to finish`);
@@ -3797,14 +3796,36 @@ export function shutdown(signal) {
     process.exit(1);
   }, 15_000);
   forceExit.unref();
-  server.close(async () => {
-    await warehouseUpload;
-    clearTimeout(forceExit);
-    try { storage.close(); } catch (error) { console.error(error); }
-    try { await sharedPostgresRuntime?.close(); } catch (error) { console.error(error); }
-    process.exit(0);
+  shutdownPromise = new Promise((resolve, reject) => {
+    server.close((error) => {
+      if (error) {
+        clearTimeout(forceExit);
+        reject(error);
+        return;
+      }
+      void (async () => {
+        await warehouseUpload;
+        try { storage.close(); } catch (closeError) { console.error(closeError); }
+        try { await sharedPostgresRuntime?.close(); } catch (closeError) { console.error(closeError); }
+        clearTimeout(forceExit);
+        resolve();
+      })().catch((closeError) => {
+        clearTimeout(forceExit);
+        reject(closeError);
+      });
+    });
   });
+  return shutdownPromise;
 }
 
-process.once('SIGTERM', () => shutdown('SIGTERM'));
-process.once('SIGINT', () => shutdown('SIGINT'));
+function shutdownFromSignal(signal) {
+  void shutdown(signal)
+    .then(() => process.exit(0))
+    .catch((error) => {
+      console.error('Graceful shutdown failed:', error);
+      process.exit(1);
+    });
+}
+
+process.once('SIGTERM', () => shutdownFromSignal('SIGTERM'));
+process.once('SIGINT', () => shutdownFromSignal('SIGINT'));

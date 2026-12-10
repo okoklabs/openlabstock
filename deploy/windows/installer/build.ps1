@@ -13,12 +13,14 @@ $expectedHash = ((Get-Content -LiteralPath $expectedHashPath -Raw).Trim() -split
 if ($expectedHash -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $archive.FullName).Hash -ne $expectedHash) {
     throw 'Portable archive SHA-256 mismatch.'
 }
-if ($archive.Name -notmatch '^OpenLabStock-windows-x64-portable-(\d{8}-r[1-9]\d*)\.zip$') {
+$portableNameMatch = [regex]::Match($archive.Name, '^OpenLabStock-windows-x64-portable-(\d{8}-r[1-9]\d*)(-pilot)?\.zip$')
+if (!$portableNameMatch.Success) {
     throw 'Expected a versioned OpenLabStock Windows x64 portable ZIP.'
 }
-$releaseTag = $Matches[1]
+$releaseTag = $portableNameMatch.Groups[1].Value
+$artifactSuffix = $portableNameMatch.Groups[2].Value
 $output = (Resolve-Path -LiteralPath $OutputDirectory).ProviderPath
-$installerName = "OpenLabStock-Setup-windows-x64-$releaseTag.exe"
+$installerName = "OpenLabStock-Setup-windows-x64-$releaseTag$artifactSuffix.exe"
 $installerPath = Join-Path $output $installerName
 $checksumPath = "$installerPath.sha256"
 if ((Test-Path -LiteralPath $installerPath) -or (Test-Path -LiteralPath $checksumPath)) {
@@ -87,6 +89,7 @@ try {
     $nsi = Join-Path $PSScriptRoot 'OpenLabStock.nsi'
     $arguments = @(
         "/DReleaseTag=$releaseTag",
+        "/DArtifactSuffix=$artifactSuffix",
         "/DInstallerVersion=$installerVersion",
         "/DPayloadDir=$($payload.FullName)",
         "/DOutputDir=$output",
@@ -94,7 +97,7 @@ try {
     )
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw "NSIS compiler exited with code $LASTEXITCODE." }
-    if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw 'Inno Setup did not create the expected installer.' }
+    if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw 'NSIS did not create the expected installer.' }
     $hash = (Get-FileHash -LiteralPath $installerPath).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText($checksumPath, "$hash  $installerName`n")
     Get-Item -LiteralPath $installerPath, $checksumPath | Select-Object FullName, Length

@@ -9,7 +9,8 @@ $expectedHash = ((Get-Content -LiteralPath $expectedHashPath -Raw).Trim() -split
 if ($expectedHash -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $setup.FullName).Hash -ne $expectedHash) {
     throw 'Installer SHA-256 mismatch.'
 }
-if ($setup.Name -notmatch '^OpenLabStock-Setup-windows-x64-(\d{8}-r[1-9]\d*)\.exe$') {
+$setupNameMatch = [regex]::Match($setup.Name, '^OpenLabStock-Setup-windows-x64-(\d{8}-r[1-9]\d*)(-pilot)?\.exe$')
+if (!$setupNameMatch.Success) {
     throw 'Expected a versioned OpenLabStock Windows x64 installer.'
 }
 

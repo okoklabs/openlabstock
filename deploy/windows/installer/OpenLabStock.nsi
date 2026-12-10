@@ -13,6 +13,9 @@ SetOverwrite ifnewer
 !ifndef ReleaseTag
   !error "ReleaseTag must be supplied by build.ps1"
 !endif
+!ifndef ArtifactSuffix
+  !define ArtifactSuffix ""
+!endif
 !ifndef PayloadDir
   !error "PayloadDir must be supplied by build.ps1"
 !endif
@@ -24,7 +27,7 @@ SetOverwrite ifnewer
 !endif
 
 Name "OpenLabStock ${ReleaseTag}"
-OutFile "${OutputDir}\OpenLabStock-Setup-windows-x64-${ReleaseTag}.exe"
+OutFile "${OutputDir}\OpenLabStock-Setup-windows-x64-${ReleaseTag}${ArtifactSuffix}.exe"
 InstallDir "$LOCALAPPDATA\Programs\OpenLabStock"
 VIProductVersion "${InstallerVersion}"
 VIAddVersionKey /LANG=2052 "ProductName" "OpenLabStock"
@@ -55,6 +58,7 @@ LicenseData "${PayloadDir}\app\LICENSE"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Var ExistingUninstaller
+Var ExistingUninstallerCopy
 Var StopScript
 Var PowerShell
 Var StopResult
@@ -67,7 +71,15 @@ Function .onInit
   check_existing_install:
   StrCpy $ExistingUninstaller "$INSTDIR\Uninstall.exe"
   IfFileExists "$ExistingUninstaller" 0 fresh_install
-  ExecWait '"$ExistingUninstaller" /S _?=$INSTDIR' $StopResult
+  ; Run the uninstaller from outside $INSTDIR so it can remove its own folder
+  ; without leaving setup blocked on the install directory as its working path.
+  GetTempFileName $ExistingUninstallerCopy
+  Delete "$ExistingUninstallerCopy"
+  CopyFiles /SILENT "$ExistingUninstaller" "$ExistingUninstallerCopy"
+  IfErrors 0 +2
+    Abort
+  ExecWait '"$ExistingUninstallerCopy" /S _?=$INSTDIR' $StopResult
+  Delete "$ExistingUninstallerCopy"
   IfFileExists "$ExistingUninstaller" 0 fresh_install
   MessageBox MB_ICONSTOP|MB_OK "The existing OpenLabStock installation could not be replaced safely. Close its service and retry."
   Abort
