@@ -46,6 +46,9 @@ test('Windows Setup EXE smoke covers install, upgrade, restart and preserved dat
   assert.match(smoke, /Stop-OpenLabStock/);
   assert.match(smoke, /uninstall removed local data or backups/i);
   assert.match(smoke, /transactionTotal -ne 1/);
+  assert.match(smoke, /ArgumentList @\(\s*'\/S', "\/D=\$installPath"/);
+  assert.match(smoke, /ArgumentList @\('\/S'\)/);
+  assert.doesNotMatch(smoke, /VERYSILENT|SUPPRESSMSGBOXES|NORESTART|\/LOG=/);
   const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
   assert.match(workflow, /Install pinned NSIS compiler/);
   assert.match(workflow, /Test clean install, upgrade and data-safe uninstall/);

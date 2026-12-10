@@ -35,15 +35,12 @@ $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\
 
 function Install-OpenLabStock {
     $process = Start-Process -FilePath $setup.FullName -ArgumentList @(
-        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$($scratch.FullName)\installer.log", "/D=$installPath"
+        '/S', "/D=$installPath"
     ) -PassThru -WindowStyle Hidden
     if (!$process.WaitForExit(120000)) {
         $process.Refresh()
         if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
-        $log = if (Test-Path -LiteralPath (Join-Path $scratch.FullName 'installer.log')) {
-            Get-Content -LiteralPath (Join-Path $scratch.FullName 'installer.log') -Tail 30 | Out-String
-        } else { 'No NSIS install log was created.' }
-        throw "Installer did not finish within two minutes. $log"
+        throw 'NSIS installer did not finish within two minutes; the isolated smoke-test process was stopped.'
     }
     $process.Refresh()
     if ($process.ExitCode -ne 0) { throw "Installer exited with code $($process.ExitCode)." }
@@ -86,6 +83,8 @@ function Invoke-InventoryCommand([string]$Route, [hashtable]$Body) {
 }
 
 try {
+    # The NSIS finish page may launch the app after a silent install; seed the test-only password first.
+    $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
     Install-OpenLabStock
     $shortcuts = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenLabStock'
     foreach ($shortcut in @('OpenLabStock.lnk', 'Stop OpenLabStock.lnk', 'Backup OpenLabStock.lnk')) {
@@ -94,7 +93,6 @@ try {
     $uninstaller = Join-Path $installPath 'Uninstall.exe'
     if (!(Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'The installer did not create its uninstaller.' }
 
-    $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
     Start-OpenLabStock -FirstStart
     Invoke-AdminLogin
     $material = (Invoke-InventoryCommand 'materials' @{
@@ -131,7 +129,7 @@ try {
         throw 'Expected local database and backup files before uninstall.'
     }
 
-    $process = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru -WindowStyle Hidden
+    $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S') -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw "Uninstaller exited with code $($process.ExitCode)." }
     if (!(Test-Path -LiteralPath $database -PathType Leaf) -or !(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File)) {
         throw 'Uninstall removed local data or backups.'
@@ -146,7 +144,7 @@ try {
     }
     Stop-OpenLabStock
     $process = Start-Process -FilePath (Join-Path $installPath 'Uninstall.exe') `
-        -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru -WindowStyle Hidden
+        -ArgumentList @('/S') -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw "Final uninstall exited with code $($process.ExitCode)." }
 
     $success = $true
