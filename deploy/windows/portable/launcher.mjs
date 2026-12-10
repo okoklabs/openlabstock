@@ -27,7 +27,7 @@ const setupPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
   button{margin-top:20px;background:#184b81;color:#fff;border:0;font-weight:650;cursor:pointer} button:disabled{opacity:.65}
   #status{margin-bottom:0} #status:empty{display:none}
 </style>
-<main><h1>设置仓库电脑</h1><p>为本机管理员 <strong>warehouse-admin</strong> 设置密码。登录后可在系统设置中连接中心库存。</p>
+<main><h1>设置这台电脑</h1><p>为本机管理员 <strong>warehouse-admin</strong> 设置密码。登录后即可使用库存工作台，数据保存在这台电脑，无需连接服务器。</p>
 <form><label for="password">管理员密码（至少 8 位）</label><input id="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
 <label for="confirm">确认密码</label><input id="confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
 <button>创建管理员</button><p id="status" role="status"></p></form></main>

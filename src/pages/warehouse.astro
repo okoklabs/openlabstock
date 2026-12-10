@@ -99,16 +99,18 @@ import '../styles/warehouse.css';
         <p id="sync-review-summary" role="status"></p>
         <p id="sync-last-success" class="hint"></p>
         <div id="sync-conflict" class="credential-section" hidden>
-          <h3>需要复核的登记</h3>
+          <h3>需要管理员核对的登记</h3>
+          <p>这笔登记未同步，没有改动服务器库存。</p>
           <p id="sync-conflict-reason"></p>
           <dl id="sync-conflict-details"></dl>
+          <p class="hint">原单保存在这台电脑，后续登记会等这笔处理后再同步。请在这里处理，不要重复登记。</p>
           <form id="sync-retry-form">
             <div class="sync-review-fields">
               <label class="input-label">处理方式<select id="sync-review-action" aria-describedby="sync-retry-help"><option value="retry">重试原单</option><option value="reduce">减少登记数量</option><option value="void">作废整笔登记</option></select></label>
-              <label class="input-label" id="sync-quantity-field" hidden>应入账数量<input type="number" id="sync-review-quantity" min="0.001" step="0.001" inputmode="decimal" /></label>
+              <label class="input-label" id="sync-quantity-field" hidden>实际出入库数量<input type="number" id="sync-review-quantity" min="0.001" step="0.001" inputmode="decimal" /></label>
             </div>
-            <label class="input-label">复核说明<input id="sync-retry-note" maxlength="200" required aria-describedby="sync-retry-help" /></label>
-            <p id="sync-retry-help" class="hint">核对实物并在中心处理冲突原因后，重新提交这笔原登记。中心会重新校验库存。</p>
+            <label class="input-label">核对说明<input id="sync-retry-note" maxlength="200" required aria-describedby="sync-retry-help" /></label>
+            <p id="sync-retry-help" class="hint">先核对实物并处理上方原因，再按原数量提交。服务器会重新检查这笔登记。</p>
             <div class="actions"><button id="sync-review-submit" class="primary" type="submit">重试原单</button></div>
           </form>
         </div>

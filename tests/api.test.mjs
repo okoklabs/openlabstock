@@ -883,7 +883,7 @@ test('批次有效期会提醒、排除可用量并阻止过期出库', async ()
     assert.equal(shortBootstrap.payload.expiryAlerts.some((alert) => [outsideShortWindow.payload.unit.id, noExpiry.payload.unit.id].includes(alert.inventoryUnitId)), false);
   } finally {
     await stopServer(expiryServer);
-    await rm(expiryDataDir, { recursive: true, force: true });
+    await rm(expiryDataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });
 
@@ -1214,6 +1214,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   const initialPublicSettings = await request('/api/public-settings');
   assert.equal(initialPublicSettings.response.status, 200);
   assert.equal(initialPublicSettings.payload.settings.appName, 'OpenLabStock');
+  assert.equal(Object.hasOwn(initialPublicSettings.payload.settings, 'loginUsername'), false);
   assert.equal(initialPublicSettings.payload.version, expectedVersion);
   assert.equal(initialPublicSettings.response.headers.get('cache-control'), 'public, no-cache');
   assert.match(initialPublicSettings.response.headers.get('etag') ?? '', /^"[a-f0-9]{16}"$/);
@@ -3239,5 +3240,33 @@ test('生产环境首次启动只创建安全的空库存管理员账号', async
   } finally {
     await stopServer(productionServer);
     await rm(productionDataDir, { recursive: true, force: true });
+  }
+});
+
+test('便携模式公开正确的首次登录账号并拒绝通用管理员账号', async () => {
+  const portableDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-portable-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  const initialPassword = 'Portable-Test-Password-2026';
+  let portableServer;
+  try {
+    portableServer = await startServer(origin, portableDataDir, {
+      NODE_ENV: 'production',
+      OPENLABSTOCK_PORTABLE: '1',
+      INITIAL_ADMIN_PASSWORD: initialPassword,
+    });
+    const publicSettings = await request('/api/public-settings', { origin });
+    assert.equal(publicSettings.response.status, 200);
+    assert.equal(publicSettings.payload.settings.loginUsername, 'warehouse-admin');
+    assert.equal((await request('/api/login', {
+      method: 'POST', origin, body: { username: 'admin', password: initialPassword },
+    })).response.status, 401);
+    const session = await login('warehouse-admin', initialPassword, origin);
+    const bootstrap = await request('/api/bootstrap', { session, origin });
+    assert.equal(bootstrap.response.status, 200);
+    assert.equal(bootstrap.payload.user.username, 'warehouse-admin');
+    assert.equal(bootstrap.payload.user.isOwner, true);
+  } finally {
+    await stopServer(portableServer);
+    await rm(portableDataDir, { recursive: true, force: true });
   }
 });

@@ -44,6 +44,11 @@ function Stop-Portable {
 }
 
 function Open-AdminSession {
+    $publicSettings = Invoke-RestMethod -Uri "$baseUrl/api/public-settings" -NoProxy
+    if ($publicSettings.settings.loginUsername -ne 'warehouse-admin') { throw 'Portable login page did not advertise its administrator username.' }
+    $wrongUsername = Invoke-WebRequest -Uri "$baseUrl/api/login" -NoProxy -Method Post -ContentType 'application/json' `
+        -Headers @{ Origin = $baseUrl } -Body (@{username = 'admin'; password = $password} | ConvertTo-Json) -SkipHttpErrorCheck
+    if ($wrongUsername.StatusCode -ne 401) { throw 'The generic admin username unexpectedly authenticated on a portable instance.' }
     $login = Invoke-RestMethod -Uri "$baseUrl/api/login" -NoProxy -Method Post -ContentType 'application/json' `
         -Headers @{ Origin = $baseUrl } -Body (@{username = 'warehouse-admin'; password = $password} | ConvertTo-Json) -SessionVariable admin
     if ($login.user.username -ne 'warehouse-admin') { throw 'Portable admin login failed.' }
