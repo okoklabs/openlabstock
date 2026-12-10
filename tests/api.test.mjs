@@ -521,6 +521,56 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
   }
 });
 
+test('已有本机数据时可测试云端配对码，但初始化会安全拒绝且不改动本机数据', async () => {
+  const centerOrigin = `http://127.0.0.1:${await freePort()}`;
+  const terminalOrigin = `http://127.0.0.1:${await freePort()}`;
+  const centerDir = await mkdtemp(path.join(os.tmpdir(), 'ols-existing-center-'));
+  const terminalDir = await mkdtemp(path.join(os.tmpdir(), 'ols-existing-terminal-'));
+  const env = { NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1', INITIAL_ADMIN_PASSWORD: 'test-terminal-password' };
+  const settings = '/api/warehouse-sync/settings';
+  let center;
+  let terminal;
+  try {
+    center = await startServer(centerOrigin, centerDir);
+    terminal = await startServer(terminalOrigin, terminalDir, env);
+    const centerOwner = await login('admin', 'admin123', centerOrigin);
+    const terminalOwner = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, terminalOrigin);
+    const localMaterial = await request('/api/materials', {
+      origin: terminalOrigin, session: terminalOwner, method: 'POST',
+      body: { name: '本机测试耗材', category: '测试', unit: '盒', trackingMode: 'tracked' },
+    });
+    assert.equal(localMaterial.response.status, 201, JSON.stringify(localMaterial.payload));
+    const before = (await request('/api/bootstrap', { origin: terminalOrigin, session: terminalOwner })).payload;
+    const pairing = await request(settings, {
+      origin: centerOrigin, session: centerOwner, method: 'POST',
+      body: { action: 'pairing-code', origin: centerOrigin },
+    });
+    assert.equal(pairing.response.status, 200, JSON.stringify(pairing.payload));
+
+    const testConnection = await request(settings, {
+      origin: terminalOrigin, session: terminalOwner, method: 'POST',
+      body: { action: 'test', code: pairing.payload.code },
+    });
+    assert.equal(testConnection.response.status, 200, JSON.stringify(testConnection.payload));
+    assert.equal(testConnection.payload.origin, centerOrigin);
+    assert.equal((await request(settings, { origin: terminalOrigin, session: terminalOwner })).payload.canInitialize, false);
+
+    const pair = await request(settings, {
+      origin: terminalOrigin, session: terminalOwner, method: 'POST',
+      body: { action: 'pair', code: pairing.payload.code },
+    });
+    assert.equal(pair.response.status, 409);
+    assert.match(pair.payload.error, /空白登记机/);
+    const after = (await request('/api/bootstrap', { origin: terminalOrigin, session: terminalOwner })).payload;
+    assert.deepEqual(after.materials.map(({ id }) => id), before.materials.map(({ id }) => id));
+    assert.equal(after.transactionTotal, before.transactionTotal);
+    assert.equal((await request(settings, { origin: terminalOrigin, session: terminalOwner })).payload.configured, false);
+  } finally {
+    await Promise.all([stopServer(center), stopServer(terminal)]);
+    await Promise.all([centerDir, terminalDir].map((dir) => rm(dir, { recursive: true, force: true })));
+  }
+});
+
 test('两仓补传隔离余额，断线重启和丢回执防重，冲突保留原单并回滚整批', async () => {
   const children = [];
   const directories = [];
@@ -883,7 +933,7 @@ test('批次有效期会提醒、排除可用量并阻止过期出库', async ()
     assert.equal(shortBootstrap.payload.expiryAlerts.some((alert) => [outsideShortWindow.payload.unit.id, noExpiry.payload.unit.id].includes(alert.inventoryUnitId)), false);
   } finally {
     await stopServer(expiryServer);
-    await rm(expiryDataDir, { recursive: true, force: true });
+    await rm(expiryDataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });
 
@@ -1214,6 +1264,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   const initialPublicSettings = await request('/api/public-settings');
   assert.equal(initialPublicSettings.response.status, 200);
   assert.equal(initialPublicSettings.payload.settings.appName, 'OpenLabStock');
+  assert.equal(Object.hasOwn(initialPublicSettings.payload.settings, 'loginUsername'), false);
   assert.equal(initialPublicSettings.payload.version, expectedVersion);
   assert.equal(initialPublicSettings.response.headers.get('cache-control'), 'public, no-cache');
   assert.match(initialPublicSettings.response.headers.get('etag') ?? '', /^"[a-f0-9]{16}"$/);
@@ -3239,5 +3290,33 @@ test('生产环境首次启动只创建安全的空库存管理员账号', async
   } finally {
     await stopServer(productionServer);
     await rm(productionDataDir, { recursive: true, force: true });
+  }
+});
+
+test('便携模式公开正确的首次登录账号并拒绝通用管理员账号', async () => {
+  const portableDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-portable-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  const initialPassword = 'Portable-Test-Password-2026';
+  let portableServer;
+  try {
+    portableServer = await startServer(origin, portableDataDir, {
+      NODE_ENV: 'production',
+      OPENLABSTOCK_PORTABLE: '1',
+      INITIAL_ADMIN_PASSWORD: initialPassword,
+    });
+    const publicSettings = await request('/api/public-settings', { origin });
+    assert.equal(publicSettings.response.status, 200);
+    assert.equal(publicSettings.payload.settings.loginUsername, 'warehouse-admin');
+    assert.equal((await request('/api/login', {
+      method: 'POST', origin, body: { username: 'admin', password: initialPassword },
+    })).response.status, 401);
+    const session = await login('warehouse-admin', initialPassword, origin);
+    const bootstrap = await request('/api/bootstrap', { session, origin });
+    assert.equal(bootstrap.response.status, 200);
+    assert.equal(bootstrap.payload.user.username, 'warehouse-admin');
+    assert.equal(bootstrap.payload.user.isOwner, true);
+  } finally {
+    await stopServer(portableServer);
+    await rm(portableDataDir, { recursive: true, force: true });
   }
 });

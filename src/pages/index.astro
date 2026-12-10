@@ -557,6 +557,10 @@ import '../styles/team-workspace.css';
       .settings-tabs.owner-view { grid-template-columns: repeat(5, minmax(0, 1fr)); }
       .settings-tabs.warehouse-settings-tabs { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
       .warehouse-settings-status { min-height: 1.5em; overflow-wrap: anywhere; }
+      .warehouse-settings-status:empty { display: none; }
+      .warehouse-settings-entry:not([hidden]) { margin-block: 0.75rem 1rem; }
+      .warehouse-settings-connection > summary { cursor: pointer; padding-block: 0.625rem; font-weight: 600; }
+      .warehouse-settings-connection > .modal-footer:empty { display: none; }
       [data-settings-panel="warehouse"] [hidden] { display: none; }
       .settings-tabs.member-only { grid-template-columns: 1fr; }
       .settings-panel[hidden] { display: none; }
@@ -733,8 +737,13 @@ import '../styles/team-workspace.css';
       .maintenance-status-warning .maintenance-status-card { border-color: #e4c48a; background: #fffaf0; }
       .database-backup-actions { display: grid; gap: 16px; margin-top: 16px; }
       .database-backup-actions > .button { justify-self: start; }
-      .database-restore-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
-      .database-restore-buttons, .database-restore-form > .field-hint { grid-column: 1 / -1; }
+      .database-restore { min-width: 0; border-top: 1px solid var(--line); }
+      .database-restore > summary { cursor: pointer; padding-block: 14px; font-weight: 600; }
+      .database-restore > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+      .database-restore-form, .database-restore-authorization { display: grid; gap: 10px; min-width: 0; }
+      .database-restore-form { max-width: 55ch; }
+      .database-restore-form .field-hint { margin: 0; }
+      .database-restore-form input[type="file"] { min-width: 0; padding: 10px 12px; }
       .database-restore-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
       .import-drop { display: grid; justify-items: center; gap: 9px; padding: 25px 14px; border: 1px dashed #aac8bd; border-radius: 7px; background: #f8fcfa; color: var(--muted); text-align: center; }
       .import-drop svg { color: var(--primary); }
@@ -1302,7 +1311,7 @@ import '../styles/team-workspace.css';
         </div>
         <form class="login-form" data-login-form>
           <h2 class="login-form-title">组内账号登录</h2>
-          <div class="field"><label for="login-username">账号</label><input id="login-username" name="username" autocomplete="username" required /></div>
+          <div class="field"><label for="login-username">账号</label><input id="login-username" name="username" autocomplete="username" required /><span class="field-hint" data-login-username-hint hidden>本机管理员账号：<strong data-login-username></strong></span></div>
           <div class="field"><label for="login-password">密码</label><input id="login-password" name="password" type="password" autocomplete="current-password" required /></div>
           <p class="login-notice" role="status" data-login-notice></p>
           <p class="login-error" aria-live="polite" data-login-error></p>

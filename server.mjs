@@ -660,6 +660,7 @@ function publicSettings(settings) {
     appName: String(settings?.appName ?? defaultSettings.appName),
     labName: String(settings?.labName ?? defaultSettings.labName),
     brandIcon: icon ? brandIconUrl(icon.version) : '',
+    ...(portableMode ? { loginUsername: 'warehouse-admin' } : {}),
   };
 }
 
