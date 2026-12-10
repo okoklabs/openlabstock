@@ -1,0 +1,135 @@
+Unicode true
+ManifestDPIAware true
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+SetCompressorDictSize 64
+SetDatablockOptimize on
+ShowInstDetails hide
+ShowUninstDetails hide
+SetDateSave on
+SetOverwrite ifnewer
+
+!include "MUI2.nsh"
+!ifndef ReleaseTag
+  !error "ReleaseTag must be supplied by build.ps1"
+!endif
+!ifndef PayloadDir
+  !error "PayloadDir must be supplied by build.ps1"
+!endif
+!ifndef OutputDir
+  !error "OutputDir must be supplied by build.ps1"
+!endif
+!ifndef InstallerVersion
+  !error "InstallerVersion must be supplied by build.ps1"
+!endif
+
+Name "OpenLabStock ${ReleaseTag}"
+OutFile "${OutputDir}\OpenLabStock-Setup-windows-x64-${ReleaseTag}.exe"
+InstallDir "$LOCALAPPDATA\Programs\OpenLabStock"
+VIProductVersion "${InstallerVersion}"
+VIAddVersionKey /LANG=2052 "ProductName" "OpenLabStock"
+VIAddVersionKey /LANG=2052 "ProductVersion" "${ReleaseTag}"
+VIAddVersionKey /LANG=2052 "FileVersion" "${ReleaseTag}"
+VIAddVersionKey /LANG=2052 "FileDescription" "OpenLabStock Windows Installer"
+VIAddVersionKey /LANG=2052 "LegalCopyright" "OpenLabStock contributors"
+Icon "${PayloadDir}\OpenLabStock.ico"
+UninstallIcon "${PayloadDir}\OpenLabStock.ico"
+LicenseData "${PayloadDir}\app\LICENSE"
+
+!define MUI_ABORTWARNING
+!define MUI_WELCOMEPAGE_TITLE "OpenLabStock Windows Setup"
+!define MUI_WELCOMEPAGE_TEXT "This installer sets up OpenLabStock for the current Windows user. Your inventory database remains outside the program folder and is not removed during uninstall."
+!define MUI_FINISHPAGE_TITLE "OpenLabStock is ready"
+!define MUI_FINISHPAGE_TEXT "Start OpenLabStock from the Start menu. Local inventory data is stored under your Windows profile."
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Start OpenLabStock now"
+!define MUI_FINISHPAGE_RUN_FUNCTION StartOpenLabStock
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_LICENSE "${PayloadDir}\app\LICENSE"
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "SimpChinese"
+
+Var ExistingUninstaller
+Var StopScript
+Var PowerShell
+Var StopResult
+
+Function .onInit
+  SetShellVarContext current
+  ReadRegStr $0 HKCU "Software\OpenLabStock" "InstallDir"
+  StrCmp $0 "" check_existing_install
+  StrCpy $INSTDIR $0
+  check_existing_install:
+  StrCpy $ExistingUninstaller "$INSTDIR\Uninstall.exe"
+  IfFileExists "$ExistingUninstaller" 0 fresh_install
+  ExecWait '"$ExistingUninstaller" /S _?=$INSTDIR' $StopResult
+  IfFileExists "$ExistingUninstaller" 0 fresh_install
+  MessageBox MB_ICONSTOP|MB_OK "The existing OpenLabStock installation could not be replaced safely. Close its service and retry."
+  Abort
+  fresh_install:
+FunctionEnd
+
+Function StartOpenLabStock
+  ExecShell "open" "$INSTDIR\Start OpenLabStock.vbs"
+FunctionEnd
+
+Section "OpenLabStock" MainSection
+  SetShellVarContext current
+  SetOutPath "$INSTDIR"
+  File /r "${PayloadDir}\*"
+  WriteRegStr HKCU "Software\OpenLabStock" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "DisplayName" "OpenLabStock"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "DisplayVersion" "${ReleaseTag}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "Publisher" "OpenLabStock contributors"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "NoModify" 1
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "NoRepair" 1
+
+  CreateDirectory "$SMPROGRAMS\OpenLabStock"
+  CreateShortCut "$SMPROGRAMS\OpenLabStock\OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Start OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
+  CreateShortCut "$SMPROGRAMS\OpenLabStock\Stop OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Stop OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
+  CreateShortCut "$SMPROGRAMS\OpenLabStock\Backup OpenLabStock.lnk" "$INSTDIR\Backup OpenLabStock.cmd" "" "$INSTDIR\OpenLabStock.ico"
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+SectionEnd
+
+Section "Desktop shortcut" DesktopShortcut
+  SetShellVarContext current
+  CreateShortCut "$DESKTOP\OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Start OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
+SectionEnd
+
+Section "Uninstall"
+  SetShellVarContext current
+  Call un.StopCurrentInstall
+  Delete "$DESKTOP\OpenLabStock.lnk"
+  Delete "$SMPROGRAMS\OpenLabStock\OpenLabStock.lnk"
+  Delete "$SMPROGRAMS\OpenLabStock\Stop OpenLabStock.lnk"
+  Delete "$SMPROGRAMS\OpenLabStock\Backup OpenLabStock.lnk"
+  RMDir "$SMPROGRAMS\OpenLabStock"
+  DeleteRegKey HKCU "Software\OpenLabStock"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock"
+  RMDir /r "$INSTDIR"
+  ; Never remove $LOCALAPPDATA\OpenLabStock\Warehouse: it contains user data.
+SectionEnd
+
+Function un.StopCurrentInstall
+  StrCpy $StopScript "$INSTDIR\Stop OpenLabStock.ps1"
+  IfFileExists "$StopScript" 0 done
+  StrCpy $PowerShell "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  ExecWait '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$StopScript" -Quiet' $StopResult
+  IntCmp $StopResult 0 done
+    MessageBox MB_ICONSTOP|MB_OK "OpenLabStock could not be stopped safely. The program was not uninstalled."
+    Abort
+  done:
+FunctionEnd
+
+Function un.onInit
+  SetShellVarContext current
+  Call un.StopCurrentInstall
+FunctionEnd

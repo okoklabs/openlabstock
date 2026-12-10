@@ -10,6 +10,7 @@ const launcherPaths = [
   path.join(rootDir, 'OpenLabStock-Operations.cmd'),
   path.join(rootDir, 'deploy', 'windows', 'OpenLabStock-Operations.cmd'),
 ];
+const installerDirectory = path.join(rootDir, 'deploy', 'windows', 'installer');
 
 test('Windows command launchers stay ASCII with CRLF line endings', () => {
   for (const launcherPath of launcherPaths) {
@@ -24,6 +25,43 @@ test('Windows command launchers stay ASCII with CRLF line endings', () => {
 test('Windows PowerShell entry uses a UTF-8 BOM for Chinese compatibility', () => {
   const bytes = readFileSync(operationsPath);
   assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+});
+
+test('Windows installer runs per-user and keeps inventory data outside the uninstall tree', () => {
+  const script = readFileSync(path.join(installerDirectory, 'OpenLabStock.nsi'), 'utf8');
+  assert.match(script, /RequestExecutionLevel user/);
+  assert.match(script, /InstallDir "\$LOCALAPPDATA\\Programs\\OpenLabStock"/);
+  assert.match(script, /File \/r "\$\{PayloadDir\}\\\*"/);
+  assert.match(script, /Call un\.StopCurrentInstall[\s\S]*RMDir \/r "\$INSTDIR"/);
+  assert.doesNotMatch(script, /RMDir \/r "\$LOCALAPPDATA/);
+  assert.match(script, /WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenLabStock"/);
+  assert.match(script, /MUI_PAGE_COMPONENTS/);
+});
+
+test('Windows Setup EXE smoke covers install, upgrade, restart and preserved data', () => {
+  const smoke = readFileSync(path.join(installerDirectory, 'smoke.ps1'), 'utf8');
+  assert.match(smoke, /OpenLabStock 安装路径 with spaces/);
+  assert.match(smoke, /Install-OpenLabStock/);
+  assert.match(smoke, /Start-OpenLabStock/);
+  assert.match(smoke, /Stop-OpenLabStock/);
+  assert.match(smoke, /uninstall removed local data or backups/i);
+  assert.match(smoke, /transactionTotal -ne 1/);
+  const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(workflow, /Install pinned NSIS compiler/);
+  assert.match(workflow, /Test clean install, upgrade and data-safe uninstall/);
+  assert.match(workflow, /windows-installer/);
+});
+
+test('Windows installer smoke isolates its service port while keeping the normal default', () => {
+  const launcher = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'launcher.mjs'), 'utf8');
+  const start = readFileSync(path.join(installerDirectory, 'Start OpenLabStock.ps1'), 'utf8');
+  const smoke = readFileSync(path.join(installerDirectory, 'smoke.ps1'), 'utf8');
+  assert.match(launcher, /process\.env\.OPENLABSTOCK_PORTABLE_PORT \?\? 4388/);
+  assert.match(start, /\$port = 4388/);
+  assert.match(start, /OPENLABSTOCK_PORTABLE_PORT/);
+  assert.match(smoke, /TcpListener\]::new\(\[Net\.IPAddress\]::Loopback, 0\)/);
+  assert.match(smoke, /OPENLABSTOCK_PORTABLE_PORT = \[string\]\$testPort/);
+  assert.match(smoke, /WaitForExit\(120000\)/);
 });
 
 test('Windows release wizard bootstraps locked dependencies before building', () => {

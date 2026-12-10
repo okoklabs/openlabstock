@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -7,7 +8,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const host = '127.0.0.1';
-const port = 4388;
+const port = Number(process.env.OPENLABSTOCK_PORTABLE_PORT ?? 4388);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('OPENLABSTOCK_PORTABLE_PORT must be a valid TCP port.');
+}
 const url = `http://${host}:${port}/`;
 const app = new URL('./app/', import.meta.url);
 
@@ -172,9 +176,29 @@ async function main() {
     if (error.errcode === 5) throw new Error(`OpenLabStock 已经启动或正在启动。请返回原窗口，或在浏览器打开 ${url}`);
     throw error;
   }
-  // The separate launcher lock is released when the process exits.
-  process.once('exit', () => lock.close());
   await checkPort();
+
+  const pidFile = path.join(base, 'launcher.pid');
+  const stopFile = path.join(base, 'stop.request');
+  try { unlinkSync(stopFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  writeFileSync(pidFile, String(process.pid), 'utf8');
+  // Installer stop requests are converted into SIGTERM so server.mjs can drain
+  // requests and close SQLite through its existing graceful-shutdown handler.
+  const stopWatcher = setInterval(() => {
+    if (!existsSync(stopFile)) return;
+    try { unlinkSync(stopFile); } catch {}
+    process.kill(process.pid, 'SIGTERM');
+  }, 250);
+  stopWatcher.unref();
+  process.once('exit', () => {
+    clearInterval(stopWatcher);
+    try {
+      if (readFileSync(pidFile, 'utf8') === String(process.pid)) unlinkSync(pidFile);
+    } catch {}
+    try { unlinkSync(stopFile); } catch {}
+    // The separate launcher lock is released when the process exits.
+    lock.close();
+  });
 
   const token = randomBytes(24).toString('hex');
   const appVersion = JSON.parse(await readFile(new URL('package.json', app), 'utf8')).version;
