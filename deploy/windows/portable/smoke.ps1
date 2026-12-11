@@ -11,9 +11,14 @@ if ($expectedHash -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $zip
 $scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('OpenLabStock ' + [char]0x5e93 + ' ' + [guid]::NewGuid().ToString('N')))
 $previousProfile = $env:LOCALAPPDATA
 $previousInitialPassword = $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD
+$previousPort = $env:OPENLABSTOCK_PORTABLE_PORT
+$portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$portProbe.Start()
+$testPort = $portProbe.LocalEndpoint.Port
+$portProbe.Stop()
 $service = $null
 $result = $false
-$baseUrl = 'http://127.0.0.1:4388'
+$baseUrl = "http://127.0.0.1:$testPort"
 $password = [guid]::NewGuid().ToString('N')
 
 function Start-Portable {
@@ -66,6 +71,7 @@ try {
     $runtime = Join-Path $root.FullName 'runtime/node.exe'
     $env:LOCALAPPDATA = Join-Path $scratch.FullName 'profile'
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
+    $env:OPENLABSTOCK_PORTABLE_PORT = [string]$testPort
     Start-Portable
     $session = Open-AdminSession
     $material = (Send-InventoryCommand -route 'materials' -session $session -body @{
@@ -139,6 +145,7 @@ try {
     Stop-Portable
     $env:LOCALAPPDATA = $previousProfile
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $previousInitialPassword
+    $env:OPENLABSTOCK_PORTABLE_PORT = $previousPort
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     $target = (Resolve-Path -LiteralPath $scratch.FullName).ProviderPath
     if ($result -and $target.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $target) -like 'OpenLabStock *') {

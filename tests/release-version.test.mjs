@@ -51,7 +51,7 @@ test('release artifact names derive from the package version', () => {
   assert.equal(path.basename(paths.manifestPath), 'OpenLabStock-production-20260918-r5.manifest.txt');
 });
 
-test('GitHub publishes the tested production and Windows portable asset pairs', () => {
+test('GitHub publishes the tested production, Windows portable and installer assets', () => {
   const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const releaseScript = readFileSync(path.join(rootDir, 'scripts', 'release.mjs'), 'utf8');
   const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
@@ -63,9 +63,11 @@ test('GitHub publishes the tested production and Windows portable asset pairs', 
   assert.match(workflow, /cp "\.\.\/openlabstock-releases\/\$base\.tar\.gz" "\.\.\/openlabstock-releases\/\$base\.manifest\.txt" release-output\//);
   assert.match(workflow, /name: production-archive\s+path: \|\s+release-output\/OpenLabStock-production-.*\.tar\.gz\s+release-output\/OpenLabStock-production-.*\.manifest\.txt/);
   assert.match(workflow, /name: Test extracted Windows ZIP\s+shell: pwsh\s+run: .*portable\/smoke\.ps1/);
-  assert.match(workflow, /publish:\s*if: github\.event_name == 'push'\s*needs: \[build, windows-portable\]/);
+  assert.match(workflow, /name: Test clean install, upgrade and data-safe uninstall\s+shell: pwsh\s+run: .*installer\/smoke\.ps1/);
+  assert.match(workflow, /publish:\s*if: github\.event_name == 'push'\s*needs: \[build, windows-portable, windows-installer\]/);
   assert.match(workflow, /"release-assets\/production-archive\/\$archive" "release-assets\/production-archive\/\$manifest"/);
   assert.match(workflow, /"release-assets\/windows-portable\/\$portable" "release-assets\/windows-portable\/\$portable\.sha256"/);
+  assert.match(workflow, /"release-assets\/windows-installer\/\$installer" "release-assets\/windows-installer\/\$installer\.sha256"/);
 });
 
 test('production release includes every workspace package used at runtime', () => {

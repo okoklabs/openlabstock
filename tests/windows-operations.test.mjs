@@ -10,6 +10,7 @@ const launcherPaths = [
   path.join(rootDir, 'OpenLabStock-Operations.cmd'),
   path.join(rootDir, 'deploy', 'windows', 'OpenLabStock-Operations.cmd'),
 ];
+const installerDirectory = path.join(rootDir, 'deploy', 'windows', 'installer');
 
 test('Windows command launchers stay ASCII with CRLF line endings', () => {
   for (const launcherPath of launcherPaths) {
@@ -24,6 +25,110 @@ test('Windows command launchers stay ASCII with CRLF line endings', () => {
 test('Windows PowerShell entry uses a UTF-8 BOM for Chinese compatibility', () => {
   const bytes = readFileSync(operationsPath);
   assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+});
+
+test('Windows installer runs per-user and keeps inventory data outside the uninstall tree', () => {
+  const script = readFileSync(path.join(installerDirectory, 'OpenLabStock.nsi'), 'utf8');
+  assert.match(script, /RequestExecutionLevel user/);
+  assert.match(script, /InstallDir "\$LOCALAPPDATA\\Programs\\OpenLabStock"/);
+  assert.match(script, /File \/r "\$\{PayloadDir\}\\\*"/);
+  assert.match(script, /GetTempFileName \$ExistingUninstallerCopy[\s\S]*CopyFiles \/SILENT "\$ExistingUninstaller" "\$ExistingUninstallerCopy"[\s\S]*ExecWait '\"\$ExistingUninstallerCopy\" \/S _\?=\$INSTDIR'/);
+  assert.match(script, /Call un\.StopCurrentInstall[\s\S]*RMDir \/r "\$INSTDIR"/);
+  assert.doesNotMatch(script, /RMDir \/r "\$LOCALAPPDATA/);
+  assert.match(script, /WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenLabStock"/);
+  assert.match(script, /MUI_PAGE_COMPONENTS/);
+  const onInit = script.slice(script.indexOf('Function .onInit'), script.indexOf('FunctionEnd', script.indexOf('Function .onInit')));
+  assert.doesNotMatch(onInit, /ExecWait|Uninstall/i);
+  assert.match(script, /Section "OpenLabStock" MainSection[\s\S]*Call ReplaceExistingInstall/);
+});
+
+test('Windows Setup EXE smoke covers install, upgrade, restart and preserved data', () => {
+  const smoke = readFileSync(path.join(installerDirectory, 'smoke.ps1'), 'utf8');
+  assert.match(smoke, /OpenLabStock 安装路径 with spaces/);
+  assert.match(smoke, /Install-OpenLabStock/);
+  assert.match(smoke, /Start-OpenLabStock/);
+  assert.match(smoke, /\[string\]\$PreviousInstaller/);
+  assert.match(smoke, /cross-version upgrade/);
+  assert.match(smoke, /service version/);
+  assert.match(smoke, /Stop-OpenLabStock/);
+  assert.match(smoke, /uninstall removed local data or backups/i);
+  assert.match(smoke, /transactionTotal -ne 1/);
+  assert.match(smoke, /Set-ItemProperty -LiteralPath 'HKCU:\\Software\\OpenLabStock' -Name InstallDir -Value \$installPath/);
+  assert.match(smoke, /Start-Process -FilePath \$Setup\.FullName -ArgumentList '\/S'/);
+  assert.match(smoke, /ArgumentList @\('\/S'\)/);
+  assert.doesNotMatch(smoke, /VERYSILENT|SUPPRESSMSGBOXES|NORESTART|\/LOG=/);
+  const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(workflow, /Install pinned NSIS compiler/);
+  assert.match(workflow, /Test clean install, upgrade and data-safe uninstall/);
+  assert.match(workflow, /windows-installer/);
+});
+
+test('Windows installer requires a completed graceful-shutdown acknowledgement', () => {
+  const launcher = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'launcher.mjs'), 'utf8');
+  const stop = readFileSync(path.join(installerDirectory, 'Stop OpenLabStock.ps1'), 'utf8');
+  const server = readFileSync(path.join(rootDir, 'server.mjs'), 'utf8');
+  assert.match(launcher, /stopCompleteFile/);
+  assert.match(launcher, /stopServer\('installer'\)\.then/);
+  assert.match(launcher, /writeFileSync\(stopCompleteFile, String\(process\.pid\)/);
+  assert.match(stop, /if \(\$Quiet\) \{\s+\[Console\]::Error\.WriteLine\(\$Message\)/);
+  assert.match(stop, /\$matchesExecutable = \[string\]::Equals/);
+  assert.match(stop, /\$matchesLauncher = \$appProcess\.CommandLine\.IndexOf/);
+  assert.match(stop, /\$matchesInstallation = \$matchesExecutable -and \$matchesLauncher/);
+  assert.match(stop, /completedPid -ne \$text/);
+  assert.match(server, /let shutdownPromise/);
+  assert.match(server, /return shutdownPromise/);
+  assert.match(server, /server\.close\(\(error\) =>/);
+});
+
+test('Windows installer build accepts an explicitly marked local pilot artifact', () => {
+  const build = readFileSync(path.join(installerDirectory, 'build.ps1'), 'utf8');
+  const smoke = readFileSync(path.join(installerDirectory, 'smoke.ps1'), 'utf8');
+  const nsi = readFileSync(path.join(installerDirectory, 'OpenLabStock.nsi'), 'utf8');
+  assert.match(build, /portable-\(\\d\{8\}-r\[1-9\]\\d\*\)\(-pilot\)\?/);
+  assert.match(build, /\$releaseTag\$artifactSuffix\.exe/);
+  assert.match(build, /"\/DArtifactSuffix=\$artifactSuffix"/);
+  assert.match(nsi, /!ifndef ArtifactSuffix[\s\S]*!define ArtifactSuffix ""/);
+  assert.match(nsi, /OpenLabStock-Setup-windows-x64-\$\{ReleaseTag\}\$\{ArtifactSuffix\}\.exe/);
+  assert.match(smoke, /windows-x64-\(\\d\{8\}-r\[1-9\]\\d\*\)\(-pilot\)\?/);
+});
+
+test('Windows installer smoke isolates its service port while keeping the normal default', () => {
+  const launcher = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'launcher.mjs'), 'utf8');
+  const start = readFileSync(path.join(installerDirectory, 'Start OpenLabStock.ps1'), 'utf8');
+  const smoke = readFileSync(path.join(installerDirectory, 'smoke.ps1'), 'utf8');
+  const portableSmoke = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'smoke.ps1'), 'utf8');
+  assert.match(launcher, /process\.env\.OPENLABSTOCK_PORTABLE_PORT \?\? 4388/);
+  assert.match(start, /\$port = 4388/);
+  assert.match(start, /OPENLABSTOCK_PORTABLE_PORT/);
+  assert.match(smoke, /TcpListener\]::new\(\[Net\.IPAddress\]::Loopback, 0\)/);
+  assert.match(smoke, /OPENLABSTOCK_PORTABLE_PORT = \[string\]\$testPort/);
+  assert.match(smoke, /WaitForExit\(120000\)/);
+  assert.match(portableSmoke, /TcpListener\]::new\(\[Net\.IPAddress\]::Loopback, 0\)/);
+  assert.match(portableSmoke, /OPENLABSTOCK_PORTABLE_PORT = \[string\]\$testPort/);
+  assert.match(portableSmoke, /OPENLABSTOCK_PORTABLE_PORT = \$previousPort/);
+});
+
+test('Windows installer delegates first-start browser opening to the launcher only', () => {
+  const start = readFileSync(path.join(installerDirectory, 'Start OpenLabStock.ps1'), 'utf8');
+  const launcher = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'launcher.mjs'), 'utf8');
+  const smoke = readFileSync(path.join(installerDirectory, 'smoke.ps1'), 'utf8');
+  const nsi = readFileSync(path.join(installerDirectory, 'OpenLabStock.nsi'), 'utf8');
+  const newProcessPath = start.slice(start.indexOf('$appProcess = Start-Process'), start.indexOf('} catch {'));
+
+  assert.match(start, /Test-InstalledServiceReady/);
+  assert.match(start, /if \(\$healthy\) \{ Start-Process -FilePath \$url \}/);
+  assert.doesNotMatch(newProcessPath, /Start-Process -FilePath \$url/);
+  assert.match(start, /param\(\[switch\]\$NoBrowser\)/);
+  assert.match(start, /\$suppressBrowser = \$NoBrowser -or \$env:OPENLABSTOCK_NO_BROWSER -eq '1'/);
+  assert.match(start, /if \(\$suppressBrowser\) \{ \$launcherArguments \+= ' --no-browser' \}/);
+  assert.match(launcher, /const noBrowser = process\.argv\.includes\('--no-browser'\) \|\| process\.env\.OPENLABSTOCK_NO_BROWSER === '1'/);
+  assert.match(launcher, /if \(!noBrowser\) openBrowser\(`\$\{url\}setup#\$\{token\}`\)/);
+  assert.match(launcher, /if \(!browserIsSettingUp && !noBrowser\) openBrowser\(openUrl\)/);
+  assert.match(smoke, /same launcher process remained active after a second start/);
+  assert.match(smoke, /-File "' \+ \$scriptPath \+ '" -NoBrowser/);
+  assert.match(smoke, /Assert-NoEdgeProfile 'the completed installer smoke test'/);
+  assert.match(nsi, /!define MUI_FINISHPAGE_RUN_NOTCHECKED/);
+  assert.match(nsi, /Function StartOpenLabStock\s+;[^\r\n]*\r?\n\s*IfSilent start_done\s+ExecShell[^\r\n]*\r?\n\s*start_done:/);
 });
 
 test('Windows release wizard bootstraps locked dependencies before building', () => {
