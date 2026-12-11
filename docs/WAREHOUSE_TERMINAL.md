@@ -1,6 +1,6 @@
 # 仓库单机登记
 
-Windows 便携 ZIP 内置 Node.js。完整解压后双击 `Start OpenLabStock.cmd`，浏览器会引导首次启动的用户设置本机管理员 `warehouse-admin` 的密码。旧版已经创建的管理员账号保持不变。登录后用工作台原有的「入库登记」和「领用 / 使用登记」。断开 Wi-Fi 后仍可手工登记，流水记在当前成员名下。SQLite 与备份位于 `%LOCALAPPDATA%\OpenLabStock\Warehouse`，更新程序前先备份。
+Windows 安装包和便携 ZIP 都内置 Node.js。安装包按当前 Windows 用户安装，从开始菜单启动；便携版完整解压后双击 `Start OpenLabStock.cmd`。两种方式都会在浏览器引导首次启动的用户设置本机管理员 `warehouse-admin` 的密码，旧版已经创建的管理员账号保持不变。登录后用工作台原有的「入库登记」和「领用 / 使用登记」。断开 Wi-Fi 后仍可手工登记，流水记在当前成员名下。SQLite 与备份位于 `%LOCALAPPDATA%\OpenLabStock\Warehouse`，安装、升级和卸载不会删除该目录；重要数据仍应定期复制备份到另一台设备。便携 ZIP 继续作为免安装选项。安装包当前未进行代码签名，Windows 可能显示未知发布者或 SmartScreen 警告；只从项目的 GitHub Release 下载，并先核对随包 `.sha256` 文件。
 
 ## 单机备份与换电脑
 

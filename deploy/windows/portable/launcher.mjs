@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -7,9 +8,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const host = '127.0.0.1';
-const port = 4388;
+const port = Number(process.env.OPENLABSTOCK_PORTABLE_PORT ?? 4388);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('OPENLABSTOCK_PORTABLE_PORT must be a valid TCP port.');
+}
 const url = `http://${host}:${port}/`;
 const app = new URL('./app/', import.meta.url);
+const noBrowser = process.argv.includes('--no-browser') || process.env.OPENLABSTOCK_NO_BROWSER === '1';
 
 function openBrowser(address) {
   const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', address], { stdio: 'ignore', windowsHide: true });
@@ -80,7 +85,7 @@ async function firstPassword() {
     if (supplied.length < 8 || supplied.length > 128) throw new Error('管理员密码须为 8–128 位。');
     return supplied;
   }
-  if (process.argv.includes('--no-browser')) throw new Error('首次启动请双击 Start OpenLabStock.cmd 完成浏览器设置。');
+  if (noBrowser) throw new Error('首次启动请双击 Start OpenLabStock.cmd 完成浏览器设置。');
   const token = randomBytes(32).toString('hex');
   const origin = new URL(url).origin;
   let accepted = false;
@@ -112,7 +117,9 @@ async function firstPassword() {
       }
     });
     setup.once('error', reject);
-    setup.listen(port, host, () => openBrowser(`${url}setup#${token}`));
+    setup.listen(port, host, () => {
+      if (!noBrowser) openBrowser(`${url}setup#${token}`);
+    });
   });
 }
 
@@ -172,9 +179,52 @@ async function main() {
     if (error.errcode === 5) throw new Error(`OpenLabStock 已经启动或正在启动。请返回原窗口，或在浏览器打开 ${url}`);
     throw error;
   }
-  // The separate launcher lock is released when the process exits.
-  process.once('exit', () => lock.close());
   await checkPort();
+
+  const pidFile = path.join(base, 'launcher.pid');
+  const stopFile = path.join(base, 'stop.request');
+  const stopCompleteFile = path.join(base, 'stop.complete');
+  try { unlinkSync(stopFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  try { unlinkSync(stopCompleteFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  writeFileSync(pidFile, String(process.pid), 'utf8');
+  let stopRequestedBeforeReady = false;
+  let stopPromise;
+  let stopServer;
+  let stopWatcher;
+  const requestGracefulStop = () => {
+    if (stopPromise) return stopPromise;
+    if (!stopServer) {
+      stopRequestedBeforeReady = true;
+      return undefined;
+    }
+    clearInterval(stopWatcher);
+    console.log('收到停止请求，正在安全关闭服务并保存数据…');
+    stopPromise = stopServer('installer').then(() => {
+      writeFileSync(stopCompleteFile, String(process.pid), 'utf8');
+      process.exit(0);
+    });
+    return stopPromise;
+  };
+  // Windows does not provide POSIX signal delivery for a process to signal
+  // itself. Call the server's shutdown hook directly so active requests drain
+  // and SQLite is closed before the launcher releases its lock.
+  stopWatcher = setInterval(() => {
+    if (!existsSync(stopFile)) return;
+    try { unlinkSync(stopFile); } catch {}
+    void requestGracefulStop().catch((error) => {
+      console.error('Could not stop OpenLabStock safely:', error);
+    });
+  }, 250);
+  stopWatcher.unref();
+  process.once('exit', () => {
+    clearInterval(stopWatcher);
+    try {
+      if (readFileSync(pidFile, 'utf8') === String(process.pid)) unlinkSync(pidFile);
+    } catch {}
+    try { unlinkSync(stopFile); } catch {}
+    // The separate launcher lock is released when the process exits.
+    lock.close();
+  });
 
   const token = randomBytes(24).toString('hex');
   const appVersion = JSON.parse(await readFile(new URL('package.json', app), 'utf8')).version;
@@ -188,12 +238,15 @@ async function main() {
     INITIAL_ADMIN_PASSWORD: needsSetup ? await firstPassword() : '',
   });
   delete process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD;
-  await import(new URL('server.mjs', app));
+  const serverRuntime = await import(new URL('server.mjs', app));
+  stopServer = serverRuntime.shutdown;
+  if (typeof stopServer !== 'function') throw new Error('The server does not expose its graceful shutdown hook.');
+  if (stopRequestedBeforeReady) await requestGracefulStop();
   delete process.env.INITIAL_ADMIN_PASSWORD;
   await waitForApp(appVersion, token);
   const openUrl = openWarehouse ? `${url}warehouse/` : url;
   console.log(`在浏览器打开 ${openUrl}。保持此窗口运行，按 Ctrl+C 停止服务。`);
-  if (!browserIsSettingUp && !process.argv.includes('--no-browser')) openBrowser(openUrl);
+  if (!browserIsSettingUp && !noBrowser) openBrowser(openUrl);
 }
 
 try {

@@ -146,9 +146,53 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  windows-installer:
+    needs: [build, windows-portable]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - name: Check out installer scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned NSIS compiler
+        shell: pwsh
+        run: choco install nsis --version 3.13.0 --yes --no-progress --accept-license
+
+      - name: Download verified portable ZIP
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-portable
+          path: release-input
+
+      - name: Build Windows Setup.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-output | Out-Null
+          ./deploy/windows/installer/build.ps1 `
+            -PortableArchive "release-input/OpenLabStock-windows-x64-portable-$env:RELEASE_TAG.zip" `
+            -OutputDirectory release-output
+
+      - name: Test clean install, upgrade and data-safe uninstall
+        shell: pwsh
+        run: ./deploy/windows/installer/smoke.ps1 -Installer "release-output/OpenLabStock-Setup-windows-x64-$env:RELEASE_TAG.exe"
+
+      - name: Transfer verified Windows installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-installer
+          path: |
+            release-output/OpenLabStock-Setup-windows-x64-${{ needs.build.outputs.tag }}.exe
+            release-output/OpenLabStock-Setup-windows-x64-${{ needs.build.outputs.tag }}.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
     if: github.event_name == 'push'
-    needs: [build, windows-portable]
+    needs: [build, windows-portable, windows-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -167,11 +211,13 @@ jobs:
           archive="OpenLabStock-production-${GITHUB_REF_NAME}.tar.gz"
           manifest="OpenLabStock-production-${GITHUB_REF_NAME}.manifest.txt"
           portable="OpenLabStock-windows-x64-portable-${GITHUB_REF_NAME}.zip"
+          installer="OpenLabStock-Setup-windows-x64-${GITHUB_REF_NAME}.exe"
           gh release create "$GITHUB_REF_NAME" \
             "release-assets/production-archive/$archive" "release-assets/production-archive/$manifest" \
             "release-assets/windows-portable/$portable" "release-assets/windows-portable/$portable.sha256" \
+            "release-assets/windows-installer/$installer" "release-assets/windows-installer/$installer.sha256" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --prerelease \
             --title "OpenLabStock Public Preview ${GITHUB_REF_NAME}" \
-            --notes "Public preview. Windows x64: extract the portable ZIP and double-click Start OpenLabStock.cmd. Verify the ZIP with its .sha256 file. For the production tar.gz, use the matching manifest to verify SHA-256."
+            --notes "Public preview. Windows x64: install with OpenLabStock-Setup-windows-x64-${GITHUB_REF_NAME}.exe, or use the portable ZIP. Inventory data stays in the Windows user profile and is not removed by uninstall. The installer is unsigned; Windows may show an unknown-publisher or SmartScreen warning. Verify downloads with their .sha256 files. For the production tar.gz, use the matching manifest to verify SHA-256."

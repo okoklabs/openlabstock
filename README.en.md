@@ -17,7 +17,7 @@
 
 - **Managed hosting by OKK Lab.** OKK Lab deploys and runs OpenLabStock for research groups. Team leads can request access. Once set up, the team uses OpenLabStock at its own web address. [See OKK Lab hosting](https://okklab.com/)
 - **Self-hosting.** OpenLabStock is available under the AGPL-3.0-only license. Run it on your own server and manage your own data. [Read the deployment guide](./DEPLOYMENT.md)
-- **Windows stockroom PC.** Download the Windows x64 portable ZIP from [GitHub Releases](https://github.com/okoklabs/openlabstock/releases), extract it, then double-click `Start OpenLabStock.cmd`. Members can scan or manually record stock movements on that PC without Wi-Fi. [Warehouse terminal guide](./docs/WAREHOUSE_TERMINAL.md)
+- **Windows stockroom PC.** Download the Windows x64 Setup EXE from [GitHub Releases](https://github.com/okoklabs/openlabstock/releases), or choose the portable ZIP; Node.js does not need to be installed separately. Launch the installed app from the Start menu, or extract the portable ZIP and double-click `Start OpenLabStock.cmd`. Members can scan or manually record stock movements on that PC without Wi-Fi. [Warehouse terminal guide](./docs/WAREHOUSE_TERMINAL.md)
 
 ![OpenLabStock cover showing quantity inventory and tracked high-value items](./docs/assets/openlabstock-readme-hero-v2.png)
 
