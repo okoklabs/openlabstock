@@ -92,6 +92,16 @@ test('Windows installer build accepts an explicitly marked local pilot artifact'
   assert.match(smoke, /windows-x64-\(\\d\{8\}-r\[1-9\]\\d\*\)\(-pilot\)\?/);
 });
 
+test('Windows portable release binds runtime provenance to package version and tag commit', () => {
+  const build = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'build.ps1'), 'utf8');
+  const smoke = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'smoke.ps1'), 'utf8');
+  assert.match(build, /src\/server\/release-provenance\.json/);
+  assert.match(build, /\$releaseProvenance\.appVersion -ne \$packageMetadata\.version/);
+  assert.match(build, /ParameterSetName -eq 'Release'[\s\S]*?\$releaseProvenance\.sourceCommit -ne \$SourceCommit/);
+  assert.match(smoke, /\$health\.build\.appVersion -ne \$releaseProvenance\.appVersion/);
+  assert.match(smoke, /\$health\.build\.sourceCommit -ne \$releaseProvenance\.sourceCommit/);
+});
+
 test('Windows installer smoke isolates its service port while keeping the normal default', () => {
   const launcher = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'launcher.mjs'), 'utf8');
   const start = readFileSync(path.join(installerDirectory, 'Start OpenLabStock.ps1'), 'utf8');

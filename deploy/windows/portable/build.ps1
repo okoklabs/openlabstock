@@ -48,8 +48,16 @@ if ($LASTEXITCODE -ne 0 -or ($longEntries | Where-Object { $_ -notmatch '^[-d]' 
 }
 & tar.exe -xzf $source -C $app.FullName
 if ($LASTEXITCODE -ne 0) { throw 'Could not extract the OpenLabStock archive.' }
-foreach ($required in @('server.mjs', 'dist/index.html', 'scripts/backup.mjs', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')) {
+foreach ($required in @('server.mjs', 'dist/index.html', 'scripts/backup.mjs', 'package.json', 'src/server/release-provenance.json', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')) {
     if (!(Test-Path -LiteralPath (Join-Path $app.FullName $required) -PathType Leaf)) { throw "Missing $required." }
+}
+$packageMetadata = Get-Content -LiteralPath (Join-Path $app.FullName 'package.json') -Raw | ConvertFrom-Json
+$releaseProvenance = Get-Content -LiteralPath (Join-Path $app.FullName 'src/server/release-provenance.json') -Raw | ConvertFrom-Json
+if ($releaseProvenance.appVersion -ne $packageMetadata.version) {
+    throw 'Production archive runtime version does not match package.json.'
+}
+if ($PSCmdlet.ParameterSetName -eq 'Release' -and $releaseProvenance.sourceCommit -ne $SourceCommit) {
+    throw 'Production archive source commit does not match the tagged GitHub commit.'
 }
 
 $nodeStage = Join-Path $scratch.FullName 'node'
