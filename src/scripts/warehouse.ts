@@ -341,12 +341,21 @@ function applyDirection(next: Direction) {
   drawCart();
 }
 
-directionDialog.addEventListener('close', () => {
+function finishDirectionChange(accepted: boolean) {
   const next = requestedDirection;
   requestedDirection = undefined;
   if (!next || !identity) return;
-  if (directionDialog.returnValue === 'accept') applyDirection(next);
+  if (accepted) applyDirection(next);
   document.querySelector<HTMLInputElement>('[name="direction"]:checked')?.focus();
+}
+
+directionDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  directionDialog.close();
+  finishDirectionChange(false);
+});
+directionDialog.addEventListener('close', () => {
+  if (!directionDialog.open) finishDirectionChange(directionDialog.returnValue === 'accept');
 });
 for (const radio of document.querySelectorAll<HTMLInputElement>('[name="direction"]')) {
   radio.addEventListener('change', () => {

@@ -32,6 +32,15 @@ let secondChild;
 let dataDir;
 let baseUrl;
 let secondBaseUrl;
+const requestTimeoutMs = 10_000;
+
+async function fetchForTest(url, options = {}, timeoutMs = requestTimeoutMs) {
+  try {
+    return await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    throw new Error(`${options.method ?? 'GET'} ${url} failed: ${error.message}`, { cause: error });
+  }
+}
 
 async function freePort() {
   const server = createServer();
@@ -42,7 +51,7 @@ async function freePort() {
 }
 
 async function request(pathname, { method = 'GET', body, session, origin = baseUrl, requestHeaders = {} } = {}) {
-  const response = await fetch(`${origin}${pathname}`, {
+  const response = await fetchForTest(`${origin}${pathname}`, {
     method,
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -78,21 +87,37 @@ async function startServer(origin, serverDataDir = dataDir, extraEnv = {}) {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let output = '';
+  let listening = false;
+  processHandle.stdout.on('data', (chunk) => {
+    output = (output + chunk).slice(-4000);
+    listening ||= output.includes(`OpenLabStock is running at ${origin}`);
+  });
+  processHandle.stderr.on('data', (chunk) => { output = (output + chunk).slice(-4000); });
+  processHandle.on('error', (error) => { output = (output + error.message).slice(-4000); });
   let lastError;
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    try {
-      const response = await fetch(`${origin}/api/health`);
-      if (response.ok) return processHandle;
-    } catch (error) {
-      lastError = error;
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if (!processHandle.pid || processHandle.exitCode !== null || processHandle.signalCode !== null) break;
+    if (listening) {
+      try {
+        const response = await fetchForTest(`${origin}/api/health`, {}, 1_000);
+        await response.arrayBuffer();
+        if (response.ok) return processHandle;
+      } catch (error) {
+        lastError = error;
+      }
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw lastError ?? new Error('测试服务器未启动');
+  await stopServer(processHandle);
+  throw new Error(`测试服务器未启动 ${origin}${output ? `\n${output}` : ''}`, {
+    cause: lastError?.cause?.cause ?? lastError,
+  });
 }
 
 async function stopServer(processHandle) {
-  if (!processHandle || processHandle.exitCode !== null || processHandle.signalCode !== null) return;
+  if (!processHandle?.pid || processHandle.exitCode !== null || processHandle.signalCode !== null) return;
   const exited = new Promise((resolve) => processHandle.once('exit', resolve));
   processHandle.kill();
   await exited;
@@ -633,7 +658,7 @@ test('两仓补传隔离余额，断线重启和丢回执防重，冲突保留�
         if (upload ? pauseUploads : !allowBaseline) return outgoing.writeHead(503).end();
         const chunks = [];
         for await (const chunk of incoming) chunks.push(chunk);
-        const upstream = await fetch(`${receiverA}${incoming.url}`, {
+        const upstream = await fetchForTest(`${receiverA}${incoming.url}`, {
           method: incoming.method, body: upload ? Buffer.concat(chunks) : undefined,
           headers: { 'Content-Type': 'application/json', Authorization: incoming.headers.authorization },
         });

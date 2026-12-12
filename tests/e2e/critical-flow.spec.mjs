@@ -581,6 +581,7 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await expect(page.getByRole('dialog', { name: '切换登记类型？' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('radio', { name: '入库' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: '入库' })).toBeFocused();
   await expect(page.locator('#cart li')).toHaveCount(1);
   await page.keyboard.press('Tab');
   const quantity = page.locator('#cart input[type=number]');
@@ -649,6 +650,46 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await page.keyboard.press('Space');
   await expect(badge).toBeVisible();
   await expect(badge).toBeFocused();
+  await expect(page.locator('#cart li')).toHaveCount(0);
+
+  // Test password sign-in and manual checkout without a card or scanner.
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: '识别成员' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('#manual-login summary')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(page.getByLabel('账号', { exact: true })).toBeFocused();
+  await page.keyboard.type('student');
+  await page.keyboard.press('Tab');
+  await expect(page.getByLabel('密码', { exact: true })).toBeFocused();
+  await page.keyboard.type('demo123');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#member-name')).toHaveText(member.name);
+  await expect(scanner).toBeFocused();
+  await page.keyboard.insertText(query);
+  await page.keyboard.press('Enter');
+  await expect(results.first()).toBeFocused();
+  await page.keyboard.press('Enter');
+  const manualQuantity = page.getByLabel(`${query}数量`);
+  await expect(manualQuantity).toHaveValue('1');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(manualQuantity).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(destination).toBeFocused();
+  await page.keyboard.insertText('纯键盘领用');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: '确认出库' })).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(page.locator('#notice')).toHaveText('1 项出库登记已保存在这台电脑。');
+  const manual = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(manual.transactionTotal).toBe(after.transactionTotal + 1);
+  expect(manual.materials.find(({ id }) => id === extraMaterials[0].id)).toMatchObject({ quantity: 1 });
+  expect(manual.transactions.find(({ counterparty }) => counterparty === '纯键盘领用')).toMatchObject({
+    type: 'out', userId: member.id, materialId: extraMaterials[0].id, quantity: 1,
+  });
 });
 
 test('桌面端仅右侧内容区滚动，导航与退出入口保持可见', async ({ page }, testInfo) => {
