@@ -1137,7 +1137,13 @@ test('到期实例保留健康检查但拒绝业务入口', async () => {
     });
     const health = await request('/api/health', { origin });
     assert.equal(health.response.status, 200);
-    assert.deepEqual(health.payload, { ok: true, version: expectedVersion, entitlement: 'expired' });
+    assert.deepEqual({ ok: health.payload.ok, version: health.payload.version, entitlement: health.payload.entitlement }, {
+      ok: true,
+      version: expectedVersion,
+      entitlement: 'expired',
+    });
+    assert.equal(health.payload.build.product, 'openlabstock');
+    assert.equal(health.payload.build.deployment.mode, 'self-hosted');
     const page = await fetch(origin);
     assert.equal(page.status, 402);
     assert.equal(page.headers.get('cache-control'), 'no-store');
@@ -1151,7 +1157,10 @@ test('到期实例保留健康检查但拒绝业务入口', async () => {
 test('完整的耗材、权限和成员管理流程', async () => {
   const health = await request('/api/health');
   assert.equal(health.response.status, 200);
-  assert.deepEqual(health.payload, { ok: true, version: expectedVersion });
+  assert.deepEqual({ ok: health.payload.ok, version: health.payload.version }, { ok: true, version: expectedVersion });
+  assert.equal(health.payload.build.product, 'openlabstock');
+  assert.equal(health.payload.build.packages.core, '0.1.0');
+  assert.equal(health.payload.build.packages.contracts, '0.1.0');
   const healthDetailsWithoutToken = await request('/api/health?detail=1');
   assert.equal(healthDetailsWithoutToken.response.status, 401);
 

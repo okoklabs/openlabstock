@@ -27,6 +27,7 @@ import {
   statusesForMaterial,
 } from './packages/core/src/domain/inventory/detail.mjs';
 import { normalizeInstanceId, readLatestBackupStatus } from './src/server/instance-health.mjs';
+import { createBuildInfo, withBuildCapabilities } from './src/server/build-info.mjs';
 import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejectOversizedBody, responseCanWrite } from './src/server/http-input.mjs';
 import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
 import {
@@ -38,6 +39,8 @@ import {
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const packageMetadata = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
+const coreMetadata = JSON.parse(await readFile(path.join(rootDir, 'packages/core/package.json'), 'utf8'));
+const contractsMetadata = JSON.parse(await readFile(path.join(rootDir, 'packages/contracts/package.json'), 'utf8'));
 const appVersion = String(process.env.APP_VERSION ?? packageMetadata.version ?? 'dev');
 const distDir = path.join(rootDir, 'dist');
 const dataDir = path.resolve(process.env.DATA_DIR ?? path.join(rootDir, 'data'));
@@ -68,6 +71,22 @@ const warehouseEnabled = process.env.WAREHOUSE_TERMINAL === '1' && host === '127
 const portableMode = process.env.OPENLABSTOCK_PORTABLE === '1' && host === '127.0.0.1' && !trustProxy;
 const environmentWarehouseSync = readWarehouseSyncConfig(process.env);
 let warehouseSyncConfig = environmentWarehouseSync;
+const buildInfo = createBuildInfo({
+  appVersion,
+  sourceCommit: process.env.OPENLABSTOCK_SOURCE_COMMIT,
+  coreVersion: coreMetadata.version,
+  contractsVersion: contractsMetadata.version,
+  deploymentMode: 'self-hosted',
+  authMode: 'local',
+  storageMode: 'sqlite',
+  capabilities: {
+    warehouseTerminal: warehouseEnabled,
+    warehouseSync: Boolean(environmentWarehouseSync),
+  },
+});
+const currentBuildInfo = () => withBuildCapabilities(buildInfo, {
+  warehouseSync: Boolean(warehouseSyncConfig),
+});
 const inventoryUnitOperationPath = /^\/api\/inventory-units\/([^/]+)\/operation$/;
 const forceSecureCookies = ['1', 'true'].includes(String(process.env.COOKIE_SECURE ?? '').toLowerCase());
 const sessionCookieName = forceSecureCookies ? '__Host-labstock_session' : 'labstock_session';
@@ -1411,6 +1430,7 @@ function formatBootstrap(store, user, observedAtMs = Date.now()) {
   const warningCount = warningMaterialIds.size;
   return {
     version: appVersion,
+    build: currentBuildInfo(),
     user: publicUser(user),
     settings: { ...publicSettings(store.settings), alertPreferences },
     groups: [...store.groups].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name, 'zh-CN')),
@@ -1983,7 +2003,7 @@ async function handleApi(request, response, url) {
   }
   if (url.pathname === '/api/health' && request.method === 'GET') {
     if (url.searchParams.get('detail') !== '1') {
-      const payload = { ok: true, version: appVersion };
+      const payload = { ok: true, version: appVersion, build: currentBuildInfo() };
       if (instanceExpiresAtMs !== null) payload.entitlement = instanceEntitlementExpired() ? 'expired' : 'active';
       return sendJson(response, 200, payload);
     }
@@ -2004,6 +2024,7 @@ async function handleApi(request, response, url) {
       instanceId: instanceId || null,
       observedAt: new Date().toISOString(),
       version: appVersion,
+      build: currentBuildInfo(),
       schemaVersion: database.schemaVersion,
       uptimeSeconds: Math.floor(process.uptime()),
       database: {
@@ -2023,7 +2044,11 @@ async function handleApi(request, response, url) {
 
   if (url.pathname === '/api/public-settings' && (request.method === 'GET' || request.method === 'HEAD')) {
     const view = requestStorage.getStore() ?? storage.readView;
-    return sendRevalidatedJson(request, response, { settings: publicSettings(view.readSettings() ?? defaultSettings), version: appVersion });
+    return sendRevalidatedJson(request, response, {
+      settings: publicSettings(view.readSettings() ?? defaultSettings),
+      version: appVersion,
+      build: currentBuildInfo(),
+    });
   }
 
   if (url.pathname === '/api/login' && request.method === 'POST') {

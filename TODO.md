@@ -8,6 +8,7 @@
 
 ## Now
 
+- [ ] `[PUBLIC]` 闭合发行物来源指纹：在干净解包的生产 tarball、Windows 便携版和 Setup.exe 上核对 `/api/health` 的应用版本与源码提交，修复缺失注入或不一致，并把该检查加入发布门禁。
 - [ ] `[PUBLIC]` 使用非维护者测试账号完成“协议修订后重新签署”、多提交者、CLA 服务权限撤销和 Dependabot 明确豁免验收；个人数据与截图只保存在私有合规记录。
 - [ ] `[PUBLIC]` 启用并测试 GitHub Private Vulnerability Reporting，补齐公开安全报告入口。
 - [ ] `[PUBLIC]` 配置并测试 `conduct@okoklabs.com` 后，移除行为准则中的待启用说明。
