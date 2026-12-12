@@ -157,6 +157,14 @@ function Start-OpenLabStock([switch]$FirstStart, $ExpectedSetup = $candidate) {
             $version = [version]$ExpectedSetup.VersionInfo.ProductVersionRaw
             $expectedVersion = '{0}.{1}.{2}-r{3}' -f $version.Major, $version.Minor, $version.Build, $version.Revision
             if ($health.version -ne $expectedVersion) { throw "Expected service version $expectedVersion, found $($health.version)." }
+            $provenancePath = Join-Path $installPath 'app\src\server\release-provenance.json'
+            if (!$legacyStart) {
+                if (!(Test-Path -LiteralPath $provenancePath -PathType Leaf)) { throw 'Installed app is missing its release provenance file.' }
+                $provenance = Get-Content -LiteralPath $provenancePath -Raw | ConvertFrom-Json
+                if ($health.build.appVersion -ne $provenance.appVersion -or $health.build.sourceCommit -ne $provenance.sourceCommit) {
+                    throw 'Installed runtime build provenance does not match its embedded release metadata.'
+                }
+            }
             Assert-NoEdgeProfile "service startup of $expectedVersion"
             Write-Output "[smoke] service health check passed ($expectedVersion)"
             return

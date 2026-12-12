@@ -12,6 +12,7 @@ $scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath
 $previousProfile = $env:LOCALAPPDATA
 $previousInitialPassword = $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD
 $previousPort = $env:OPENLABSTOCK_PORTABLE_PORT
+$previousSourceCommit = $env:OPENLABSTOCK_SOURCE_COMMIT
 $portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $portProbe.Start()
 $testPort = $portProbe.LocalEndpoint.Port
@@ -31,10 +32,16 @@ function Start-Portable {
         -WorkingDirectory $root.FullName -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         if ($script:service.HasExited) { throw "Portable launcher exited. $(Get-Content -LiteralPath $stderr -Raw)" }
+        $health = $null
         try {
             $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -NoProxy -OperationTimeoutSeconds 1 -ConnectionTimeoutSeconds 1
-            if ($health.ok -and (Select-String -LiteralPath $stdout -SimpleMatch "$baseUrl/" -Quiet)) { return }
         } catch {}
+        if ($health.ok -and (Select-String -LiteralPath $stdout -SimpleMatch "$baseUrl/" -Quiet)) {
+            if ($health.build.appVersion -ne $releaseProvenance.appVersion -or $health.build.sourceCommit -ne $releaseProvenance.sourceCommit) {
+                throw 'Portable runtime build provenance does not match its embedded release metadata.'
+            }
+            return
+        }
         Start-Sleep -Milliseconds 200
     }
     throw 'Portable application did not start.'
@@ -68,10 +75,12 @@ function Send-InventoryCommand($route, $body, $session) {
 try {
     Expand-Archive -LiteralPath $zip.FullName -DestinationPath $scratch.FullName
     $root = Get-Item -LiteralPath (Join-Path $scratch.FullName $zip.BaseName)
+    $releaseProvenance = Get-Content -LiteralPath (Join-Path $root.FullName 'app\src\server\release-provenance.json') -Raw | ConvertFrom-Json
     $runtime = Join-Path $root.FullName 'runtime/node.exe'
     $env:LOCALAPPDATA = Join-Path $scratch.FullName 'profile'
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
     $env:OPENLABSTOCK_PORTABLE_PORT = [string]$testPort
+    $env:OPENLABSTOCK_SOURCE_COMMIT = $null
     Start-Portable
     $session = Open-AdminSession
     $material = (Send-InventoryCommand -route 'materials' -session $session -body @{
@@ -146,6 +155,7 @@ try {
     $env:LOCALAPPDATA = $previousProfile
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $previousInitialPassword
     $env:OPENLABSTOCK_PORTABLE_PORT = $previousPort
+    $env:OPENLABSTOCK_SOURCE_COMMIT = $previousSourceCommit
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     $target = (Resolve-Path -LiteralPath $scratch.FullName).ProviderPath
     if ($result -and $target.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $target) -like 'OpenLabStock *') {

@@ -53,6 +53,7 @@ function startPackagedServer({ port, dataDir, password }) {
       NODE_ENV: 'production', HOST: '127.0.0.1', PORT: String(port), DATA_DIR: dataDir,
       BACKUP_DIR: path.join(temporaryRoot, 'backups'), INITIAL_ADMIN_PASSWORD: password,
       SHARED_POSTGRES_API: '',
+      OPENLABSTOCK_SOURCE_COMMIT: '',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -71,6 +72,7 @@ try {
   if (extraction.status !== 0) throw new Error(`tar extraction failed: ${extraction.stderr.trim()}`);
   // The native installer starts the unpacked application with Node alone.
   const packageMetadata = JSON.parse(readFileSync(path.join(temporaryRoot, 'package.json'), 'utf8'));
+  const provenance = JSON.parse(readFileSync(path.join(temporaryRoot, 'src/server/release-provenance.json'), 'utf8'));
   const { CURRENT_SCHEMA_VERSION } = await import(pathToFileURL(path.join(temporaryRoot, 'storage.mjs')).href);
   const port = await reservePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -78,6 +80,10 @@ try {
   child = started.child;
   const health = await waitForHealth(origin, child, started.output);
   if (health.version !== packageMetadata.version) throw new Error('Health version does not match package.json');
+  if (provenance.appVersion !== packageMetadata.version || health.build?.appVersion !== packageMetadata.version
+    || health.build?.sourceCommit !== provenance.sourceCommit) {
+    throw new Error('Packaged runtime provenance does not match the release metadata.');
+  }
 
   const publicSettings = await fetch(`${origin}/api/public-settings`).then((response) => response.json());
   if (publicSettings.version !== packageMetadata.version) throw new Error('Public settings version does not match package.json');

@@ -15,6 +15,7 @@ import {
   releaseTagState,
   releaseTuple,
 } from '../scripts/release-version.mjs';
+import { createReleaseProvenance, writeReleaseProvenance } from '../scripts/release-provenance.mjs';
 
 test('release versions compare dotted and compact tags consistently', () => {
   assert.deepEqual(releaseTuple('2026.9.3-r2'), [2026, 9, 3, 2]);
@@ -49,6 +50,30 @@ test('release artifact names derive from the package version', () => {
   assert.equal(path.basename(paths.directory), 'openlabstock-releases');
   assert.equal(path.basename(paths.archivePath), 'OpenLabStock-production-20260918-r5.tar.gz');
   assert.equal(path.basename(paths.manifestPath), 'OpenLabStock-production-20260918-r5.manifest.txt');
+});
+
+test('formal release provenance requires and embeds the tagged source commit', () => {
+  const sha = 'ABCDEF1234567890ABCDEF1234567890ABCDEF12';
+  assert.deepEqual(createReleaseProvenance({ appVersion: '2026.12.12-r1', githubActions: true, githubSha: sha }), {
+    format: 1, product: 'openlabstock', appVersion: '2026.12.12-r1', sourceCommit: sha.toLowerCase(),
+  });
+  assert.throws(() => createReleaseProvenance({ appVersion: '2026.12.12-r1', githubActions: true }), /GITHUB_SHA/);
+  assert.throws(() => createReleaseProvenance({ appVersion: '2026.12.12-r1', sourceCommit: 'token' }), /full 40-character/);
+});
+
+test('release provenance is added to the staged artifact without mutating source paths', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'openlabstock-provenance-'));
+  try {
+    const paths = writeReleaseProvenance(root, ['server.mjs'], {
+      format: 1, product: 'openlabstock', appVersion: '2026.12.12-r1', sourceCommit: 'a'.repeat(40),
+    });
+    assert.deepEqual(paths, ['server.mjs', 'src/server/release-provenance.json']);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(root, 'src/server/release-provenance.json'), 'utf8')), {
+      format: 1, product: 'openlabstock', appVersion: '2026.12.12-r1', sourceCommit: 'a'.repeat(40),
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('GitHub publishes the tested production, Windows portable and installer assets', () => {

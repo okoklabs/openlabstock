@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { preparePublicArtifactTree } from './public-publish.mjs';
 import { assertDockerContextComplete } from './release-archive.mjs';
+import { createReleaseProvenance, writeReleaseProvenance } from './release-provenance.mjs';
 import {
   AUDIT_MAX_AGE_MS,
   dependencyState,
@@ -155,6 +156,12 @@ function collectFiles(relativePath) {
 
 const files = [...new Set(allowedRoots.flatMap(collectFiles))].sort();
 const sourceFingerprint = repositoryState(rootDir).fingerprint;
+const releaseProvenance = createReleaseProvenance({
+  appVersion: version,
+  githubActions: process.env.GITHUB_ACTIONS === 'true',
+  githubSha: process.env.GITHUB_SHA,
+  sourceCommit: process.env.OPENLABSTOCK_SOURCE_COMMIT,
+});
 const required = [
   '.dockerignore', '.env.docker.example', 'Dockerfile', 'compose.yaml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
   'dist/index.html', 'server.mjs', 'storage.mjs', 'password.mjs', 'scripts/backup.mjs',
@@ -174,7 +181,7 @@ mkdirSync(dirname(manifestPath), { recursive: true });
 
 const publicArtifact = preparePublicArtifactTree(files, { sourceRoot: rootDir });
 try {
-  const artifactFiles = publicArtifact.paths;
+  const artifactFiles = writeReleaseProvenance(publicArtifact.root, publicArtifact.paths, releaseProvenance);
   assertDockerContextComplete(artifactFiles, readFileSync(join(publicArtifact.root, 'Dockerfile'), 'utf8'));
   const tar = spawnSync('tar', ['-czf', outputPath, '-C', publicArtifact.root, '--files-from=-'], {
     input: `${artifactFiles.join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
@@ -217,6 +224,7 @@ try {
     `archive: ${basename(outputPath)}`,
     `sha256: ${hash}`,
     `source-sha256: ${sourceFingerprint}`,
+    `source-commit: ${releaseProvenance.sourceCommit || 'unavailable'}`,
     `entries: ${archivedFiles.length}`,
     '',
     ...archivedFiles,

@@ -1,6 +1,6 @@
 {
   "name": "openlabstock",
-  "version": "2026.12.11-r8",
+  "version": "2026.12.11-r9",
   "description": "Self-hosted laboratory consumables inventory, stocktake, and audit system",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -58,7 +58,7 @@
     "build": "astro build",
     "preview": "node server.mjs",
     "start": "node server.mjs",
-    "test": "node --test tests/*.test.mjs packages/core/tests/*.test.mjs packages/contracts/tests/*.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs packages/core/tests/*.test.mjs packages/contracts/tests/*.test.mjs",
     "test:e2e": "playwright test",
     "test:e2e:standalone": "astro build && playwright test",
     "verify:quick": "node scripts/check-naming.mjs && node scripts/check-public-boundary.mjs && astro check && node --test tests/*.test.mjs packages/core/tests/*.test.mjs packages/contracts/tests/*.test.mjs",
