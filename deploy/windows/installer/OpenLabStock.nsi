@@ -147,14 +147,13 @@ Function un.StopCurrentInstall
   StrCpy $StopScript "$INSTDIR\Stop OpenLabStock.ps1"
   IfFileExists "$StopScript" 0 done
   StrCpy $PowerShell "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  ClearErrors
   ExecWait '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$StopScript" -Quiet' $StopResult
+  IfErrors stop_failed
   IntCmp $StopResult 0 done
-    MessageBox MB_ICONSTOP|MB_OK "OpenLabStock could not be stopped safely. The program was not uninstalled."
+  stop_failed:
+    SetErrorLevel 1
+    MessageBox MB_ICONSTOP|MB_OK "OpenLabStock could not be stopped safely. The program was not uninstalled." /SD IDOK
     Abort
   done:
-FunctionEnd
-
-Function un.onInit
-  SetShellVarContext current
-  Call un.StopCurrentInstall
 FunctionEnd

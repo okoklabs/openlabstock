@@ -91,7 +91,7 @@ OpenLabStock PR
 
 - `packages/core` 和 `packages/contracts` 已存在，但仍处于逐步抽取阶段；`server.mjs` 仍是较大的自部署组合入口。
 - 公共发行物明确排除 OKK hosted adapter，因此发布公共版本不会自动让 OKK Lab 获得 SaaS 能力；托管组合必须显式升级其固定依赖。
-- `/api/health` 等接口已经提供构建来源字段，但 `sourceCommit` 允许为空，且正式归档运行时是否始终注入来源提交仍需发行验收；接口存在不等于版本消费链已闭环。
+- `/api/health` 等接口提供构建来源字段。`20261212-r2` 的正式生产包和 Windows 便携包已核对内嵌的应用版本与标签提交，Windows 安装器 CI 也校验了运行时来源。未嵌入来源的本地开发构建仍可能没有 `sourceCommit`。托管版本提升仍需按下节在目标环境验收。
 - 仓库同步协议已经在公共 SQLite/登记机侧实现；OKK 托管接收端仍需在私有 PostgreSQL 组合根实现并通过相同协议测试。
 - 前端目前仍有按 `*.okklab.com` 判断团队模式的过渡逻辑。后续应改为使用服务端返回的部署能力，避免域名猜测成为架构依赖。
 
