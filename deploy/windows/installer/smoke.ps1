@@ -95,6 +95,15 @@ function Assert-NoEdgeProfile([string]$Phase) {
     }
 }
 
+function Wait-SmokeProcess($Process, [int]$TimeoutMs, [string]$Step) {
+    if (!$Process.WaitForExit($TimeoutMs)) {
+        $Process.Refresh()
+        if (!$Process.HasExited) { Stop-Process -InputObject $Process -Force }
+        throw "$Step did not finish within $($TimeoutMs / 1000) seconds."
+    }
+    return $Process.ExitCode
+}
+
 function Install-OpenLabStock {
     param($Setup = $candidate, [switch]$Upgrade)
     Write-Output "[smoke] launching installer $($Setup.Name)"
@@ -178,9 +187,34 @@ function Stop-OpenLabStock {
     $scriptPath = Join-Path $installPath 'Stop OpenLabStock.ps1'
     $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '" -Quiet'
     Write-Output '[smoke] requesting graceful service stop'
-    $process = Start-Process -FilePath $windowsPowerShell -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
-    if ($process.ExitCode -ne 0) { throw "Stop script exited with code $($process.ExitCode)." }
+    $process = Start-Process -FilePath $windowsPowerShell -ArgumentList $arguments -PassThru -WindowStyle Hidden
+    $exitCode = Wait-SmokeProcess $process 45000 'Stop script'
+    if ($exitCode -ne 0) { throw "Stop script exited with code $exitCode." }
     Write-Output '[smoke] service stopped'
+}
+
+function Invoke-Uninstaller {
+    # Like setup's upgrade path, run a copy outside the installed program tree.
+    $target = Get-Item -LiteralPath $installPath
+    if ($target.Parent.FullName -ne $scratch.FullName -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Installer smoke refused to uninstall outside its temporary directory.'
+    }
+    $uninstallCopy = Join-Path $scratch.FullName 'smoke-uninstall.exe'
+    Copy-Item -LiteralPath (Join-Path $installPath 'Uninstall.exe') -Destination $uninstallCopy
+    try {
+        # NSIS requires _?= last, with no quotes around the directory.
+        $process = Start-Process -FilePath $uninstallCopy -ArgumentList "/S _?=$installPath" `
+            -WorkingDirectory $scratch.FullName -PassThru -WindowStyle Hidden
+        return (Wait-SmokeProcess $process 45000 'NSIS uninstaller')
+    } finally {
+        Remove-Item -LiteralPath $uninstallCopy -Force
+    }
+}
+
+function Assert-Uninstalled {
+    $exitCode = Invoke-Uninstaller
+    if ($exitCode -ne 0) { throw "Uninstaller exited with code $exitCode." }
+    if (Test-Path -LiteralPath $installPath) { throw 'Uninstaller left the program directory behind.' }
 }
 
 function Invoke-AdminLogin {
@@ -272,9 +306,21 @@ try {
         throw 'Expected local database and backup files before uninstall.'
     }
 
+    Write-Output '[smoke] verify silent uninstall refuses to stop an unrelated process'
+    if (Test-Path -LiteralPath $launcherPidPath) { throw 'Expected the launcher to be stopped before testing refusal.' }
+    Set-Content -LiteralPath $launcherPidPath -Value $PID
+    try {
+        if ((Invoke-Uninstaller) -ne 1) { throw 'Silent uninstall did not report the failed safe stop.' }
+        if (!(Test-Path -LiteralPath $uninstaller -PathType Leaf) -or
+            (Get-ItemProperty -LiteralPath 'HKCU:\Software\OpenLabStock' -Name InstallDir).InstallDir -ne $installPath) {
+            throw 'Refused uninstall removed the program or its registration.'
+        }
+    } finally {
+        Remove-Item -LiteralPath $launcherPidPath -Force
+    }
+
     Write-Output '[smoke] uninstall without deleting database or backup'
-    $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S') -Wait -PassThru -WindowStyle Hidden
-    if ($process.ExitCode -ne 0) { throw "Uninstaller exited with code $($process.ExitCode)." }
+    Assert-Uninstalled
     if (!(Test-Path -LiteralPath $database -PathType Leaf) -or !(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File)) {
         throw 'Uninstall removed local data or backups.'
     }
@@ -288,9 +334,7 @@ try {
         throw 'Reinstall after uninstall did not find the retained database.'
     }
     Stop-OpenLabStock
-    $process = Start-Process -FilePath (Join-Path $installPath 'Uninstall.exe') `
-        -ArgumentList @('/S') -Wait -PassThru -WindowStyle Hidden
-    if ($process.ExitCode -ne 0) { throw "Final uninstall exited with code $($process.ExitCode)." }
+    Assert-Uninstalled
 
     Assert-NoEdgeProfile 'the completed installer smoke test'
     $success = $true

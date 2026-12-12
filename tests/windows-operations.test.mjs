@@ -34,6 +34,7 @@ test('Windows installer runs per-user and keeps inventory data outside the unins
   assert.match(script, /File \/r "\$\{PayloadDir\}\\\*"/);
   assert.match(script, /GetTempFileName \$ExistingUninstallerCopy[\s\S]*CopyFiles \/SILENT "\$ExistingUninstaller" "\$ExistingUninstallerCopy"[\s\S]*ExecWait '\"\$ExistingUninstallerCopy\" \/S _\?=\$INSTDIR'/);
   assert.match(script, /Call un\.StopCurrentInstall[\s\S]*RMDir \/r "\$INSTDIR"/);
+  assert.match(script, /stop_failed:\s+SetErrorLevel 1\s+MessageBox [^\n]+\/SD IDOK\s+Abort/);
   assert.doesNotMatch(script, /RMDir \/r "\$LOCALAPPDATA/);
   assert.match(script, /WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenLabStock"/);
   assert.match(script, /MUI_PAGE_COMPONENTS/);
@@ -55,7 +56,10 @@ test('Windows Setup EXE smoke covers install, upgrade, restart and preserved dat
   assert.match(smoke, /transactionTotal -ne 1/);
   assert.match(smoke, /Set-ItemProperty -LiteralPath 'HKCU:\\Software\\OpenLabStock' -Name InstallDir -Value \$installPath/);
   assert.match(smoke, /Start-Process -FilePath \$Setup\.FullName -ArgumentList '\/S'/);
-  assert.match(smoke, /ArgumentList @\('\/S'\)/);
+  assert.match(smoke, /-ArgumentList "\/S _\?=\$installPath"/);
+  assert.match(smoke, /Wait-SmokeProcess \$process 45000 'NSIS uninstaller'/);
+  assert.match(smoke, /\(Invoke-Uninstaller\) -ne 1/);
+  assert.match(smoke, /Uninstaller left the program directory behind/);
   assert.doesNotMatch(smoke, /VERYSILENT|SUPPRESSMSGBOXES|NORESTART|\/LOG=/);
   const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
   assert.match(workflow, /Install pinned NSIS compiler/);
