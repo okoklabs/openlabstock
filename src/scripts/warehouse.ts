@@ -494,7 +494,7 @@ function displaySync(status: SyncStatus) {
   syncStatus = status;
   const indicator = element('sync-indicator');
   indicator.hidden = false;
-  indicator.toggleAttribute('data-attention', Boolean(status.conflict || status.connection === 'attention' || status.connection === 'unreachable'));
+  indicator.toggleAttribute('data-attention', Boolean(status.conflict || (status.connection && !['online', 'checking'].includes(status.connection))));
   indicator.textContent = status.enabled ? warehouseSyncSummary(status) : '仅保存在这台电脑';
 }
 

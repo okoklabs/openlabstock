@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { freePort } from './test-http-port.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -43,14 +43,6 @@ function parseMeasurements(value) {
   const unknown = names.filter((name) => !measurementNames.has(name));
   if (unknown.length > 0) throw new Error(`BENCHMARK_MEASUREMENTS contains unknown names: ${unknown.join(', ')}`);
   return new Set(names);
-}
-
-async function freePort() {
-  const server = createServer();
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  return address.port;
 }
 
 async function startApp(dataDir, backupDir) {

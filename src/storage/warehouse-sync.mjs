@@ -1,4 +1,5 @@
 // The wire schema carries current inventory and directory data only.
+import { diffBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
 const inventoryTables = [
   ['materials', 'id,name,category,quantity,safety_stock,expiry_warning_days,unit,spec,tracking_mode,position_code_help,usage_context_help,active,updated_at', 'id'],
   ['inventory_statuses', 'id,material_id,code,name,usable,terminal,active,sort_order', 'id'],
@@ -59,6 +60,43 @@ function applyWarehouseBaseline(database, baseline, initializingOwner) {
     const insert = database.prepare(`INSERT INTO ${table} (${columns}) VALUES (${fields.map(() => '?').join(',')})`);
     for (const row of baseline.inventory[table]) insert.run(...fields.map((field) => row[field]));
   }
+}
+
+function applyMaterialQuantityDelta(database, baseline, baseBaseline, changes) {
+  const changedCollections = Object.keys(changes ?? {});
+  if (!baseBaseline || !changes || changedCollections.some((key) => key !== 'materials')) return false;
+  if (!inventoryTables.every(([table]) => Array.isArray(baseBaseline.inventory?.[table]) && Array.isArray(baseline?.inventory?.[table]))) return false;
+  if (JSON.stringify(diffBaseline(baseBaseline, baseline)) !== JSON.stringify(changes)) return false;
+  for (const [table, columns, order] of inventoryTables) {
+    const currentRows = database.prepare('SELECT ' + columns + ' FROM ' + table + ' ORDER BY ' + order).all();
+    if (JSON.stringify(currentRows) !== JSON.stringify(baseBaseline.inventory[table])) return false;
+  }
+  const expectedGroups = database.prepare('SELECT id, name, is_default FROM groups ORDER BY id').all();
+  if (JSON.stringify(expectedGroups) !== JSON.stringify(baseBaseline.groups)) return false;
+  // Only graphical pairing adds a local-only owner. A seeded installation can
+  // share its owner with the receiver, so keep it in the comparison by default.
+  const mirroredUsers = database.prepare(`SELECT id, name, group_id, active FROM users
+    WHERE id IS NOT (SELECT value FROM metadata WHERE key = 'warehouse_sync_local_owner') ORDER BY id`).all();
+  if (JSON.stringify(mirroredUsers) !== JSON.stringify(baseBaseline.members)) return false;
+  if (changedCollections.length === 0) return true;
+  const previous = baseBaseline.inventory.materials;
+  const change = changes.materials;
+  if (change.remove !== change.rows.length) return false;
+  const updates = [];
+  for (let offset = 0; offset < change.remove; offset++) {
+    const oldRow = previous[change.start + offset];
+    const newRow = change.rows[offset];
+    if (!oldRow || !newRow || oldRow.id !== newRow.id) return false;
+    for (const field of Object.keys(oldRow)) {
+      if (!['quantity', 'updated_at'].includes(field) && oldRow[field] !== newRow[field]) return false;
+    }
+    if (oldRow.quantity !== newRow.quantity || oldRow.updated_at !== newRow.updated_at) updates.push(newRow);
+  }
+  const update = database.prepare('UPDATE materials SET quantity = ?, updated_at = ? WHERE id = ?');
+  for (const row of updates) {
+    if (update.run(row.quantity, row.updated_at, row.id).changes !== 1) throw new Error('Warehouse material changed during baseline update');
+  }
+  return true;
 }
 
 export function migrateWarehouseSync(database) {
@@ -139,14 +177,15 @@ export function warehouseSyncWriter(database, clearSnapshot) {
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(time),
     markReviewCapability: (version) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_review_version', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(version === 1 ? '1' : '0'),
-    applyBaseline(afterOperation, revision, baseline) {
+    applyBaseline(afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline) {
       const reader = warehouseSyncReader(database);
-      if (reader.head() || reader.lastOperation() !== afterOperation) return;
-      if (reader.baselineRevision() === revision) return;
-      applyWarehouseBaseline(database, baseline);
+      if (reader.head() || reader.lastOperation() !== afterOperation || reader.baselineRevision() !== expectedRevision) return false;
+      if (expectedRevision === revision) return true;
+      if (!applyMaterialQuantityDelta(database, baseline, baseBaseline, deltaChanges)) applyWarehouseBaseline(database, baseline);
       database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_baseline', ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(revision);
       clearSnapshot();
+      return true;
     },
     findReceipt: (deviceId, operationId) => database.prepare(`SELECT input_hash AS inputHash, result
       FROM warehouse_sync_receipts WHERE device_id = ? AND operation_id = ?`).get(deviceId, operationId),

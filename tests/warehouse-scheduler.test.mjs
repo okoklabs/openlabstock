@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import fc from 'fast-check';
+import { createWarehouseScheduler } from '../src/server/warehouse-scheduler.mjs';
+import { pullWarehouseBaseline, receiveWarehouseOperation, uploadWarehouseHead } from '../src/server/warehouse-sync.mjs';
+
+const terminal = () => ({ mode: 'terminal', warehouseId: 'a', deviceId: 'desk', destination: 'http://127.0.0.1/' });
+
+test('manual resume during a slow rejection does not stall or overlap the next upload', async () => {
+  const config = terminal();
+  const view = { warehouseSync: { head: () => ({ state: 'pending' }) } };
+  const delayed = Promise.withResolvers();
+  let calls = 0;
+  const worker = createWarehouseScheduler({ upload: () => ++calls === 1 ? delayed.promise : 'online' });
+  const first = worker.tick(view, config);
+  worker.resume();
+  assert.equal(worker.tick(view, config), first);
+  delayed.resolve('unauthorized');
+  await first;
+  await worker.tick(view, config);
+  assert.equal(calls, 2);
+  assert.deepEqual(worker.snapshot(), { connection: 'online', retryInSeconds: null });
+});
+
+test('one worker, capped exponential cooldown, immediate pull after upload and reset on recovery', async () => {
+  let time = 0;
+  let state = 'pending';
+  let result = 'unreachable';
+  const calls = [];
+  const config = terminal();
+  const view = { warehouseSync: { head: () => ({ state }) } };
+  const worker = createWarehouseScheduler({ now: () => time, random: () => 0.5,
+    upload: () => { calls.push('upload'); return result; }, pull: () => { calls.push('pull'); return result; } });
+  const tick = () => worker.tick(view, config);
+  for (const delay of [1500, 3000, 6000, 12000, 24000, 45000, 45000]) {
+    const count = calls.length;
+    const first = tick();
+    assert.equal(first, tick());
+    assert.equal(first, worker.drain());
+    await first;
+    assert.deepEqual(worker.snapshot(), { connection: 'unreachable', retryInSeconds: Math.ceil(delay / 1000) });
+    time += delay - 1;
+    assert.equal(worker.snapshot().retryInSeconds, 1);
+    await tick();
+    assert.equal(calls.length, count + 1);
+    time++;
+  }
+  result = 'online';
+  await tick();
+  state = 'conflict';
+  await tick();
+  await tick();
+  assert.deepEqual(calls.slice(-2), ['upload', 'pull']);
+  state = 'pending';
+  result = 'unreachable';
+  await tick();
+  time += 1500;
+  await tick();
+  assert.deepEqual(calls.slice(-2), ['upload', 'upload']);
+});
+
+test('HTTP failures do not acknowledge rows; pairing rejection pauses both directions until resume', async (t) => {
+  const config = terminal();
+  const view = { warehouseSync: { head: () => ({ state: 'pending', payload: '{}' }), lastOperation: () => '', baselineRevision: () => '' } };
+  let status;
+  const http = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status }));
+  for (const [code, expected] of [[200, 'attention'], [408, 'unreachable'], [429, 'serverBusy'], [503, 'serverBusy'], [409, 'attention'],
+    [401, 'unauthorized'], [403, 'unauthorized']]) {
+    status = code;
+    for (const send of [uploadWarehouseHead, pullWarehouseBaseline]) assert.equal(await send(view, config, assert.fail), expected);
+  }
+  let time = 0;
+  const worker = createWarehouseScheduler({ now: () => time, upload: uploadWarehouseHead, pull: pullWarehouseBaseline });
+  await worker.tick(view, config);
+  assert.deepEqual(worker.snapshot(), { connection: 'unauthorized', retryInSeconds: null });
+  const calls = http.mock.callCount();
+  time += 86400000;
+  view.warehouseSync.head = () => null;
+  await worker.tick(view, config);
+  assert.equal(http.mock.callCount(), calls);
+  worker.resume();
+  assert.deepEqual(worker.snapshot(), { connection: 'checking', retryInSeconds: null });
+  await worker.tick(view, config);
+  assert.equal(http.mock.callCount(), calls + 1);
+});
+
+test('a durable backlog drains in bounded bursts and stops at maintenance', async () => {
+  const config = terminal();
+  const heads = Array.from({ length: 12 }, (_, index) => ({ state: 'pending', operationId: `op-${index}` }));
+  let calls = 0;
+  let allowed = true;
+  const view = { warehouseSync: { head: () => heads[0] } };
+  const worker = createWarehouseScheduler({
+    canRun: () => allowed,
+    upload: async () => {
+      calls += 1;
+      heads.shift();
+      if (calls === 3) allowed = false;
+      return 'online';
+    },
+    pull: async () => 'online',
+  });
+  await worker.tick(view, config);
+  assert.equal(calls, 3);
+  assert.equal(heads.length, 9);
+  assert.equal(worker.snapshot().connection, 'online');
+  await worker.tick(view, config);
+  assert.equal(calls, 3);
+  allowed = true;
+  await worker.tick(view, config);
+  assert.equal(calls, 11);
+  assert.equal(heads.length, 1);
+  await worker.tick(view, config);
+  assert.equal(calls, 12);
+  assert.equal(heads.length, 0);
+});
+
+test('a committed upload resets backoff within a burst, and a conflict stops the queue', async () => {
+  let time = 0;
+  const queue = ['a', 'b', 'c'].map((operationId) => ({ operationId, state: 'pending' }));
+  const view = { warehouseSync: { head: () => queue[0] } };
+  const calls = [];
+  const worker = createWarehouseScheduler({
+    now: () => time, random: () => 0,
+    upload: () => {
+      calls.push(queue[0].operationId);
+      if (calls.length === 1 || calls.length === 3) return 'serverBusy';
+      if (calls.length === 2) queue.shift();
+      else queue[0].state = 'conflict';
+      return 'online';
+    },
+  });
+  const tick = () => worker.tick(view, terminal());
+  await tick();
+  time += 1000;
+  await tick();
+  assert.deepEqual(calls, ['a', 'a', 'b']);
+  assert.equal(worker.snapshot().retryInSeconds, 1);
+  time += 1000;
+  await tick();
+  assert.deepEqual(calls, ['a', 'a', 'b', 'b']);
+  assert.equal(queue[0].state, 'conflict');
+});
+
+test('random network failures and lost or malformed receipts leave each operation applied exactly once', async (t) => {
+  let exchange;
+  t.mock.method(globalThis, 'fetch', (_, options) => exchange(JSON.parse(options.body)));
+  const faults = fc.array(fc.constantFrom('offline', 'limited', 'lost', 'invalid', 'wrongDevice'), { maxLength: 10 });
+  const operations = fc.array(fc.record({ quantity: fc.integer({ min: 1, max: 100 }), faults }), { minLength: 1, maxLength: 8 });
+  await fc.assert(fc.asyncProperty(operations, async (steps) => {
+    const config = terminal();
+    const receipts = new Map();
+    const groupId = randomUUID();
+    let stock = 1000;
+    let head;
+    const view = { readActiveUser: () => ({ groupId }), warehouseSync: {
+      head: () => head,
+      findReceipt: (_, id) => receipts.get(id),
+      saveReceipt: (_, id, inputHash, result) => receipts.set(id, { inputHash, result }),
+      applyBatch: (run) => run(),
+    } };
+    let expected = stock;
+    for (const { quantity, faults } of steps) {
+      const operationId = randomUUID();
+      const payload = { operationId, groupId, memberId: randomUUID(), occurredAt: new Date().toISOString(),
+        warehouseId: config.warehouseId, deviceId: config.deviceId,
+        registration: { kind: 'quantity', id: randomUUID(), input: { type: 'out', quantity } } };
+      head = { state: 'pending', operationId, payload: JSON.stringify(payload) };
+      for (const fault of [...faults, 'ok']) {
+        exchange = async (body) => {
+          if (fault === 'offline') throw new Error('offline');
+          if (fault === 'limited') return new Response(null, { status: 429 });
+          const result = await receiveWarehouseOperation(view, config, body, assert.fail, (_, actor, registration) => {
+            stock -= registration.input.quantity;
+            return { recordId: randomUUID() };
+          });
+          if (fault === 'lost') throw new Error('lost response');
+          if (fault === 'invalid') return Response.json({ ...result, recordIds: [null] });
+          if (fault === 'wrongDevice') return Response.json({ ...result, deviceId: 'other' });
+          return Response.json(result);
+        };
+        const status = await uploadWarehouseHead(view, config, () => { head = null; });
+        assert.equal(status === 'online', fault === 'ok');
+        assert.equal(head === null, fault === 'ok');
+        assert.equal(stock, expected - (receipts.has(operationId) ? quantity : 0));
+      }
+      expected -= quantity;
+      assert.equal(stock, expected);
+    }
+    assert.equal(receipts.size, steps.length);
+  }), { numRuns: 100 });
+});

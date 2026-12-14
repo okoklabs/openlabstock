@@ -4,7 +4,7 @@ import { terminalStateConfirmation } from './inventory-operation.mjs';
 import { effectiveManualOutboundTransactions, groupConsumptionRows } from './inventory-export.mjs';
 import { inventoryAnomalyEntryLabel, inventoryAnomalyResolutionBody } from './inventory-anomaly.mjs';
 import { serializeJsonRequestBody } from './api-request.mjs';
-import { warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import {
   createInventoryUnitQrPayload,
   createMaterialQrPayload,
@@ -5240,24 +5240,64 @@ function ensureWarehouseSettingsPanel() {
       }
 
       if (config.configured) {
-        heading.textContent = '已连接库存服务器';
-        intro.textContent = '断网时登记保存在这台电脑，重新连上服务器后自动同步。';
-        status.textContent = warehouseSyncSummary(config, true);
+        heading.textContent = '库存服务器同步';
         const review = document.createElement('a');
         review.href = '/warehouse/?sync=1';
-        review.className = config.conflict ? 'button primary' : 'button';
-        review.textContent = config.conflict ? '核对未同步的登记' : '查看同步详情';
         actions.append(review);
         const instruction = document.createElement('p');
         instruction.className = 'field-hint';
         instruction.dataset.syncMemberHelp = '';
-        instruction.textContent = `服务器地址：${config.origin} · 最近成功同步：${config.lastSyncAt ? formatExportTime(config.lastSyncAt) : '暂无'}`;
         status.after(instruction);
         const memberHelp = document.createElement('p');
         memberHelp.className = 'field-hint';
         memberHelp.dataset.syncMemberHelp = '';
         memberHelp.textContent = '首次使用请到「成员管理」为同步来的成员设置本机密码，也可在共享登记中绑定个人码或校园卡。';
         instruction.after(memberHelp);
+        function render(next: WarehouseSetupStatus) {
+          const summary = warehouseSyncSummary(next, true);
+          if (status.textContent !== summary) status.textContent = summary;
+          intro.textContent = warehouseSyncAdvice(next);
+          review.className = next.conflict ? 'button primary' : 'button';
+          review.textContent = next.conflict ? '核对未同步的登记' : '查看同步详情';
+          instruction.replaceChildren(`服务器地址：${next.origin}`, document.createElement('br'),
+            `最近成功同步：${next.lastSyncAt ? formatExportTime(next.lastSyncAt) : '暂无'}`);
+          schedule(next);
+        }
+        let revision = 0;
+        const visible = () => request === generation && panel.getClientRects().length > 0;
+        const refresh = async () => {
+          if (!visible()) return;
+          const version = revision;
+          try {
+            const next = await api<WarehouseSetupStatus>(endpoint);
+            if (!visible() || version !== revision) return;
+            if (!next.configured) return void loadPanel();
+            render(next);
+          } catch {
+            if (!visible() || version !== revision) return;
+            status.textContent = '无法读取本机同步状态，请重新打开仓库登记。';
+            intro.textContent = '';
+          }
+        };
+        let timer: number;
+        function schedule(current: WarehouseSyncProgress) {
+          timer = window.setTimeout(refresh, Math.min(5, (current.retryInSeconds ?? 4) + 1) * 1000);
+        }
+        render(config);
+        addAction('测试连接', false, async () => {
+          revision++;
+          window.clearTimeout(timer);
+          status.textContent = '正在测试连接…';
+          try {
+            await api(endpoint, { method: 'POST', body: JSON.stringify({ action: 'test' }) });
+            if (!visible()) return;
+            status.textContent = '连接测试通过，正在检查同步状态…';
+            intro.textContent = '';
+          } finally {
+            if (visible()) schedule({ retryInSeconds: 1 });
+          }
+        });
+        return;
       } else {
         heading.textContent = '单机工作台';
         intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。多人轮流操作时，可打开共享登记，手动输入或扫码。';
@@ -5273,14 +5313,12 @@ function ensureWarehouseSettingsPanel() {
         codeField.hidden = false;
       }
       const command = async (action: 'test' | 'pair') => {
-        if (!config.configured && !code.value.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
+        if (!code.value.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
         status.textContent = action === 'test' ? '正在测试连接…' : '正在下载库存并初始化…';
         const result = await api<{ origin: string; materials: number; members: number }>(endpoint,
-          { method: 'POST', body: JSON.stringify({ action, ...(config.configured ? {} : { code: code.value }) }) });
+          { method: 'POST', body: JSON.stringify({ action, code: code.value }) });
         if (action === 'test') {
-          status.textContent = config.configured
-            ? `服务器可连接 · ${result.origin}`
-            : `测试通过，尚未初始化 · ${result.materials} 项耗材 · ${result.members} 位成员`;
+          status.textContent = `测试通过，尚未初始化 · ${result.materials} 项耗材 · ${result.members} 位成员`;
         } else {
           code.value = '';
           await loadBootstrap();
@@ -5288,7 +5326,7 @@ function ensureWarehouseSettingsPanel() {
         }
       };
       addAction('测试连接', false, () => command('test'));
-      if (!config.configured && config.canInitialize) addAction('连接并初始化', true, () => command('pair'));
+      if (config.canInitialize) addAction('连接并初始化', true, () => command('pair'));
     } catch (error) {
       if (request === generation) status.textContent = (error as Error).message;
     }
