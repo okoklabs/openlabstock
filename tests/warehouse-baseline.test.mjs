@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import fc from 'fast-check';
+import { openStorage } from '../storage.mjs';
+import { diffBaseline, restoreBaseline } from '../packages/contracts/src/warehouse/baseline.mjs';
+import { pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
+
+const pairing = () => ({ warehouseId: 'a', deviceId: 'desk' });
+const sample = (quantity = 1) => ({
+  groups: [{ id: 'group', name: 'A', is_default: 1 }],
+  members: [{ id: 'student', name: 'A', group_id: 'group', active: 1 }],
+  inventory: {
+    materials: Array.from({ length: 1000 }, (_, id) => ({ id, name: 'material-' + id, quantity: id === 500 ? quantity : 1 })),
+    inventory_units: [], inventory_statuses: [], inventory_unit_balances: [],
+  },
+});
+
+test('changed ranges preserve ordering, deletions and composite balances without mutating the base', () => {
+  const collection = fc.array(fc.record({ id: fc.nat(), quantity: fc.nat() }), { maxLength: 15 });
+  const snapshot = fc.record({ groups: collection, members: collection, inventory: fc.record({
+    materials: collection, inventory_statuses: collection, inventory_units: collection, inventory_unit_balances: collection,
+  }) });
+  fc.assert(fc.property(snapshot, snapshot, (base, next) => {
+    const original = JSON.stringify(base);
+    const changes = diffBaseline(base, next);
+    assert.equal(JSON.stringify(restoreBaseline(base, JSON.parse(JSON.stringify(changes)))), JSON.stringify(next));
+    assert.equal(JSON.stringify(base), original);
+  }));
+  const base = sample();
+  const next = sample();
+  next.inventory.materials.splice(500, 1);
+  assert.deepEqual(diffBaseline(base, next), { materials: { start: 500, remove: 1, rows: [] } });
+  for (const edit of [{ start: -1, remove: 1, rows: [] }, { start: 999, remove: 2, rows: [] },
+    { start: 1.5, remove: 0, rows: [] }, { start: 0, remove: 0, rows: {} }]) {
+    assert.equal(restoreBaseline(base, { materials: edit }), null);
+  }
+  assert.equal(restoreBaseline(base, { transactions: {} }), null);
+});
+
+test('negotiation excludes initialization and falls back after restart, missed responses or large changes', (t) => {
+  const server = pairing();
+  const full = warehouseBaselineEnvelope(server, new URLSearchParams(), '', sample());
+  const query = new URLSearchParams({ revision: full.revision, delta: '1' });
+  const setup = sample();
+  setup.members[0].username = 'only-at-setup';
+  const init = new URLSearchParams(query);
+  init.set('initialize', '1');
+  assert.deepEqual(warehouseBaselineEnvelope(server, init, '', setup).baseline, setup);
+  assert.equal(warehouseBaselineEnvelope(server, query, '', sample()).baseline, null);
+  const next = sample(2);
+  const update = warehouseBaselineEnvelope(server, query, '', next);
+  assert.deepEqual(Object.keys(update.delta.changes), ['materials']);
+  assert.equal(update.delta.baseRevision, full.revision);
+  assert.equal(JSON.stringify(update).includes('only-at-setup'), false);
+  const bytes = (data) => Buffer.byteLength(JSON.stringify(data));
+  t.diagnostic('1000 materials, JSON bytes: full=' + bytes(full) + ', delta=' + bytes(update));
+  assert.ok(bytes(update) < bytes(full) / 20);
+  assert.deepEqual(warehouseBaselineEnvelope(pairing(), query, '', next).baseline, next);
+  assert.deepEqual(warehouseBaselineEnvelope(server, query, '', next).baseline, next);
+  const changed = sample();
+  changed.inventory.materials.reverse();
+  query.set('revision', update.revision);
+  for (const row of changed.inventory.materials) row.quantity = 3;
+  changed.members[0].name = 'new';
+  changed.groups[0].name = 'new';
+  assert.deepEqual(warehouseBaselineEnvelope(server, query, '', changed).baseline, changed);
+  assert.deepEqual(warehouseBaselineEnvelope(server, new URLSearchParams({ revision: update.revision }), '', sample()).baseline, sample());
+});
+
+test('terminal validates changes before committing and recovers from a bad patch with a full pull', async (t) => {
+  const server = pairing();
+  let client = { ...pairing(), destination: 'http://127.0.0.1/' };
+  let revision = '';
+  let quantity = 1;
+  let mutate;
+  let payload;
+  let negotiated;
+  const view = { warehouseSync: { lastOperation: () => '', baselineRevision: () => revision } };
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    negotiated = url.searchParams.get('delta');
+    payload = structuredClone(warehouseBaselineEnvelope(server, url.searchParams, '', sample(quantity)));
+    mutate?.(payload);
+    return Response.json(payload);
+  });
+  const pull = async () => {
+    let committed = false;
+    assert.equal(await pullWarehouseBaseline(view, client, (cursor, target, rows, review, expected) => {
+      assert.equal(expected, revision);
+      assert.equal(cursor, '');
+      assert.deepEqual(rows, target === revision ? null : sample(quantity));
+      revision = target;
+      committed = true;
+      return true;
+    }), 'online');
+    assert.ok(committed);
+  };
+  await pull();
+  assert.equal(negotiated, null);
+  await pull();
+  assert.equal(payload.baseline, null);
+  quantity++;
+  await pull();
+  assert.ok(payload.delta);
+  for (const damage of [
+    (data) => { data.delta.baseRevision = 'unknown'; },
+    (data) => { data.delta.changes.materials.rows[0].quantity++; },
+    (data) => { data.delta.version++; },
+    (data) => { data.baseline = null; },
+    (data) => { data.delta.changes.materials.remove = -1; },
+  ]) {
+    quantity++;
+    mutate = damage;
+    assert.equal(await pullWarehouseBaseline(view, client, assert.fail), 'attention');
+    assert.equal(negotiated, '1');
+    assert.ok(payload.delta);
+    mutate = undefined;
+    await pull();
+    assert.equal(negotiated, null);
+    assert.ok(payload.baseline);
+  }
+  for (const field of ['warehouseId', 'deviceId', 'afterOperation']) {
+    mutate = (data) => { data[field] = 'other'; };
+    assert.equal(await pullWarehouseBaseline(view, client, assert.fail), 'attention');
+  }
+  mutate = undefined;
+  client = { ...client };
+  quantity++;
+  await pull();
+  assert.equal(negotiated, null);
+  assert.ok(payload.baseline);
+});
+
+for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessions and card bindings (${paired ? 'graphical pairing' : 'seeded warehouse'})`, async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-baseline-delta-'));
+  const makeStore = () => ({
+    settings: { appName: 'OpenLabStock', labName: 'Test lab', brandIcon: '', alertPreferences: { showOutOfStock: true, showLowStock: true, showExpiry: true } },
+    groups: [{ id: 'group-1', name: 'Group', isDefault: true }], tags: [],
+    users: [
+      { id: 'owner-1', username: 'owner', name: 'Owner', note: '', role: 'admin', groupId: 'group-1', tagIds: [], active: true, salt: 'salt', passwordHash: 'hash', lastLoginAt: null },
+      ...(paired ? [] : [{ id: 'member-1', username: 'member', name: 'Member', note: '', role: 'member', groupId: 'group-1', tagIds: [], active: true, salt: 'salt', passwordHash: 'hash', lastLoginAt: null }]),
+    ], materials: [], transactions: [], inventoryStatuses: [], inventoryUnits: [], inventoryUnitBalances: [], inventoryEvents: [],
+  });
+  let storage;
+  let observer;
+  try {
+    storage = await openStorage({ dataDir, createDefaultStore: makeStore, normalizeStore: (store) => store });
+    // Graphical pairing retains the local setup owner, which the receiver never lists.
+    const base = storage.readView.warehouseSync.readBaseline('device', '', false);
+    if (paired) base.members = [{ id: 'member-1', name: 'Member', group_id: 'group-1', active: 1 }];
+    base.inventory.materials.push({ id: 'material-1', name: 'Material', category: 'Test', quantity: 4, safety_stock: 0,
+      expiry_warning_days: 30, unit: 'pcs', spec: '', tracking_mode: 'quantity', position_code_help: '', usage_context_help: '', active: 1, updated_at: '2026-01-01T00:00:00.000Z' });
+    const first = base.inventory.materials[0];
+    base.inventory.materials.push({ ...first, id: 'material-2', name: 'Middle' }, { ...first, id: 'material-3', name: 'Last' });
+    storage.beginWrite();
+    if (paired) {
+      const setup = { ...base, members: [{ ...base.members[0], username: 'member' }] };
+      storage.writeView.warehouseSync.initialize('revision-1', setup, 'owner-1', { salt: 'salt', passwordHash: 'hash' });
+    } else {
+      assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-1', base, ''), true);
+    }
+    storage.commitWrite();
+
+    observer = new DatabaseSync(path.join(dataDir, 'labstock.sqlite'));
+    observer.exec(`CREATE TRIGGER refuse_unchanged_write BEFORE UPDATE ON materials WHEN OLD.id = 'material-2'
+      BEGIN SELECT RAISE(ABORT, 'unchanged material updated'); END`);
+    observer.exec("CREATE TRIGGER refuse_material_rebuild BEFORE DELETE ON materials BEGIN SELECT RAISE(ABORT, 'full material rebuild attempted'); END; INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('local-session', 'member-1', 9999999999); INSERT INTO warehouse_badges (user_id, token_hash) VALUES ('member-1', 'local-card');");
+    const next = structuredClone(base);
+    next.inventory.materials[0].quantity = 3;
+    next.inventory.materials[2].quantity = 9;
+    next.inventory.materials[0].updated_at = '2026-01-02T00:00:00.000Z';
+    const changes = diffBaseline(base, next);
+    storage.beginWrite();
+    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-2', next, 'revision-1', changes, base), true);
+    storage.commitWrite();
+    assert.equal(observer.prepare('SELECT quantity FROM materials WHERE id = ?').get('material-1').quantity, 3);
+    assert.equal(observer.prepare('SELECT quantity FROM materials WHERE id = ?').get('material-3').quantity, 9);
+    assert.equal(observer.prepare('SELECT name FROM users WHERE id = ?').get('owner-1').name, 'Owner');
+    assert.equal(observer.prepare('SELECT count(*) AS count FROM sessions WHERE token_hash = ?').get('local-session').count, 1);
+    assert.equal(observer.prepare('SELECT count(*) AS count FROM warehouse_badges WHERE user_id = ?').get('member-1').count, 1);
+
+    observer.exec('DROP TRIGGER refuse_material_rebuild');
+    // A local change to a mirrored field must force the regular reconciliation path.
+    observer.prepare('UPDATE users SET name = ? WHERE id = ?').run('Local edit', 'member-1');
+    const corrected = structuredClone(next);
+    corrected.inventory.materials[0].quantity = 2;
+    storage.beginWrite();
+    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-2b', corrected, 'revision-2', diffBaseline(next, corrected), next), true);
+    storage.commitWrite();
+    assert.equal(observer.prepare('SELECT name FROM users WHERE id = ?').get('member-1').name, 'Member');
+    assert.equal(observer.prepare('SELECT active FROM users WHERE id = ?').get('owner-1').active, 1);
+    const changedMetadata = structuredClone(corrected);
+    changedMetadata.inventory.materials[0].name = 'Renamed';
+    const fallbackChanges = diffBaseline(corrected, changedMetadata);
+    storage.beginWrite();
+    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-3', changedMetadata, 'revision-2b', fallbackChanges, corrected), true);
+    storage.commitWrite();
+    assert.equal(observer.prepare('SELECT name FROM materials WHERE id = ?').get('material-1').name, 'Renamed');
+    assert.equal(observer.prepare('SELECT count(*) AS count FROM sessions WHERE token_hash = ?').get('local-session').count, 1);
+    assert.equal(observer.prepare('SELECT count(*) AS count FROM warehouse_badges WHERE user_id = ?').get('member-1').count, 1);
+    const disabled = structuredClone(changedMetadata);
+    disabled.members[0].active = 0;
+    storage.beginWrite();
+    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-4', disabled, 'revision-3', diffBaseline(changedMetadata, disabled), changedMetadata), true);
+    storage.commitWrite();
+    assert.equal(observer.prepare('SELECT active FROM users WHERE id = ?').get('member-1').active, 0);
+    assert.equal(observer.prepare('SELECT count(*) AS count FROM sessions WHERE token_hash = ?').get('local-session').count, 0);
+  } finally {
+    observer?.close();
+    storage?.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

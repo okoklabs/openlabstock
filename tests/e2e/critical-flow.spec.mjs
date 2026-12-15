@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
-import { createServer as createNetServer } from 'node:net';
+import { freePort } from '../../scripts/test-http-port.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,14 +9,6 @@ import { fileURLToPath } from 'node:url';
 const rootDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 let baseUrl;
 let demoApp;
-
-async function freePort() {
-  const server = createNetServer();
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
 
 async function startApp(environment = {}) {
   const port = await freePort();
@@ -50,9 +42,10 @@ async function startApp(environment = {}) {
   };
   try {
     for (let attempt = 0; attempt < 80; attempt += 1) {
-      if (appProcess.exitCode !== null) throw new Error(`OpenLabStock exited during startup:\n${serverOutput}`);
+      if (appProcess.exitCode !== null || appProcess.signalCode !== null) throw new Error(`OpenLabStock exited during startup:\n${serverOutput}`);
       try {
-        const response = await fetch(`${url}/api/health`);
+        const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1000) });
+        await response.body?.cancel();
         if (response.ok) return { url, stop };
       } catch {}
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -229,7 +222,8 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
     await panel.getByRole('button', { name: '测试连接' }).click();
     await expect(panel.getByRole('status')).toContainText('测试通过，尚未初始化');
     await panel.getByRole('button', { name: '连接并初始化' }).click();
-    await expect(panel.getByRole('heading', { name: '已连接库存服务器' })).toBeVisible();
+    await expect(panel.getByRole('heading', { name: '库存服务器同步' })).toBeVisible();
+    await expect(panel.getByRole('status')).toHaveText('服务器已连接 · 待同步 0 笔');
     await expect(panel.getByText(`服务器地址：${center.url}`, { exact: false })).toBeVisible();
     await expect(panel.getByRole('link', { name: '打开共享登记' })).toBeVisible();
     await expect(panel.getByLabel('配对码')).toBeHidden();
@@ -372,12 +366,27 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await expect(page.locator('body')).not.toContainText(materialName);
   await expect(page.locator('body')).not.toContainText(reason);
 
-  await page.route('**/api/warehouse-sync/settings', (route) => route.fulfill({ json: {
-    ...status, mode: 'terminal', configured: true, canInitialize: false, origin: 'https://inventory.example.org',
-  } }));
+  let connection = 'unauthorized';
+  await page.route('**/api/warehouse-sync/settings', (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ action: 'test' });
+      connection = 'serverBusy';
+      return route.fulfill({ json: { origin: 'https://inventory.example.org' } });
+    }
+    return route.fulfill({ json: { ...status, connection, retryInSeconds: connection === 'serverBusy' ? 18 : null,
+      mode: 'terminal', configured: true, canInitialize: false, origin: 'https://inventory.example.org' } });
+  });
   await page.goto(baseUrl);
   const settings = await openSystemSettings(page, testInfo);
   await settings.getByRole('tab', { name: '仓库登记' }).click();
+  const panel = settings.locator('[data-settings-panel="warehouse"]');
+  await expect(panel).toContainText('服务器拒绝连接，已暂停');
+  await expect(panel).toContainText('核对登记机配对信息');
+  await panel.screenshot({ path: testInfo.outputPath('sync-paused.png') });
+  await panel.getByRole('button', { name: '测试连接' }).click();
+  await expect(panel).toContainText('约 18 秒后自动重试');
+  await expect(panel).toContainText('服务器暂时不可用 · 待同步 1 笔 · 需管理员核对 1 笔');
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy();
   await settings.getByRole('link', { name: '核对未同步的登记' }).click();
   await expect(page.locator('#sync-review-summary')).toHaveText('服务器已连接 · 待同步 1 笔 · 需管理员核对 1 笔 · 已同步到服务器 1 笔');
   const details = page.locator('#sync-conflict');

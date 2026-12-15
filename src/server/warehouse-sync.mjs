@@ -2,6 +2,16 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { normalizeInstanceId } from './instance-health.mjs';
 import { normalizeBatch } from './warehouse-terminal.mjs';
+import { checkWarehouseEnvelope, matchesWarehouseReceipt, sameReview } from '../../packages/contracts/src/warehouse/sync.mjs';
+import { diffBaseline, isRegularBaseline, restoreBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
+
+const isId = (value) => typeof value === 'string' && materialIdPattern.test(value);
+
+function classifyFailure(status) {
+  if (status === 401 || status === 403) return 'unauthorized';
+  if (status === 429 || status >= 500) return 'serverBusy';
+  return status === 408 ? 'unreachable' : 'attention';
+}
 
 export const warehouseSyncReceivePath = '/api/warehouse-sync/receive';
 export const warehouseSyncResolvePath = '/api/warehouse-sync/resolve';
@@ -158,15 +168,15 @@ export function warehouseRegistrationRequestId(header) {
   return header.toLowerCase();
 }
 
-export function warehouseSyncOverview(view, config) {
+export function warehouseSyncOverview(view, config, progress) {
   if (config?.mode !== 'terminal') return { enabled: false };
   const counts = { pending: 0, applied: 0, conflict: 0, voided: 0 };
   for (const { state, count } of view.warehouseSync.counts()) counts[state] = count;
-  return { enabled: true, ...counts, connection: config.connection ?? 'checking', lastSyncAt: view.warehouseSync.lastSyncAt() };
+  return { enabled: true, ...counts, ...progress, lastSyncAt: view.warehouseSync.lastSyncAt() };
 }
 
-export function warehouseSyncStatus(view, config) {
-  const overview = warehouseSyncOverview(view, config);
+export function warehouseSyncStatus(view, config, progress) {
+  const overview = warehouseSyncOverview(view, config, progress);
   if (!overview.enabled) return overview;
   const head = view.warehouseSync.head();
   const blocked = head?.state === 'conflict'
@@ -284,11 +294,34 @@ export function warehouseBaselineCursor(config, query) {
   return afterOperation;
 }
 
+// One optional wire image per pairing. Never reconstruct it from terminal users:
+// local owners and account provisioning differ from the receiver's directory.
+const baselineCache = new WeakMap();
+const maxCacheBytes = 8 * 1024 * 1024;
+
+function cacheBaseline(config, revision, baseline, bytes) {
+  if (bytes <= maxCacheBytes) baselineCache.set(config, { revision, baseline });
+  else baselineCache.delete(config);
+}
+
 export function warehouseBaselineEnvelope(config, query, afterOperation, baseline) {
   if (!baseline) throw failure(409, '服务器找不到登记机最近一次的同步记录。');
-  const revision = hash(JSON.stringify([1, afterOperation, baseline])).toString('hex');
-  return { version: 1, reviewVersion: 1, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision,
-    baseline: revision === query.get('revision') ? null : baseline };
+  const encoded = JSON.stringify([1, afterOperation, baseline]);
+  const revision = hash(encoded).toString('hex');
+  const envelope = { version: 1, reviewVersion: 1, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
+  if (query.get('initialize') === '1') return { ...envelope, baseline };
+  const requested = query.get('revision');
+  if (revision === requested) return { ...envelope, baseline: null };
+  const previous = baselineCache.get(config);
+  const bytes = Buffer.byteLength(encoded);
+  cacheBaseline(config, revision, baseline, bytes);
+  if (query.get('delta') === '1' && previous?.revision === requested && bytes <= maxCacheBytes) {
+    const delta = { version: 1, baseRevision: requested, changes: diffBaseline(previous.baseline, baseline) };
+    if (Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(JSON.stringify(baseline))) {
+      return { ...envelope, delta };
+    }
+  }
+  return { ...envelope, baseline };
 }
 
 export async function pullWarehouseBaseline(view, config, apply) {
@@ -296,55 +329,57 @@ export async function pullWarehouseBaseline(view, config, apply) {
   const revision = view.warehouseSync.baselineRevision();
   const url = new URL(warehouseSyncBaselinePath, config.destination);
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision });
+  const previous = baselineCache.get(config);
+  if (previous?.revision === revision) url.searchParams.set('delta', '1');
   let payload;
   try {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
       headers: { Authorization: `Bearer ${config.token}` } });
     if (!response.ok) {
       await response.body?.cancel();
-      return 'attention';
+      return classifyFailure(response.status);
     }
     payload = await response.json();
-  } catch {
+  } catch (error) {
+    if (error instanceof SyntaxError) return 'attention';
     return 'unreachable';
   }
   if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
     || payload.afterOperation !== afterOperation) return 'attention';
-  if (payload.baseline === null && revision && payload.revision === revision) {
-    await apply(afterOperation, revision, null, payload.reviewVersion);
-  } else {
-    if (!payload.baseline || payload.revision !== hash(JSON.stringify([1, afterOperation, payload.baseline])).toString('hex')) return 'attention';
-    await apply(afterOperation, payload.revision, payload.baseline, payload.reviewVersion);
+  let baseline = payload.baseline;
+  if ('delta' in payload) {
+    // A rejected patch must not be requested again on the next attempt.
+    baselineCache.delete(config);
+    if ('baseline' in payload || !previous || previous.revision !== revision || payload.delta?.version !== 1
+      || payload.delta.baseRevision !== revision || payload.revision === revision) return 'attention';
+    baseline = restoreBaseline(previous.baseline, payload.delta.changes);
+    if (!baseline) return 'attention';
   }
+  if (baseline === null && revision && payload.revision === revision) {
+    await apply(afterOperation, revision, null, payload.reviewVersion, revision, null, null);
+    return 'online';
+  }
+  if (!isRegularBaseline(baseline)) return 'attention';
+  const encoded = JSON.stringify([1, afterOperation, baseline]);
+  if (payload.revision !== hash(encoded).toString('hex')) return 'attention';
+  const committed = await apply(afterOperation, payload.revision, baseline, payload.reviewVersion, revision,
+    payload.delta?.changes ?? null, previous?.baseline ?? null);
+  if (committed) cacheBaseline(config, payload.revision, baseline, Buffer.byteLength(encoded));
   return 'online';
 }
 
 export function parseWarehouseOperation(config, input, resolving = false) {
-  const { operationId, warehouseId, deviceId, memberId, groupId, occurredAt } = input ?? {};
-  if (warehouseId !== config.warehouseId || deviceId !== config.deviceId) throw failure(403, '登记机与接收端的仓库不匹配。');
-  const registrationTime = typeof occurredAt === 'string' && new Date(occurredAt);
-  if (![operationId, memberId, groupId].every((value) => typeof value === 'string' && materialIdPattern.test(value))
-    || !registrationTime || !Number.isFinite(registrationTime.valueOf()) || registrationTime.toISOString() !== occurredAt) {
-    throw failure(400, '登记事件格式无效。');
-  }
-  if (Boolean(input.batch) === Boolean(input.registration)) throw failure(400, '登记事件须包含一份登记内容。');
+  const identity = checkWarehouseEnvelope(config, input, resolving, isId);
+  const { memberId, groupId, occurredAt } = input;
   const batch = input.batch ? normalizeBatch(input.batch) : null;
   const registration = input.registration ? normalizeWarehouseRegistration(input.registration) : null;
-  const receiptId = operationId.toLowerCase();
   const actorId = memberId.toLowerCase();
   const actorGroupId = groupId.toLowerCase();
   const content = batch ? { batch } : { registration };
-  const attempt = input.attempt ?? 0;
-  if (!Number.isSafeInteger(attempt) || attempt < 0) throw failure(400, '登记复核次数无效。');
-  if (resolving !== Boolean(input.review) || (resolving && attempt === 0)) throw failure(400, '复核请求格式无效。');
   const review = resolving ? normalizeWarehouseReview(input.review, { batch, registration }) : null;
   const inputHash = hash(JSON.stringify({ actorId, actorGroupId, occurredAt, ...content })).toString('hex');
-  const identity = { operationId: receiptId, warehouseId: config.warehouseId, deviceId: config.deviceId, attempt };
   return { identity, actorId, actorGroupId, occurredAt, batch, registration, inputHash, review };
 }
-
-const sameReview = (first, second) => !first || !second ? !first && !second :
-  ['action', 'quantity', 'note', 'reviewerId', 'reviewerName', 'reviewedAt'].every((key) => first[key] === second[key]);
 
 export function replayWarehouseReceipt({ identity: { attempt }, inputHash, review }, previous) {
   if (previous) {
@@ -410,20 +445,16 @@ export async function uploadWarehouseHead(view, config, acknowledge) {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      return 'attention';
+      return classifyFailure(response.status);
     }
     receipt = await response.json();
-  } catch {
+  } catch (error) {
+    if (error instanceof SyntaxError) return 'attention';
     // The durable row is the retry, including when the receiver committed before the connection dropped.
     return 'unreachable';
   }
-  const batch = payload.batch;
-  const appliedIds = batch ? receipt?.transactionIds : receipt?.recordIds;
-  if (receipt?.operationId !== head.operationId || receipt.warehouseId !== config.warehouseId || receipt.deviceId !== config.deviceId
-    || !['applied', 'conflict'].includes(receipt.state) || (receipt.attempt ?? 0) !== attempt
-    || !sameReview(receipt.review, review)
-    || (receipt.state === 'applied' && (!Array.isArray(appliedIds) || appliedIds.length !== (review?.action === 'void' ? 0 : batch?.lines.length ?? 1)))
-    || (receipt.state === 'conflict' && typeof receipt.reason !== 'string')) return 'attention';
+  if (!matchesWarehouseReceipt(receipt, { operationId: head.operationId, warehouseId: config.warehouseId,
+    deviceId: config.deviceId, attempt, batch: payload.batch, review }, isId)) return 'attention';
   await acknowledge(head, payload, receipt);
   return 'online';
 }

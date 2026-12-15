@@ -8,6 +8,8 @@
     "test": "node --test tests/*.test.mjs"
   },
   "exports": {
+    "./warehouse/baseline": "./src/warehouse/baseline.mjs",
+    "./warehouse/sync": "./src/warehouse/sync.mjs",
     "./records/page-query": "./src/records/page-query.mjs",
     "./storage-port": "./src/storage/port.mjs"
   }

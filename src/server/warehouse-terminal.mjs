@@ -233,7 +233,7 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
 }
 
 export function normalizeBatch(input) {
-  const { requestId, type, counterparty, note, lines } = input ?? {};
+  const { requestId, type, counterparty, note = '', lines } = input ?? {};
   if (typeof requestId !== 'string' || !materialIdPattern.test(requestId) || !['in', 'out'].includes(type)) throw failure(400, '登记批次或类型无效。');
   if (!Array.isArray(lines) || !lines.length || lines.length > maxLines) throw failure(400, '一次请登记 1 至 50 项物品。');
   if (typeof counterparty !== 'string' || !counterparty.trim() || counterparty.length > 120) throw failure(400, '请填写来源或去向，最多 120 字。');

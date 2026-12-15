@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { freePort, listenForTest } from '../scripts/test-http-port.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -10,6 +10,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import fc from 'fast-check';
 import { hashPassword } from '../password.mjs';
 import { CURRENT_SCHEMA_VERSION } from '../storage.mjs';
 import {
@@ -40,14 +41,6 @@ async function fetchForTest(url, options = {}, timeoutMs = requestTimeoutMs) {
   } catch (error) {
     throw new Error(`${options.method ?? 'GET'} ${url} failed: ${error.message}`, { cause: error });
   }
-}
-
-async function freePort() {
-  const server = createServer();
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  return address.port;
 }
 
 async function request(pathname, { method = 'GET', body, session, origin = baseUrl, requestHeaders = {} } = {}) {
@@ -351,6 +344,89 @@ test('记录导出按起止时间、类型和本人范围筛选', async () => {
   }
 });
 
+test('随机混合登记、导入和盘点逐步核对余额、整批回滚和历史流水', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'labstock-ledger-'));
+  const origin = 'http://127.0.0.1:' + await freePort();
+  let instance;
+  try {
+    instance = await startServer(origin, dir, { WAREHOUSE_TERMINAL: '1' });
+    const session = await login('admin', 'admin123', origin);
+    const kiosk = { cookie: '' };
+    const call = async (url, body, status = 200, method = body ? 'POST' : 'GET', requestHeaders) => {
+      const actor = ['warehouse/identify', 'warehouse/register'].includes(url) ? kiosk : session;
+      const result = await request('/api/' + url, { origin, session: actor, method, body, requestHeaders });
+      assert.equal(result.response.status, status, url + ': ' + result.payload.error);
+      return result.payload;
+    };
+    const badge = await call('warehouse/badge', { userId: (await call('bootstrap')).user.id, action: 'issue' });
+    const operation = fc.record({ kind: fc.constantFrom('in', 'out', 'batch', 'import', 'stocktake'),
+      index: fc.integer({ min: 0, max: 1 }), quantity: fc.integer({ min: 1, max: 12 }) });
+    let run = 0;
+    await fc.assert(fc.asyncProperty(fc.array(operation, { minLength: 6, maxLength: 10 }), async (steps) => {
+      const ids = [];
+      const names = ['甲', '乙'].map((suffix) => '守恒测试' + run + suffix);
+      run++;
+      for (const name of names) {
+        ids.push((await call('materials', { name, category: '测试', unit: '盒', trackingMode: 'quantity' }, 201)).material.id);
+      }
+      const balances = [0, 0];
+      const history = new Map();
+      for (const { kind, index, quantity } of steps) {
+        const materialId = ids[index];
+        const delta = [0, 0];
+        const adjustment = kind === 'import' || kind === 'stocktake';
+        if (kind === 'batch') {
+          const { sessionId } = await call('warehouse/identify', { code: badge.code });
+          const lines = ids.map((id, i) => ({ id, kind: 'material', quantity: i === index ? quantity : 1 }));
+          const valid = lines.every((line, i) => balances[i] >= line.quantity);
+          await call('warehouse/register', { requestId: randomUUID(), type: 'out', counterparty: '实验室', lines },
+            valid ? 201 : 409, 'POST', { 'X-Warehouse-Session': sessionId });
+          if (valid) lines.forEach((line, i) => { delta[i] = -line.quantity; });
+        } else if (adjustment) {
+          const target = quantity - 1;
+          delta[index] = target - balances[index];
+          if (kind === 'import') {
+            await call('import', { rows: [{ name: names[index], category: '测试', quantity: target, unit: '盒', safetyStock: 0 }] });
+          } else {
+            const { stocktake } = await call('stocktakes', { title: '随机盘点', materialId }, 201);
+            const url = 'stocktakes/' + stocktake.id;
+            await call(url + '/items/' + stocktake.items[0].id, { countedQuantity: target, reason: '实盘', resolutionNote: '已复核' }, 200, 'PATCH');
+            await call(url + '/complete', {});
+          }
+        } else {
+          const valid = kind === 'in' || quantity <= balances[index];
+          await call('transactions', { materialId, type: kind, quantity, counterparty: '实验室' }, valid ? 201 : 409);
+          if (valid) delta[index] = kind === 'in' ? quantity : -quantity;
+        }
+        const { materials } = await call('bootstrap');
+        const { transactions } = await call('transactions?mode=export');
+        for (const [i, id] of ids.entries()) {
+          balances[i] += delta[i];
+          assert.ok(balances[i] >= 0);
+          assert.equal(materials.find((m) => m.id === id).quantity, balances[i]);
+          const rows = transactions.filter((row) => row.materialId === id);
+          const fresh = rows.filter((row) => !history.has(row.id));
+          assert.deepEqual(fresh.map((row) => [row.type, row.quantity, row.sourceType]), delta[i] === 0 ? [] :
+            [[delta[i] > 0 ? 'in' : 'out', Math.abs(delta[i]), adjustment ? 'inventory_adjustment' : 'manual']]);
+          for (const row of fresh) history.set(row.id, row);
+        }
+        const byId = new Map(transactions.filter((row) => ids.includes(row.materialId)).map((row) => [row.id, row]));
+        assert.deepEqual(byId, history);
+      }
+    }), { numRuns: 8, examples: [[[
+      { kind: 'in', index: 0, quantity: 2 },
+      { kind: 'batch', index: 1, quantity: 1 }, // 第二行库存不足，首行也不能扣减
+      { kind: 'import', index: 1, quantity: 3 },
+      { kind: 'batch', index: 1, quantity: 2 },
+      { kind: 'stocktake', index: 0, quantity: 2 }, // 实盘与账面相同
+      { kind: 'out', index: 0, quantity: 2 },
+    ]]] });
+  } finally {
+    if (instance) await stopServer(instance);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后防重', async () => {
   const warehouseDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-warehouse-'));
   const origin = `http://127.0.0.1:${await freePort()}`;
@@ -611,8 +687,8 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     return child;
   };
   const getOrigin = async () => `http://127.0.0.1:${await freePort()}`;
-  const poll = async (probe, expectation) => {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+  const poll = async (probe, expectation, attempts = 100) => {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       if (expectation(await probe())) return;
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
@@ -647,17 +723,23 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     } finally { fixture.close(); }
 
     const [receiverA, receiverB, terminalA, terminalB] = await Promise.all(seeded.map(getOrigin));
-    let dropped = 0;
-    let delivered = 0;
+    let droppedReceipt;
+    const delivered = [];
     let allowBaseline = false;
-    let pauseUploads = false;
+    let pauseUploads = true;
+    const failuresAt = [0, 0, 21];
     let holdBaseline;
+    const pulls = [];
     let dropReviewReceipt = false;
     let droppedReviewReceipts = 0;
     relay = createHttpServer(async (incoming, outgoing) => {
       try {
         const upload = incoming.method === 'POST';
         if (upload ? pauseUploads : !allowBaseline) return outgoing.writeHead(503).end();
+        if (upload && failuresAt[0] === delivered.length) {
+          failuresAt.shift();
+          return outgoing.writeHead(503).end();
+        }
         const chunks = [];
         for await (const chunk of incoming) chunks.push(chunk);
         const upstream = await fetchForTest(`${receiverA}${incoming.url}`, {
@@ -665,9 +747,10 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
           headers: { 'Content-Type': 'application/json', Authorization: incoming.headers.authorization },
         });
         const body = await upstream.text();
+        if (!upload && upstream.ok) pulls.push(JSON.parse(body));
         if (!upload && upstream.ok && holdBaseline) await holdBaseline();
-        if (upload && upstream.ok && dropped === 0) {
-          dropped += 1;
+        if (upload && upstream.ok && delivered.length === 12 && !droppedReceipt) {
+          droppedReceipt = JSON.parse(body);
           return outgoing.destroy();
         }
         if (incoming.url === '/api/warehouse-sync/resolve' && upstream.ok && dropReviewReceipt
@@ -676,13 +759,12 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
           droppedReviewReceipts += 1;
           return outgoing.destroy();
         }
-        if (upload && upstream.ok) delivered += 1;
+        if (upload && upstream.ok) delivered.push(JSON.parse(body));
         outgoing.writeHead(upstream.status, { 'Content-Type': 'application/json' });
         outgoing.end(body);
       } catch { outgoing.writeHead(503).end(); }
     });
-    await new Promise((resolve) => relay.listen(0, '127.0.0.1', resolve));
-    const relayOrigin = `http://127.0.0.1:${relay.address().port}`;
+    const relayOrigin = `http://127.0.0.1:${await listenForTest(relay)}`;
     const scope = (id) => ({ WAREHOUSE_SYNC_WAREHOUSE_ID: `warehouse-${id}`, WAREHOUSE_SYNC_DEVICE_ID: `terminal-${id}`, WAREHOUSE_SYNC_TOKEN: randomBytes(32).toString('hex') });
     const a = scope('a');
     const b = scope('b');
@@ -736,16 +818,40 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await status(terminalB, ownerB)).pending, 1);
     assert.equal((await request('/api/warehouse/sync-status', { origin: terminalA })).response.status, 403);
     await stopServer(firstTerminal);
-    await launch(terminalA, seeded[2], terminalEnv(a, relayOrigin));
+    const offlineTerminal = await launch(terminalA, seeded[2], terminalEnv(a, relayOrigin));
+    assert.equal((await putA(firstBatch)).response.status, 401);
+    putA = await register(terminalA);
     assert.equal((await ordinary(terminalA, ownerA, adminInbound, inboundId)).payload.transaction.id, inbound.payload.transaction.id);
     assert.equal((await status(terminalA, ownerA)).pending, 6);
 
+    // Keep the relay offline while building a durable queue, then restart the terminal
+    // before allowing delivery. Balanced movements preserve the expected final balance.
+    const backlog = [];
+    for (let index = 0; index < 12; index += 1) {
+      for (const type of ['out', 'in']) {
+        const note = `断网积压-${index}-${type}`;
+        const entry = await putA({ ...batch(material(first, 1)), type, note });
+        assert.equal(entry.response.status, 201, JSON.stringify(entry.payload));
+        assert.equal(entry.payload.syncQueued, true);
+        backlog.push({ note, type, localId: entry.payload.transactionIds[0] });
+      }
+    }
+    const queued = 6 + backlog.length;
+    assert.equal((await status(terminalA, ownerA)).pending, queued);
+    await stopServer(offlineTerminal);
+
     await launch(receiverB, seeded[1], receiverEnv(b));
     await launch(receiverA, seeded[0], receiverEnv(a));
-    await poll(() => status(terminalA, ownerA), (value) => value.applied === 6);
+    await launch(terminalA, seeded[2], terminalEnv(a, relayOrigin));
+    assert.equal((await status(terminalA, ownerA)).pending, queued);
+    pauseUploads = false;
+    await poll(() => status(terminalA, ownerA), (value) => value.applied === queued && !value.pending && !value.conflict, 320);
     await poll(() => status(terminalB, ownerB), (value) => value.applied === 1);
-    assert.equal(dropped, 1);
-    assert.equal(delivered, 6);
+    assert.equal(failuresAt.length, 0);
+    assert.equal(droppedReceipt.state, 'applied');
+    assert.deepEqual(delivered[12], droppedReceipt);
+    assert.equal(delivered.length, queued);
+    assert.equal(new Set(delivered.map((receipt) => receipt.operationId)).size, queued);
 
     const centerA = await login('admin', 'admin123', receiverA);
     const centerB = await login('admin', 'admin123', receiverB);
@@ -753,6 +859,17 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal(await read(receiverA, centerA, first), first.quantity);
     const centerMovements = (await request('/api/transactions?mode=export', { origin: receiverA, session: centerA })).payload.transactions;
     assert.deepEqual(centerMovements.filter((entry) => entry.note === adminInbound.note).map((entry) => entry.userId), [inbound.payload.transaction.userId]);
+    assert.equal(await read(terminalA, ownerA, first), first.quantity);
+    const localMovements = (await request('/api/transactions?mode=export', { origin: terminalA, session: ownerA })).payload.transactions;
+    for (const [records, ids] of [[localMovements, backlog.map((item) => item.localId)],
+      [centerMovements, delivered.slice(6).flatMap((receipt) => receipt.transactionIds)]]) {
+      const entries = records.filter((entry) => entry.note?.startsWith('断网积压-'));
+      assert.equal(entries.length, backlog.length);
+      assert.deepEqual(ids.map((id) => {
+        const { note, type, quantity, materialId, userId } = entries.find((entry) => entry.id === id);
+        return [note, type, quantity, materialId, userId];
+      }), backlog.map(({ note, type }) => [note, type, 1, first.id, student.id]));
+    }
     const centerUnit = (await request(`/api/inventory-units?materialId=${trackedId}`, { origin: receiverA, session: centerA })).payload.units[0];
     assert.deepEqual(centerUnit.balances.map(({ statusId, quantity }) => [statusId, quantity]), [[used.payload.inventoryEvent.toStatusId, 1]]);
     assert.equal(await read(receiverB, centerB, first), first.quantity - 2);
@@ -787,7 +904,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await centerTransaction({ materialId: second.id, quantity: 2, type: 'in' })).response.status, 201);
     assert.equal((await retry(ownerA, retryInput)).response.status, 200);
     assert.equal((await retry(ownerA, retryInput)).response.status, 409);
-    await poll(() => status(terminalA, ownerA), (value) => value.applied === 8 && !value.conflict && !value.pending);
+    await poll(() => status(terminalA, ownerA), (value) => value.applied === queued + 2 && !value.conflict && !value.pending);
     assert.equal(await read(receiverA, centerA, first), first.quantity - 2);
     assert.equal(await read(receiverA, centerA, second), 1);
     const audit = await request('/api/audit-logs?mode=export', { origin: terminalA, session: ownerA });
@@ -819,15 +936,17 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     await poll(async () => capturedBaseline, Boolean);
     pauseUploads = true;
     const beforeConcurrent = await read(terminalA, ownerA, first);
+    const lastSuccess = (await status(terminalA, ownerA)).lastSyncAt;
     assert.equal((await putA(batch(material(first, 1)))).response.status, 201);
     allowBaseline = false;
     holdBaseline = undefined;
     releaseBaseline();
     await new Promise((resolve) => setTimeout(resolve, 400));
     assert.equal(await read(terminalA, ownerA, first), beforeConcurrent - 1);
+    assert.equal((await status(terminalA, ownerA)).lastSyncAt, lastSuccess);
     assert.equal((await status(terminalA, ownerA)).pending, 1);
     pauseUploads = false;
-    await poll(() => status(terminalA, ownerA), (value) => value.applied === 9);
+    await poll(() => status(terminalA, ownerA), (value) => value.applied === queued + 3);
     const memberUpdate = await request(`/api/users/${student.id}`, { origin: receiverA, session: centerA, method: 'PATCH',
       body: { username: 'student', name: '本地同步成员', groupId: centerGroup.payload.group.id, role: 'member' } });
     assert.equal(memberUpdate.response.status, 200);
@@ -846,6 +965,10 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     putA = await register(terminalA);
     assert.equal((await centerTransaction({ materialId: second.id, quantity: 3, type: 'in' })).response.status, 201);
     await poll(() => read(terminalA, ownerA, second), (quantity) => quantity === 4);
+    const delta = pulls.findLast((response) => response.delta);
+    assert.ok(delta && !('baseline' in delta));
+    assert.deepEqual(Object.keys(delta.delta.changes), ['materials']);
+    assert.deepEqual(delta.delta.changes.materials.rows.map(({ id, quantity }) => [id, quantity]), [[second.id, 4]]);
     allowBaseline = false;
     assert.equal((await centerTransaction({ materialId: second.id, quantity: 3, type: 'out' })).response.status, 201);
 
@@ -872,7 +995,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       action: 'reduce', quantity: 1, note: '按实物数量调减' };
     dropReviewReceipt = true;
     assert.equal((await retry(ownerA, reduceInput)).response.status, 200);
-    await poll(() => status(terminalA, ownerA), (value) => value.applied === 10 && !value.pending);
+    await poll(() => status(terminalA, ownerA), (value) => value.applied === queued + 4 && !value.pending);
     assert.equal(droppedReviewReceipts, 1);
     assert.equal(await read(receiverA, centerA, second), 0);
     assert.equal(await read(terminalA, ownerA, second), 3);
@@ -891,7 +1014,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     dropReviewReceipt = true;
     assert.equal((await retry(ownerA, { operationId: voidConflict.operationId, attempt: voidConflict.attempt,
       action: 'void', note: '实物未领用，作废原单' })).response.status, 200);
-    await poll(() => status(terminalA, ownerA), (value) => value.voided === 1 && value.applied === 11 && !value.pending);
+    await poll(() => status(terminalA, ownerA), (value) => value.voided === 1 && value.applied === queued + 5 && !value.pending);
     assert.equal(droppedReviewReceipts, 2);
     const knownCenterRecords = new Set(centerBeforeVoid.map((record) => record.id));
     assert.deepEqual((await movements(receiverA, centerA)).filter((record) => !knownCenterRecords.has(record.id))

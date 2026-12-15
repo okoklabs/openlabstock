@@ -36,6 +36,7 @@ import {
   queueWarehouseRegistration, readWarehouseSyncConfig, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead, warehouseSyncOverview,
   warehousePairingCode, warehouseRegistrationRequestId, warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath, warehouseSyncSettingsPath, warehouseSyncStatus,
 } from './src/server/warehouse-sync.mjs';
+import { createWarehouseScheduler } from './src/server/warehouse-scheduler.mjs';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const packageMetadata = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
@@ -1870,7 +1871,7 @@ const warehouseTerminal = createWarehouseTerminal({
   },
   register: registerWarehouseLine,
   enqueueSync: (view, user, batch, occurredAt, transactionIds) => queueWarehouseOperation(view, warehouseSyncConfig, user, batch, occurredAt, transactionIds),
-  syncOverview: (view) => warehouseSyncOverview(view, warehouseSyncConfig),
+  syncOverview: (view) => warehouseSyncOverview(view, warehouseSyncConfig, warehouseScheduler.snapshot()),
   audit: (request, actor, target, action) => appendAuditLog(request, actor, {
     action: `warehouse.${action}`,
     targetType: 'user', targetId: target.id, targetName: target.name,
@@ -1912,7 +1913,7 @@ async function handleWarehouseSettings(request, response) {
       mode, configured: config?.mode === mode,
       canInitialize: mode === 'terminal' && !config && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
-      ...warehouseSyncOverview(view, config),
+      ...warehouseSyncOverview(view, config, warehouseScheduler.snapshot()),
     }, headers);
   }
   if (request.method !== 'POST') return sendJson(response, 405, { error: '请求方法不支持' });
@@ -1943,6 +1944,7 @@ async function handleWarehouseSettings(request, response) {
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
   const { baseline, revision, reviewVersion } = await checkWarehouseConnection(config, { initialize: !current, afterOperation });
   if (action === 'test') {
+    if (current) warehouseScheduler.resume();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
       materials: baseline.inventory.materials.length, members: baseline.members.length }, headers);
   }
@@ -1995,7 +1997,7 @@ async function handleApi(request, response, url) {
         before: receipt, after: { note, attempt, action, ...(review ? { review } : {}) },
       });
     }
-    return sendJson(response, 200, warehouseSyncStatus(view, warehouseSyncConfig));
+    return sendJson(response, 200, warehouseSyncStatus(view, warehouseSyncConfig, warehouseScheduler.snapshot()));
   }
   if (url.pathname.startsWith('/api/warehouse/')) {
     if (!warehouseEnabled || !warehouseLocalRequest(request)) return sendJson(response, 404, { error: '仓库终端未启用。' });
@@ -3776,38 +3778,20 @@ server.listen(port, host, () => {
   console.log(`OpenLabStock is running at http://${host}:${listeningPort}`);
 });
 
-let warehouseUpload;
-let nextWarehousePull = 0;
-let nextWarehouseUpload = 0;
-async function synchronizeWarehouse() {
-  const view = storage.readView;
-  const config = warehouseSyncConfig;
-  if (view.warehouseSync.head()?.state === 'pending') {
-    if (Date.now() < nextWarehouseUpload) return;
-    config.connection = await uploadWarehouseHead(view, config,
-      (...args) => withStorageMutation((write) => acknowledgeWarehouse(write, ...args)));
-    if (config.connection === 'online') nextWarehousePull = 0;
-    nextWarehouseUpload = config.connection === 'online' ? 0 : Date.now() + 2_000;
-    return;
-  }
-  if (Date.now() < nextWarehousePull) return;
-  nextWarehousePull = Date.now() + 5_000;
-  config.connection = await pullWarehouseBaseline(view, config,
-    (afterOperation, revision, baseline, reviewVersion) => withStorageMutation((write) => {
-      if (baseline) write.warehouseSync.applyBaseline(afterOperation, revision, baseline);
+const warehouseScheduler = createWarehouseScheduler({
+  canRun: () => !maintenanceMode,
+  upload: (view, config) => uploadWarehouseHead(view, config,
+    (...args) => withStorageMutation((write) => acknowledgeWarehouse(write, ...args))),
+  pull: (view, config) => pullWarehouseBaseline(view, config,
+    (afterOperation, revision, baseline, reviewVersion, expectedRevision, deltaChanges, baseBaseline) => withStorageMutation((write) => {
       write.warehouseSync.markReviewCapability(reviewVersion);
+      if (!write.warehouseSync.applyBaseline(afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline)) return false;
       write.warehouseSync.markSyncSuccess(new Date().toISOString());
-    }));
-}
+      return true;
+    })),
+});
 const warehouseSyncTimer = setInterval(() => {
-  if (warehouseSyncConfig?.mode !== 'terminal' || warehouseUpload || maintenanceMode) return;
-  warehouseUpload = synchronizeWarehouse()
-    .catch((error) => {
-      warehouseSyncConfig.connection = 'attention';
-      nextWarehouseUpload = Date.now() + 5_000;
-      console.error('Warehouse sync worker failed:', error.message);
-    })
-    .finally(() => { warehouseUpload = undefined; });
+  warehouseScheduler.tick(storage.readView, warehouseSyncConfig);
 }, 1000).unref();
 
 let shutdownPromise;
@@ -3829,7 +3813,7 @@ export function shutdown(signal) {
         return;
       }
       void (async () => {
-        await warehouseUpload;
+        await warehouseScheduler.drain();
         try { storage.close(); } catch (closeError) { console.error(closeError); }
         try { await sharedPostgresRuntime?.close(); } catch (closeError) { console.error(closeError); }
         clearTimeout(forceExit);

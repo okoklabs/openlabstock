@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { freePort } from './test-http-port.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,18 +8,6 @@ import { pathToFileURL } from 'node:url';
 
 const archivePath = path.resolve(process.argv[2] ?? '');
 if (!process.argv[2]) throw new Error('Usage: node scripts/release-smoke.mjs <archive.tar.gz>');
-
-function reservePort() {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      probe.close((error) => error ? reject(error) : resolve(port));
-    });
-  });
-}
 
 async function waitForHealth(origin, child, output) {
   const deadline = Date.now() + 15_000;
@@ -74,7 +62,7 @@ try {
   const packageMetadata = JSON.parse(readFileSync(path.join(temporaryRoot, 'package.json'), 'utf8'));
   const provenance = JSON.parse(readFileSync(path.join(temporaryRoot, 'src/server/release-provenance.json'), 'utf8'));
   const { CURRENT_SCHEMA_VERSION } = await import(pathToFileURL(path.join(temporaryRoot, 'storage.mjs')).href);
-  const port = await reservePort();
+  const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   let started = startPackagedServer({ port, dataDir, password });
   child = started.child;
