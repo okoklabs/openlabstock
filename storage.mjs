@@ -791,12 +791,17 @@ function materialFromRow(row) {
   };
 }
 
+const materialSelect = `SELECT id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode,
+  position_code_help, usage_context_help, active, updated_at FROM materials`;
+
 function rowsToMaterials(database) {
-  return database.prepare(`
-    SELECT id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode,
-      position_code_help, usage_context_help, active, updated_at
-    FROM materials
-  `).all().map(materialFromRow);
+  return database.prepare(materialSelect).all().map(materialFromRow);
+}
+
+function rowToMaterial(database, id) {
+  if (typeof id !== 'string' || !id) return null;
+  const row = database.prepare(`${materialSelect} WHERE id = ?`).get(id);
+  return row ? materialFromRow(row) : null;
 }
 
 function rowToGroup(database, groupId) {
@@ -1178,31 +1183,28 @@ function stocktakeItemFromRow(row) {
   };
 }
 
-function queryStocktakes(database) {
-  return database.prepare(`
+const stocktakeSummarySql = `
     SELECT stocktakes.*,
       COUNT(stocktake_items.id) AS item_count,
       SUM(CASE WHEN stocktake_items.counted_quantity IS NOT NULL THEN 1 ELSE 0 END) AS counted_count,
       SUM(CASE WHEN stocktake_items.counted_quantity IS NOT NULL
-        AND ABS(stocktake_items.counted_quantity - stocktake_items.expected_quantity) > 0.000000001 THEN 1 ELSE 0 END) AS difference_count,
+        AND ABS(stocktake_items.counted_quantity - stocktake_items.expected_quantity) >
+          CASE WHEN stocktake_items.scope_type = 'inventory_unit' THEN 0.000000001 ELSE 0 END
+        THEN 1 ELSE 0 END) AS difference_count,
       SUM(CASE WHEN stocktake_items.adjustment_transaction_id <> '' THEN 1 ELSE 0 END) AS adjustment_count
     FROM stocktakes
     LEFT JOIN stocktake_items ON stocktake_items.stocktake_id = stocktakes.id
+`;
+
+function queryStocktakes(database) {
+  return database.prepare(`${stocktakeSummarySql}
     GROUP BY stocktakes.id
     ORDER BY CASE stocktakes.status WHEN 'open' THEN 0 ELSE 1 END, stocktakes.created_at DESC, stocktakes.id DESC
   `).all().map(stocktakeFromRow);
 }
 
 function readStocktake(database, stocktakeId) {
-  const row = database.prepare(`
-    SELECT stocktakes.*,
-      COUNT(stocktake_items.id) AS item_count,
-      SUM(CASE WHEN stocktake_items.counted_quantity IS NOT NULL THEN 1 ELSE 0 END) AS counted_count,
-      SUM(CASE WHEN stocktake_items.counted_quantity IS NOT NULL
-        AND ABS(stocktake_items.counted_quantity - stocktake_items.expected_quantity) > 0.000000001 THEN 1 ELSE 0 END) AS difference_count,
-      SUM(CASE WHEN stocktake_items.adjustment_transaction_id <> '' THEN 1 ELSE 0 END) AS adjustment_count
-    FROM stocktakes
-    LEFT JOIN stocktake_items ON stocktake_items.stocktake_id = stocktakes.id
+  const row = database.prepare(`${stocktakeSummarySql}
     WHERE stocktakes.id = ?
     GROUP BY stocktakes.id
   `).get(stocktakeId);
@@ -1865,6 +1867,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       healthCheck: () => healthCheck(readDatabase),
       readSettings: () => rowsToSettings(readDatabase),
       readMaterials: () => rowsToMaterials(readDatabase),
+      readMaterial: (id) => rowToMaterial(readDatabase, id),
       readGroup: (groupId) => rowToGroup(readDatabase, groupId),
       readActiveUser: (userId) => rowToActiveUser(readDatabase, userId),
       readActiveUserByUsername: (username) => rowToActiveUserByUsername(readDatabase, username),
@@ -1897,6 +1900,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       },
       readSettings: () => rowsToSettings(writeDatabase),
       readMaterials: () => rowsToMaterials(writeDatabase),
+      readMaterial: (id) => rowToMaterial(writeDatabase, id),
       readGroup: (groupId) => rowToGroup(writeDatabase, groupId),
       readActiveUser: (userId) => rowToActiveUser(writeDatabase, userId),
       readActiveUserByUsername: (username) => rowToActiveUserByUsername(writeDatabase, username),

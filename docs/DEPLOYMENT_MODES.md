@@ -26,7 +26,9 @@ Windows x64 便携 ZIP 内置 Node.js，只在本机开放浏览器工作台。�
 
 ## 当前实现与目标结构
 
-`packages/core` 保存有效期、材料名称、数量导入和库存汇总等共用规则。`packages/contracts` 保存操作者与实验室上下文、存储接口，以及记录分页协议。两者由工作区锁文件管理。OpenLabStock 自部署入口使用本地账号、单实验室和 SQLite。托管身份与 PostgreSQL 适配器由 OKK Lab 独立维护，并以精确 Git 提交和树摘要固定公共源码。`public:prepare` 检查公开快照的文件、依赖、运行入口和文档链接。Docker 冷启动和库存读写由容器烟测验证。
+当前公开实现中，`packages/core` 保存一部分有效期、材料名称、数量导入和库存汇总规则；`packages/contracts` 保存操作者与实验室上下文、存储接口、记录分页及仓库同步协议。OpenLabStock 自托管入口使用本地账号、单实验室和 SQLite。仓库同步调度与部分接收逻辑已拆入 `src/server` 模块，但 `server.mjs` 仍集中大量 HTTP 路由和库存事务编排。`public:prepare` 检查公开快照的文件、依赖、运行入口和文档链接；Docker 冷启动和库存读写由容器烟测验证。
+
+目标架构由独立组合根装配运行模式。私有 OKK 层应维护托管身份、租户和 PostgreSQL adapter，并固定消费一个公共版本；本仓库不含该私有实现，也无法确认它目前是否已完成固定版本消费或生产升级。`src/storage/open.mjs` 的 PostgreSQL 分支只接受显式注入 adapter，不能视为可运行的 PostgreSQL 实现。
 
 随库存接口稳定，可逐步把路由和业务用例从 `server.mjs` 拆出，再为共用包增加独立版本。下图是 `apps/self-hosted` 与 `packages/workbench` 等目录的长期结构。
 

@@ -22,7 +22,9 @@
 
 状态：已采用。本文把公共 OpenLabStock、单机版、自托管服务器和 OKK Lab 托管版之间的关系固定下来，避免“改了很多版但线上不知道用了哪一版”。
 
-## 1. 四种交付形态，一套库存产品
+## 1. 交付形态与代码现状
+
+下表说明希望维持的产品边界。Windows 与 Linux 自托管形态由当前公共应用实际提供；OKK 专属部署与 SaaS 行描述目标组合，不代表本公共仓库含有或已验证那些私有实现。
 
 | 交付形态 | 运行组合 | 数据边界 | 发布来源 |
 | --- | --- | --- | --- |
@@ -31,7 +33,7 @@
 | OKK Lab 专属部署 | OKK 账号/团队上下文 + 托管适配器 | 一个团队租户 | 私有组合根消费公共版本 |
 | OKK Lab SaaS | OKK 账号、权益、团队路由 + PostgreSQL/RLS | 共享数据库中的租户 | 私有组合根消费公共版本 |
 
-前三种不是三份源码。公共仓库只维护一份库存领域规则、应用用例、API 契约、工作台和 SQLite 适配器；OKK 的身份、租户、计费、PostgreSQL/RLS、监控和运营控制面留在私有组合根。
+公共仓库提供一套可独立运行的单实验室应用。OKK 的身份、租户、计费、PostgreSQL/RLS、监控和运营控制面按架构目标留在私有组合根；本仓库无法证明私有组合根当前的版本消费和发布状态。
 
 ## 2. 哪些代码共享，哪些代码隔离
 
@@ -91,9 +93,19 @@ OpenLabStock PR
 
 - `packages/core` 和 `packages/contracts` 已存在，但仍处于逐步抽取阶段；`server.mjs` 仍是较大的自部署组合入口。
 - 公共发行物明确排除 OKK hosted adapter，因此发布公共版本不会自动让 OKK Lab 获得 SaaS 能力；托管组合必须显式升级其固定依赖。
-- `/api/health` 等接口提供构建来源字段。`20261212-r2` 的正式生产包和 Windows 便携包已核对内嵌的应用版本与标签提交，Windows 安装器 CI 也校验了运行时来源。未嵌入来源的本地开发构建仍可能没有 `sourceCommit`。托管版本提升仍需按下节在目标环境验收。
+- `/api/health` 等接口提供构建来源字段。公开预览 `20261214-r1` 已从标签提交 `bc75c5a13b03f734811f216a2372ab389e9c8a27` 构建；GitHub Actions 的生产包、Windows 便携版、安装器和发布任务均成功。未嵌入来源的本地开发构建仍可能没有 `sourceCommit`。托管版本提升仍需在目标环境独立验收。
+- `packages/core` 目前承载一部分领域规则与用例，`packages/contracts` 承载存储/分页/仓库同步契约；这不是完整的应用服务层。`server.mjs` 仍集中大量 HTTP 路由和库存事务编排。
+- `src/storage/open.mjs` 仅在测试或显式注入 PostgreSQL adapter 时允许选择 PostgreSQL；公开发行物不含该 adapter。当前公共仓库没有可运行的 PostgreSQL SaaS 存储层、租户控制面或共享租户容量测试。
 - 仓库同步协议已经在公共 SQLite/登记机侧实现；OKK 托管接收端仍需在私有 PostgreSQL 组合根实现并通过相同协议测试。
 - 前端目前仍有按 `*.okklab.com` 判断团队模式的过渡逻辑。后续应改为使用服务端返回的部署能力，避免域名猜测成为架构依赖。
+
+### 复用数量库存契约
+
+从固定提交的源码 `tests/contracts/quantity-inventory.mjs` 导入 `quantityInventoryContract`，传入 Node 的 `test` 与 `openFixture(t)`。在源码目录运行 `node --test tests/quantity-inventory-sqlite.test.mjs` 可验证 SQLite 参考实现。测试使用隔离数据，生产包不包含根目录下的 `tests/`。
+
+- 每次 `openFixture` 创建独立空实验室，提供不同组织的成员 `actor`、管理员 `other`、写事务 `run(operation)`、提交后查询 `read` 和重复流水主键错误匹配器 `duplicateLedgerError`。同一测试可同时持有两个实验室。通过 `t.after` 清理。
+- `run` 将同一事务内的 `readMaterial(id)`、`readMaterials()`、`readGroup`、`readTransaction`、`hasTransactionCorrection` 和 `write` 传给用例。按 ID 查询应返回当前实验室的单条耗材或 `null`，含归档状态。名称查重和整批导入仍读取目录。`read.balance(id)`、`read.transaction(id)`、`read.transactionCount()` 从已提交数据核对结果。托管端必须使用自身的真实事务和并发控制，不能在测试中借用 SQLite 队列串行化请求。
+- 两人同时领取最后一件、两次同时更正同一单，都应一笔成功、一笔业务冲突，且只追加一笔流水。两个 SQLite 实例独立记账只证明单机边界，不证明共享库的租户隔离。
 
 ## 6. 托管版本提升门槛
 

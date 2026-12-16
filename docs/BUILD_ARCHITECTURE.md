@@ -143,7 +143,11 @@ GitHub 自部署模式以本地账号、单实验室上下文和 SQLite 为默�
 | `src/server/login-attempts.mjs` | 有容量上限和过期清理的登录失败限制 |
 | `packages/core/src/domain/inventory/expiry.mjs` | 库存有效期的纯领域规则；SQLite 与托管适配共享 |
 | `packages/core/src/domain/materials/name.mjs` | 耗材名称规范化规则；SQLite 与托管适配共享 |
+| `packages/core/src/domain/inventory/quantity.mjs` | 普通数量余额与差额按十进制计算；拒绝超额出库、跨单位更正及无法精确保存的结果 |
+| `packages/core/src/application/inventory/execute-quantity-import.mjs` | 在调用方事务内读取耗材与组织快照，整批校验通过后提交一个写命令；支持同步或异步存储接口 |
 | `packages/core/src/application/inventory/quantity-import.mjs` | 普通数量 Excel 导入的整批校验、目标库存与差额流水计划；返回领域错误原因，不依赖 HTTP 状态码 |
+| `packages/core/src/application/inventory/quantity-registration.mjs` | 工作台、仓库终端和补传共用普通数量登记：按 UUID 定位，校验输入和余额，生成耗材变化与流水；由调用方鉴权并在同一事务提交 |
+| `packages/core/src/application/inventory/stock-correction.mjs` | 普通数量更正共用原单资格、重复更正、余额校验和反向流水；状态化库存只复用输入校验和流水构造，仍由对应入口处理状态与归属 |
 | `server.mjs` | HTTP 服务装配、登录、权限、写接口和安全策略 |
 | `storage.mjs` | SQLite 表结构、事务、增量保存和旧 JSON 迁移 |
 | `password.mjs` | 服务端与恢复工具共用的 scrypt 密码哈希实现 |
@@ -153,6 +157,8 @@ GitHub 自部署模式以本地账号、单实验室上下文和 SQLite 为默�
 | `scripts/reset-owner-password.mjs` | 在服务器终端恢复系统所有者密码并清除其旧会话 |
 | `scripts/generate-pwa-icons.py` | 可重复生成普通、Apple 与 maskable PWA PNG 图标 |
 | `tests/api.test.mjs` | API、权限、并发、会话和生产初始化测试 |
+| `src/server/sqlite-mutations.mjs` | SQLite 写入、备份与恢复共用队列；轮到写入时获取当前数据库，提交成功后才执行回调，回调异常不能回滚已提交的事务 |
+| `tests/contracts/quantity-inventory.mjs` | 普通数量登记、更正及导入的共享应用契约；`tests/quantity-inventory-sqlite.test.mjs` 使用服务端的写队列和真实 SQLite 执行 |
 | `tests/e2e/critical-flow.spec.mjs` | 桌面与手机浏览器的登录、二维码定位和单次库存写入回归 |
 | `playwright.config.mjs` | 浏览器项目、视口和失败诊断产物配置 |
 | `public/manifest.webmanifest` | 联网型 PWA 的安装名称、范围、主题色和图标声明 |
@@ -370,4 +376,4 @@ flowchart LR
 
 SQLite 的恢复流程继续服务于试点和专属部署。网页数据库恢复会暂停当前单 Node 实例的请求、替换数据库并清空全部 sessions；多实例同时连接同一数据库时必须先停掉其他实例后再恢复。
 
-OpenLabStock 的公共部署路径是单实验室 SQLite 自部署。当前代码仍有模块化和打包边界待完成；正式开放前需完成库存应用核心抽取、各 adapter 的共同应用服务契约测试、托管侧租户隔离与并发测试、自部署制品白名单，以及备份和恢复演练。细目见[部署模式与代码边界](./DEPLOYMENT_MODES.md)。
+OpenLabStock 的公共部署路径是单实验室 SQLite 自部署。普通数量登记、更正和 Excel 差额导入已经共用应用层用例，调用方仍负责鉴权和开启事务。各适配器可为 `quantityInventoryContract(test, openFixture)` 提供隔离数据、事务内读写和事务外查询，复用 UUID、小数余额、原流水快照和写入失败回滚等场景。目前只有 SQLite 运行这套契约；托管适配器接入后须在其隔离数据库复跑，并另验租户隔离和并发。其他发布边界见[部署模式与代码边界](./DEPLOYMENT_MODES.md)。

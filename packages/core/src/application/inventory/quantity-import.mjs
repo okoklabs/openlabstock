@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { addQuantity } from '../../domain/inventory/quantity.mjs';
 import { DEFAULT_EXPIRY_WARNING_DAYS } from '../../domain/inventory/expiry.mjs';
 import { normalizedMaterialName } from '../../domain/materials/name.mjs';
 
@@ -46,7 +47,8 @@ export function planQuantityImport({ rows, materials, user, group, occurredAt = 
       return failure('conflict', `耗材“${existing.name}”当前仍有 ${existing.quantity} ${existing.unit} 库存，不能通过导入改为“${raw.unit}”`);
     }
 
-    const delta = existing ? raw.quantity - existing.quantity : raw.quantity;
+    const delta = existing ? addQuantity(raw.quantity, -existing.quantity) : raw.quantity;
+    if (delta === null) return failure('invalid', `耗材“${raw.name}”的库存差额无法精确记录，请检查数量和小数位数`);
     const material = existing ? {
       ...existing,
       category: raw.category || existing.category,
