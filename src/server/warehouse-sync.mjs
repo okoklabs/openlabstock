@@ -209,7 +209,10 @@ export function retryWarehouseConflict(view, config, input, actor, validateCorre
     review = normalizeWarehouseReview({ action, quantity: input.quantity, note, reviewerId: actor.id,
       reviewerName: actor.name, reviewedAt: new Date().toISOString() }, operation);
     validateCorrection(head, operation, review);
-    view.warehouseSync.saveReview(head.operationId, attempt, review);
+    const group = view.readGroup(actor.groupId);
+    view.warehouseSync.saveReview(head.operationId, attempt, {
+      ...review, localGroup: { id: group?.id ?? '', name: group?.name ?? '' },
+    });
   }
   view.warehouseSync.retryConflict(head.operationId);
   return { receipt, note, action, attempt, review };
@@ -435,7 +438,8 @@ export async function uploadWarehouseHead(view, config, acknowledge) {
   if (head?.state !== 'pending') return;
   const attempt = head.result ? (JSON.parse(head.result).attempt ?? 0) + 1 : 0;
   const payload = JSON.parse(head.payload);
-  const review = head.review ? JSON.parse(head.review) : null;
+  // Only send the protocol fields. The reviewer's local group belongs to the terminal ledger.
+  const review = head.review ? normalizeWarehouseReview(JSON.parse(head.review), payload) : null;
   const destination = review ? new URL(warehouseSyncResolvePath, config.destination) : config.destination;
   let receipt;
   try {

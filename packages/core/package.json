@@ -9,6 +9,9 @@
   },
   "exports": {
     "./application/inventory/quantity-import": "./src/application/inventory/quantity-import.mjs",
+    "./application/inventory/execute-quantity-import": "./src/application/inventory/execute-quantity-import.mjs",
+    "./application/inventory/quantity-registration": "./src/application/inventory/quantity-registration.mjs",
+    "./application/inventory/stock-correction": "./src/application/inventory/stock-correction.mjs",
     "./domain/inventory/expiry": "./src/domain/inventory/expiry.mjs",
     "./domain/inventory/detail": "./src/domain/inventory/detail.mjs",
     "./domain/materials/name": "./src/domain/materials/name.mjs"

@@ -344,6 +344,119 @@ test('记录导出按起止时间、类型和本人范围筛选', async () => {
   }
 });
 
+test('数量账本：小数分次出库、超量冲销和单位变更', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'labstock-decimal-'));
+  const origin = 'http://127.0.0.1:' + await freePort();
+  const instance = await startServer(origin, dir);
+  t.after(async () => {
+    await stopServer(instance);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const session = await login('admin', 'admin123', origin);
+  const post = (body) => request('/api/transactions', { origin, session, method: 'POST', body });
+  const correct = (id, quantity) => request(`/api/transactions/${id}/correction`, {
+    origin, session, method: 'POST', body: { reason: '核对实物', quantity },
+  });
+  await t.test('登记以选中的 UUID 为准，不会因同名或失效引用记到其他耗材', async () => {
+    const first = await post({ type: 'in', materialName: '甲库存', quantity: 5 });
+    const second = await post({ type: 'in', materialName: '乙库存', quantity: 5 });
+    assert.equal(first.response.status, 201);
+    assert.equal(second.response.status, 201);
+    const materialId = second.payload.material.id;
+    const receipt = await post({ type: 'out', materialId, materialName: '甲库存', quantity: 1 });
+    assert.equal(receipt.response.status, 201);
+    assert.equal(receipt.payload.transaction.materialId, materialId);
+    const staleId = randomUUID();
+    for (const [type, materialName] of [['out', '甲库存'], ['in', '甲库存'], ['in', '不应创建的档案']]) {
+      const rejected = await post({ type, materialId: staleId, materialName, quantity: 1 });
+      assert.equal(rejected.response.status, 404);
+    }
+    const { payload } = await request('/api/bootstrap', { origin, session });
+    assert.equal(payload.materials.find((item) => item.id === first.payload.material.id).quantity, 5);
+    assert.equal(payload.materials.find((item) => item.id === materialId).quantity, 4);
+    assert.equal(payload.materials.some((item) => item.name === '不应创建的档案'), false);
+  });
+  await t.test('0.3 分两次扣完后可以冲销并恢复余额', async () => {
+    const initial = await post({ type: 'in', materialName: '分装用量', quantity: 0.3 });
+    const materialId = initial.payload.material.id;
+    assert.equal((await post({ type: 'out', materialId, quantity: 0.1 })).response.status, 201);
+    const last = await post({ type: 'out', materialId, quantity: 0.2 });
+    assert.equal(last.response.status, 201, last.payload.error);
+    assert.equal(last.payload.material.quantity, 0);
+    assert.equal((await correct(last.payload.transaction.id)).payload.material.quantity, 0.2);
+  });
+  await t.test('不允许冲销超过原单的小数数量', async () => {
+    const initial = await post({ type: 'in', materialName: '耗材计量', quantity: 2 });
+    const out = await post({ type: 'out', materialId: initial.payload.material.id, quantity: 1 });
+    assert.equal((await correct(out.payload.transaction.id, 1.0000000001)).response.status, 400);
+    assert.equal((await correct(out.payload.transaction.id, 1)).payload.material.quantity, 2);
+  });
+  await t.test('微量盘差需要原因且列表、详情、调整流水一致', async () => {
+    const initial = await post({ type: 'in', materialName: '微量盘差', quantity: 1 });
+    const materialId = initial.payload.material.id;
+    const { payload: { stocktake } } = await request('/api/stocktakes', {
+      origin, session, method: 'POST', body: { title: '微量差异', materialId },
+    });
+    const url = `/api/stocktakes/${stocktake.id}`;
+    const count = (reason) => request(`${url}/items/${stocktake.items[0].id}`, {
+      origin, session, method: 'PATCH', body: { countedQuantity: 0.9999999999, reason },
+    });
+    assert.equal((await count('')).response.status, 400);
+    assert.equal((await count('复核')).payload.stocktake.differenceCount, 1);
+    const list = await request('/api/stocktakes', { origin, session });
+    assert.equal(list.payload.stocktakes.find((item) => item.id === stocktake.id).differenceCount, 1);
+    assert.equal((await request(`${url}/complete`, { origin, session, method: 'POST', body: {} })).response.status, 200);
+    const { payload } = await request('/api/bootstrap', { origin, session });
+    assert.equal(payload.materials.find((item) => item.id === materialId).quantity, 0.9999999999);
+    const adjustments = payload.transactions.filter((item) => item.materialId === materialId && item.type === 'out');
+    assert.deepEqual(adjustments.map((item) => item.quantity), [1e-10]);
+  });
+  await t.test('盘点期间即使只有微量出库也不能覆盖新余额', async () => {
+    const initial = await post({ type: 'in', materialName: '微量称重', quantity: 1 });
+    const materialId = initial.payload.material.id;
+    const { payload: { stocktake } } = await request('/api/stocktakes', {
+      origin, session, method: 'POST', body: { title: '微量盘点', materialId },
+    });
+    const url = `/api/stocktakes/${stocktake.id}`;
+    const count = await request(`${url}/items/${stocktake.items[0].id}`, {
+      origin, session, method: 'PATCH', body: { countedQuantity: 0.8, reason: '实盘' },
+    });
+    assert.equal(count.response.status, 200);
+    assert.equal((await post({ type: 'out', materialId, quantity: 1e-10 })).response.status, 201);
+    const complete = await request(`${url}/complete`, { origin, session, method: 'POST', body: {} });
+    assert.equal(complete.response.status, 409);
+    assert.match(complete.payload.error, /盘点期间库存/);
+    const { payload } = await request('/api/bootstrap', { origin, session });
+    assert.equal(payload.materials.find((item) => item.id === materialId).quantity, 0.9999999999);
+    assert.equal(payload.transactions.filter((item) => item.materialId === materialId).length, 2);
+  });
+  await t.test('单位变更后不把旧单位的出库加回新库存', async () => {
+    const name = '盒装试纸';
+    const initial = await post({ type: 'in', materialName: name, quantity: 1, unit: '盒' });
+    const materialId = initial.payload.material.id;
+    const out = await post({ type: 'out', materialId, quantity: 1 });
+    const { payload: { stocktake } } = await request('/api/stocktakes', {
+      origin, session, method: 'POST', body: { title: '按盒清点', materialId },
+    });
+    const url = `/api/stocktakes/${stocktake.id}`;
+    assert.equal((await request(`${url}/items/${stocktake.items[0].id}`, {
+      origin, session, method: 'PATCH', body: { countedQuantity: 2, reason: '实盘' },
+    })).response.status, 200);
+    const edit = await request(`/api/materials/${materialId}`, { origin, session, method: 'PATCH',
+      body: { name, category: '未分类', unit: '片', safetyStock: 0 } });
+    assert.equal(edit.response.status, 200, edit.payload.error);
+    const result = await correct(out.payload.transaction.id);
+    assert.equal(result.response.status, 409);
+    assert.match(result.payload.error, /单位/);
+    const complete = await request(`${url}/complete`, { origin, session, method: 'POST', body: {} });
+    assert.equal(complete.response.status, 409);
+    assert.match(complete.payload.error, /单位/);
+    const { payload } = await request('/api/bootstrap', { origin, session });
+    assert.equal(payload.materials.find((item) => item.id === materialId).quantity, 0);
+    assert.equal(payload.transactions.filter((item) => item.materialId === materialId).length, 2);
+  });
+});
+
 test('随机混合登记、导入和盘点逐步核对余额、整批回滚和历史流水', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'labstock-ledger-'));
   const origin = 'http://127.0.0.1:' + await freePort();
@@ -712,6 +825,8 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     await stopServer(template);
     const fixture = new DatabaseSync(path.join(templateDir, 'labstock.sqlite'), { readOnly: true });
     const student = fixture.prepare("SELECT id, group_id FROM users WHERE username = 'student'").get();
+    const reviewer = fixture.prepare(`SELECT users.id, groups.id AS groupId, groups.name AS groupName
+      FROM users JOIN groups ON groups.id = users.group_id WHERE users.username = 'admin'`).get();
     const [first, second] = fixture.prepare('SELECT id, quantity FROM materials WHERE active = 1 AND quantity > 3 LIMIT 2').all();
     const seeded = [];
     try {
@@ -732,6 +847,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     const pulls = [];
     let dropReviewReceipt = false;
     let droppedReviewReceipts = 0;
+    const transmittedReviews = [];
     relay = createHttpServer(async (incoming, outgoing) => {
       try {
         const upload = incoming.method === 'POST';
@@ -742,6 +858,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
         }
         const chunks = [];
         for await (const chunk of incoming) chunks.push(chunk);
+        if (incoming.url === '/api/warehouse-sync/resolve') transmittedReviews.push(JSON.parse(Buffer.concat(chunks)).review);
         const upstream = await fetchForTest(`${receiverA}${incoming.url}`, {
           method: incoming.method, body: upload ? Buffer.concat(chunks) : undefined,
           headers: { 'Content-Type': 'application/json', Authorization: incoming.headers.authorization },
@@ -985,23 +1102,30 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       const corrections = records.filter((record) => record.correctionOfId === id);
       assert.deepEqual(corrections.map((record) => [record.materialId, record.type, record.quantity, record.counterparty]),
         [[second.id, 'in', correctedQuantity, counterparty]]);
+      const [correction] = corrections;
+      assert.equal(correction.userId, reviewer.id);
+      assert.equal(correction.groupId, reviewer.groupId);
+      assert.equal(correction.groupName, reviewer.groupName);
+      assert.equal(correction.sourceType, 'manual');
+      assert.equal(original.groupId, centerGroup.payload.group.id);
+      assert.notEqual(original.groupId, correction.groupId);
     };
-    const reduceBatch = { ...batch(material(second, 3)), note: '调减补传原单' };
+    const reduceBatch = { ...batch(material(second, 2.3)), note: '调减补传原单' };
     const reduceOriginal = await putA(reduceBatch);
     assert.equal(reduceOriginal.response.status, 201);
     await poll(() => status(terminalA, ownerA), (value) => value.blocked?.canReduce && value.blocked.lines[0].balance === 1);
     const reduceConflict = (await status(terminalA, ownerA)).blocked;
     const reduceInput = { operationId: reduceConflict.operationId, attempt: reduceConflict.attempt,
-      action: 'reduce', quantity: 1, note: '按实物数量调减' };
+      action: 'reduce', quantity: 0.9, note: '按实物数量调减' };
     dropReviewReceipt = true;
     assert.equal((await retry(ownerA, reduceInput)).response.status, 200);
     await poll(() => status(terminalA, ownerA), (value) => value.applied === queued + 4 && !value.pending);
     assert.equal(droppedReviewReceipts, 1);
-    assert.equal(await read(receiverA, centerA, second), 0);
-    assert.equal(await read(terminalA, ownerA, second), 3);
-    await assertCorrection(reduceOriginal.payload.transactionIds[0], 3, 2, '调减仓库登记');
+    assert.equal(await read(receiverA, centerA, second), 0.1);
+    assert.equal(await read(terminalA, ownerA, second), 3.1);
+    await assertCorrection(reduceOriginal.payload.transactionIds[0], 2.3, 1.4, '调减仓库登记');
     assert.deepEqual((await movements(receiverA, centerA)).filter((record) => record.note === reduceBatch.note)
-      .map((record) => [record.materialId, record.type, record.quantity]), [[second.id, 'out', 1]]);
+      .map((record) => [record.materialId, record.type, record.quantity]), [[second.id, 'out', 0.9]]);
 
     const voidBatch = { ...batch(material(second, 2)), note: '作废补传原单' };
     const voidOriginal = await putA(voidBatch);
@@ -1016,17 +1140,19 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       action: 'void', note: '实物未领用，作废原单' })).response.status, 200);
     await poll(() => status(terminalA, ownerA), (value) => value.voided === 1 && value.applied === queued + 5 && !value.pending);
     assert.equal(droppedReviewReceipts, 2);
+    assert.ok(transmittedReviews.length >= 4);
+    assert.ok(transmittedReviews.every((review) => !('localGroup' in review)));
     const knownCenterRecords = new Set(centerBeforeVoid.map((record) => record.id));
     assert.deepEqual((await movements(receiverA, centerA)).filter((record) => !knownCenterRecords.has(record.id))
       .map((record) => [record.note, record.materialId, record.quantity]), [[nextBatch.note, first.id, 1]]);
-    assert.equal(await read(terminalA, ownerA, second), 3);
-    assert.equal(await read(receiverA, centerA, second), 0);
+    assert.equal(await read(terminalA, ownerA, second), 3.1);
+    assert.equal(await read(receiverA, centerA, second), 0.1);
     assert.equal(await read(receiverB, centerB, first), first.quantity - 2);
     await assertCorrection(voidOriginal.payload.transactionIds[0], 2, 2, '作废仓库登记');
 
     allowBaseline = true;
-    await poll(() => read(terminalA, ownerA, second), (quantity) => quantity === 0);
-    await assertCorrection(reduceOriginal.payload.transactionIds[0], 3, 2, '调减仓库登记');
+    await poll(() => read(terminalA, ownerA, second), (quantity) => quantity === 0.1);
+    await assertCorrection(reduceOriginal.payload.transactionIds[0], 2.3, 1.4, '调减仓库登记');
     await assertCorrection(voidOriginal.payload.transactionIds[0], 2, 2, '作废仓库登记');
   } finally {
     await Promise.all(children.map(stopServer));

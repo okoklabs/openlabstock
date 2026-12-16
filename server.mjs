@@ -5,11 +5,15 @@ import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStorage, validateBackupDatabase } from './storage.mjs';
+import { createSqliteMutations, quantityRepository } from './src/server/sqlite-mutations.mjs';
 import { fineAuthConfiguration, loadSupabaseContext, openHostedRuntime } from './src/server/composition/runtime.mjs';
 import { hashPassword, verifyPassword } from './password.mjs';
 import { brandIconResource, brandIconUrl, isBrandIconUrl, normalizeBrandIcon } from './src/server/brand-icon.mjs';
 import { createLoginProtection, loginAccountAttemptKey } from './src/server/login-attempts.mjs';
-import { planQuantityImport } from './packages/core/src/application/inventory/quantity-import.mjs';
+import { executeQuantityImport } from './packages/core/src/application/inventory/execute-quantity-import.mjs';
+import { executeQuantityRegistration } from './packages/core/src/application/inventory/quantity-registration.mjs';
+import { createStockCorrection, executeQuantityCorrection, parseStockCorrection } from './packages/core/src/application/inventory/stock-correction.mjs';
+import { addQuantity, planQuantityMovement } from './packages/core/src/domain/inventory/quantity.mjs';
 import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
 import { readTransactionsResponse } from './src/server/transaction-read.mjs';
 import { effectiveStockTransactions, materialTransactionStats } from './src/server/inventory-export.mjs';
@@ -155,8 +159,8 @@ let maintenanceMode = false;
 if (!Number.isInteger(databaseUploadMaxBytes) || databaseUploadMaxBytes < 1_000_000 || databaseUploadMaxBytes > 500 * 1024 * 1024) {
   throw new Error('DATABASE_UPLOAD_MAX_BYTES must be an integer between 1 MB and 500 MB');
 }
-let mutationQueue = Promise.resolve();
 let storage;
+const { enqueueMutation, withStorageMutation } = createSqliteMutations(() => storage, requestStorage);
 let sharedPostgresRuntime;
 
 const defaultSettings = Object.freeze({
@@ -1521,69 +1525,29 @@ function formatExportSnapshot(store, user, exportedAt, recordFilter = {}) {
   };
 }
 
-async function registerQuantity(response, view, user, input) {
-  const type = input.type === 'out' ? 'out' : input.type === 'in' ? 'in' : null;
-  const quantity = Number(input.quantity);
-  const requestedName = String(input.materialName ?? '').trim();
-  const counterparty = String(input.counterparty ?? '').trim();
-  const note = String(input.note ?? '').trim();
-  const materials = view.readMaterials();
-  let material = materials.find((item) => item.id === input.materialId || (requestedName && item.name.toLowerCase() === requestedName.toLowerCase()));
-  if (!type || !Number.isFinite(quantity) || quantity <= 0) return sendJson(response, 400, { error: '耗材、类型或数量无效' });
-  if (counterparty.length > 120) return sendJson(response, 400, { error: '来源或去向不能超过 120 个字符' });
-  if (note.length > 500) return sendJson(response, 400, { error: '备注不能超过 500 个字符' });
-  let createdMaterial = false;
-  if (!material && type === 'in' && requestedName) {
-    const safetyStock = Number(input.safetyStock ?? 0);
-    let expiryWarningDays;
-    try {
-      expiryWarningDays = normalizeExpiryWarningDays(input.expiryWarningDays);
-    } catch (error) {
-      return sendJson(response, 400, { error: error.message });
-    }
-    const spec = String(input.spec ?? '').trim();
-    const category = String(input.category ?? '未分类').trim() || '未分类';
-    const unit = String(input.unit ?? '件').trim() || '件';
-    if (requestedName.length > 120) return sendJson(response, 400, { error: '耗材名称不能超过 120 个字符' });
-    if (category.length > 80) return sendJson(response, 400, { error: '分类不能超过 80 个字符' });
-    if (spec.length > 120) return sendJson(response, 400, { error: '规格、型号不能超过 120 个字符' });
-    if (unit.length > 20) return sendJson(response, 400, { error: '单位不能超过 20 个字符' });
-    if (!Number.isFinite(safetyStock) || safetyStock < 0) return sendJson(response, 400, { error: '安全库存必须是大于或等于 0 的数字' });
-    const duplicate = similarMaterial({ materials }, requestedName);
-    if (duplicate) return sendJson(response, 409, { error: `可能与已有耗材“${duplicate.name}”重复，请从候选项中选择；不同规格请在名称中写明` });
-    material = {
-      id: randomUUID(),
-      name: requestedName,
-      category,
-      quantity: 0,
-      safetyStock,
-      expiryWarningDays,
-      unit,
-      spec,
-      trackingMode: 'quantity',
-      positionCodeHelp: '',
-      usageContextHelp: '',
-      active: true,
-      updatedAt: new Date().toISOString(),
-    };
-    createdMaterial = true;
-  }
-  if (!material) return sendJson(response, 400, { error: type === 'out' ? '出库必须选择已有耗材' : '请填写或选择耗材' });
-  if (!material.active) return sendJson(response, 409, { error: `耗材“${material.name}”已归档，请先由管理员恢复` });
-  if (material.trackingMode !== 'quantity') return sendJson(response, 409, { error: `耗材“${material.name}”启用了状态化库存，请在库存单元登记中选择状态和使用范围` });
-  if (type === 'out' && material.quantity < quantity) return sendJson(response, 409, { error: `${material.name} 库存不足，当前仅 ${material.quantity} ${material.unit}` });
-  material.quantity += type === 'in' ? quantity : -quantity;
-  material.updatedAt = new Date().toISOString();
-  const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
-  if (Number.isNaN(occurredAt.valueOf())) return sendJson(response, 400, { error: '发生时间无效' });
-  if (occurredAt.valueOf() > Date.now() + 10 * 60_000) return sendJson(response, 400, { error: '发生时间不能晚于当前时间' });
-  const transactionGroup = view.readGroup(user.groupId);
-  const transaction = {
-    id: randomUUID(), type, materialId: material.id, materialName: material.name, quantity, unit: material.unit,
-    userId: user.id, userName: user.name, groupId: transactionGroup?.id ?? '', groupName: transactionGroup?.name ?? '', sourceType: 'manual', counterparty,
-    note, occurredAt: occurredAt.toISOString(), operation: 'stock', inventoryUnitId: '', inventoryUnitLabel: '', statusId: '', statusName: '', accessScope: '', ownerUserId: '', ownerName: '', positionCode: '',
+function stocktakeDiffers(item, counted = item.countedQuantity) {
+  return item.scopeType === 'inventory_unit'
+    ? Math.abs(counted - item.expectedQuantity) > 1e-9
+    : counted !== item.expectedQuantity;
+}
+
+function quantityBalance(material, type, quantity, { unit, insufficient } = {}) {
+  const plan = planQuantityMovement(material, type, quantity, unit);
+  if (plan.ok) return plan.balance;
+  const messages = {
+    unit: '耗材单位与原登记不一致，不能自动更正，请核对实物和单位。',
+    insufficient: insufficient ?? `${material.name} 库存不足，当前仅 ${material.quantity} ${material.unit}`,
+    precision: '库存余额无法精确记录，请检查数量和小数位数。',
+    invalid: '请填写有效的出入库数量。',
   };
-  await writeStore({ operation: 'quantityTransaction', material, transaction, createdMaterial });
+  throw Object.assign(new Error(messages[plan.reason]), { statusCode: plan.reason === 'invalid' ? 400 : 409 });
+}
+
+async function registerQuantity(response, view, user, input) {
+  const plan = await executeQuantityRegistration({ input, user, repository: quantityRepository(view, writeStore),
+    now: new Date(), createId: randomUUID });
+  if (!plan.ok) return sendJson(response, { invalid: 400, not_found: 404, conflict: 409 }[plan.reason], { error: plan.error });
+  const { material, transaction, createdMaterial } = plan;
   return sendJson(response, 201, { transaction, material, createdMaterial });
 }
 
@@ -1788,22 +1752,20 @@ function warehouseCorrections(view, head, operation, review) {
   const ids = JSON.parse(head.localTransactionIds);
   const lines = operation.batch?.lines ?? [{ id: operation.registration.id, quantity: operation.registration.input.quantity }];
   const type = operation.batch?.type ?? operation.registration.input.type;
-  const materials = new Map(view.readMaterials().map((material) => [material.id, material]));
   let index = 0;
   return lines.map((line) => {
     const original = view.readTransaction(ids[index++]);
-    const material = materials.get(line.id);
-    const quantity = line.quantity - (review.quantity ?? 0);
+    const material = view.readMaterial(line.id);
+    const quantity = addQuantity(line.quantity, -(review.quantity ?? 0));
+    if (quantity === null) throw Object.assign(new Error('调减差额无法精确记录，请检查数量和小数位数。'), { statusCode: 409 });
     if (!original || original.materialId !== line.id || original.type !== type || original.quantity !== line.quantity
       || original.inventoryUnitId || view.hasTransactionCorrection(original.id) || !material?.active
       || material.trackingMode !== 'quantity') {
       throw Object.assign(new Error('本机原单或耗材状态已变化，请检查本机库存记录。'), { statusCode: 409 });
     }
-    let correctedQuantity = material.quantity + (type === 'out' ? quantity : -quantity);
-    if (correctedQuantity < 0 && correctedQuantity >= -1e-12) correctedQuantity = 0;
-    if (correctedQuantity < 0 || !Number.isFinite(correctedQuantity)) {
-      throw Object.assign(new Error('后续登记已占用这笔入库量。请先核对实物，在中心处理冲突原因后重试原单。'), { statusCode: 409 });
-    }
+    const correctedQuantity = quantityBalance(material, type === 'out' ? 'in' : 'out', quantity, {
+      unit: original.unit, insufficient: '后续登记已占用这笔入库量。请先核对实物，在服务器处理冲突原因后重试原单。',
+    });
     return { original, material: { ...material, quantity: correctedQuantity }, quantity };
   });
 }
@@ -1811,13 +1773,15 @@ function warehouseCorrections(view, head, operation, review) {
 async function acknowledgeWarehouse(view, head, operation, receipt) {
   if (receipt.state === 'applied' && receipt.review) {
     const review = receipt.review;
+    const { localGroup } = JSON.parse(head.review);
     const occurredAt = new Date().toISOString();
     for (const { original, material, quantity } of warehouseCorrections(view, head, operation, review)) {
       material.updatedAt = occurredAt;
       const transaction = {
         ...original, id: randomUUID(), type: original.type === 'out' ? 'in' : 'out', quantity,
         occurredAt, userId: review.reviewerId, userName: review.reviewerName,
-        groupId: '', groupName: '', counterparty: review.action === 'void' ? '作废仓库登记' : '调减仓库登记',
+        groupId: localGroup?.id ?? '', groupName: localGroup?.name ?? '',
+        counterparty: review.action === 'void' ? '作废仓库登记' : '调减仓库登记',
         note: review.note, correctionOfId: original.id,
       };
       await writeStore({ operation: 'quantityTransaction', material, transaction, createdMaterial: false });
@@ -2247,7 +2211,7 @@ async function handleApi(request, response, url) {
     if (!Number.isFinite(countedQuantity) || countedQuantity < 0) return sendJson(response, 400, { error: '实盘数量必须是大于或等于 0 的数字' });
     if (reason.length > 300) return sendJson(response, 400, { error: '差异原因不能超过 300 个字符' });
     if (resolutionNote.length > 500) return sendJson(response, 400, { error: '处理说明不能超过 500 个字符' });
-    if (Math.abs(countedQuantity - item.expectedQuantity) > 1e-9 && !reason) return sendJson(response, 400, { error: '实盘数量与账面不一致，请填写差异原因' });
+    if (stocktakeDiffers(item, countedQuantity) && !reason) return sendJson(response, 400, { error: '实盘数量与账面不一致，请填写差异原因' });
     const countedAt = new Date().toISOString();
     await writeStore({
       operation: 'stocktakeItemUpdate', stocktakeId, itemId, countedQuantity, reason, resolutionNote,
@@ -2283,12 +2247,13 @@ async function handleApi(request, response, url) {
     for (const item of stocktake.items) {
       const currentMaterial = currentStore.materials.find((candidate) => candidate.id === item.materialId && candidate.active);
       if (!currentMaterial) return sendJson(response, 409, { error: `“${item.materialName}”已归档或删除，不能完成盘点` });
+      if (currentMaterial.unit !== item.materialUnit) return sendJson(response, 409, { error: `“${item.materialName}”盘点期间单位已变更，请重新建立盘点任务复核` });
       if (item.scopeType === 'inventory_unit') {
         const currentUnit = currentStore.inventoryUnits.find((candidate) => candidate.id === item.inventoryUnitId && candidate.active);
         if (!currentUnit) return sendJson(response, 409, { error: `“${item.materialName} · ${item.inventoryUnitLabel}”已归档或不存在，不能完成盘点` });
       }
       if (item.currentQuantity == null) return sendJson(response, 409, { error: `“${item.materialName}”已被归档、删除或库存单元不存在，不能完成盘点` });
-      const hasDifference = Math.abs(item.countedQuantity - item.expectedQuantity) > 1e-9;
+      const hasDifference = stocktakeDiffers(item);
       if (hasDifference && !item.reason) return sendJson(response, 409, { error: `“${item.materialName}”存在差异，请先填写原因` });
       if (item.scopeType === 'inventory_unit') {
         if (Math.abs(item.currentQuantity - item.countedQuantity) > 1e-9) {
@@ -2298,11 +2263,12 @@ async function handleApi(request, response, url) {
         resolutions.push({ itemId: item.id, material: null, transaction: null });
         continue;
       }
-      if (Math.abs(item.currentQuantity - item.expectedQuantity) > 1e-9) {
+      if (item.currentQuantity !== item.expectedQuantity) {
         return sendJson(response, 409, { error: `“${item.materialName}”盘点期间库存已从 ${item.expectedQuantity} 变为 ${item.currentQuantity} ${item.materialUnit}，请重新建立盘点任务复核` });
       }
-      const difference = item.countedQuantity - item.currentQuantity;
-      if (Math.abs(difference) <= 1e-9) {
+      const difference = addQuantity(item.countedQuantity, -item.currentQuantity);
+      if (difference === null) return sendJson(response, 409, { error: `“${item.materialName}”盘点差额无法精确记录，请检查数量和小数位数` });
+      if (difference === 0) {
         resolutions.push({ itemId: item.id, material: null, transaction: null });
         continue;
       }
@@ -2328,7 +2294,7 @@ async function handleApi(request, response, url) {
     await appendAuditLog(request, user, {
       action: 'stocktake.complete', targetType: 'stocktake', targetId: stocktake.id, targetName: stocktake.title,
       summary: `完成盘点任务：${stocktake.title}`, before: { status: 'open', itemCount: stocktake.items.length },
-      after: { status: 'completed', differenceCount: stocktake.items.filter((item) => Math.abs(item.countedQuantity - item.expectedQuantity) > 1e-9).length, adjustmentTransactionIds },
+      after: { status: 'completed', differenceCount: stocktake.items.filter((item) => stocktakeDiffers(item)).length, adjustmentTransactionIds },
     });
     return sendJson(response, 200, { stocktake: view.readStocktake(stocktakeId) });
   }
@@ -2389,37 +2355,18 @@ async function handleApi(request, response, url) {
     const view = requestStorage.getStore();
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    const original = view.readTransaction(decodePathSegment(directTransactionCorrectionMatch[1]));
+    const repository = quantityRepository(view, writeStore);
+    const original = repository.readTransaction(decodePathSegment(directTransactionCorrectionMatch[1]));
     if (!original) return sendJson(response, 404, { error: '原始登记不存在' });
 
     // Unit-tracked corrections still require the full balance and ownership model below.
     if (!original.inventoryUnitId) {
-      if (original.userId !== user.id && user.role !== 'admin') return sendJson(response, 403, { error: '成员只能更正自己的登记；系统管理员可以更正全部登记' });
-      if (original.sourceType !== 'manual' || original.correctionOfId) return sendJson(response, 409, { error: '只有原始手工登记可以更正' });
-      if (view.hasTransactionCorrection(original.id)) return sendJson(response, 409, { error: '这笔登记已经更正，不能重复操作' });
-      const input = await readJsonBody(request);
-      const quantity = Number(input.quantity ?? original.quantity);
-      const reason = String(input.reason ?? '').trim();
-      if (!Number.isFinite(quantity) || quantity <= 0 || quantity > original.quantity + 1e-9) return sendJson(response, 400, { error: `更正数量应大于 0 且不超过原登记的 ${original.quantity} ${original.unit}` });
-      if (!reason || reason.length > 300) return sendJson(response, 400, { error: '请填写 1-300 个字符的更正原因' });
-      const material = view.readMaterials().find((candidate) => candidate.id === original.materialId);
-      if (!material || !material.active) return sendJson(response, 409, { error: '原耗材已归档或删除，不能在线反向更正，请联系系统管理员' });
-      if (material.trackingMode !== 'quantity') return sendJson(response, 409, { error: '原登记与当前库存管理方式不一致，不能自动更正' });
-      const correctionType = original.type === 'in' ? 'out' : 'in';
-      if (correctionType === 'out' && material.quantity < quantity) return sendJson(response, 409, { error: `当前库存只有 ${material.quantity} ${material.unit}，不足以冲销原入库` });
-      const occurredAt = new Date().toISOString();
-      material.quantity += correctionType === 'in' ? quantity : -quantity;
-      material.updatedAt = occurredAt;
-      const group = view.readGroup(user.groupId);
-      const correction = {
-        id: randomUUID(), type: correctionType, materialId: original.materialId, materialName: original.materialName, quantity, unit: original.unit,
-        userId: user.id, userName: user.name, groupId: group?.id ?? '', groupName: group?.name ?? '', sourceType: 'manual', counterparty: '更正原登记',
-        note: `更正 ${original.id.slice(0, 8)}：${reason}`, occurredAt, operation: 'stock',
-        inventoryUnitId: '', inventoryUnitLabel: '', statusId: '', statusName: '', accessScope: '', ownerUserId: '', ownerName: '', positionCode: '',
-        correctionOfId: original.id,
-      };
-      await writeStore({ operation: 'quantityTransaction', material, transaction: correction, createdMaterial: false });
-      return sendJson(response, 201, { transaction: correction, material });
+      const result = await executeQuantityCorrection({
+        original, readInput: () => readJsonBody(request), repository, user,
+        now: () => new Date(), createId: randomUUID,
+      });
+      if (!result.ok) return sendJson(response, { invalid: 400, forbidden: 403, conflict: 409, not_found: 404 }[result.reason], { error: result.error });
+      return sendJson(response, 201, { transaction: result.transaction, material: result.material });
     }
   }
 
@@ -2429,15 +2376,13 @@ async function handleApi(request, response, url) {
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以批量导入' });
     const input = await readJsonBody(request);
-    const plan = planQuantityImport({
+    const result = await executeQuantityImport({
       rows: input.rows,
-      materials: view.readMaterials(),
+      repository: quantityRepository(view, writeStore),
       user,
-      group: view.readGroup(user.groupId),
     });
-    if (!plan.ok) return sendJson(response, plan.reason === 'conflict' ? 409 : 400, { error: plan.error });
-    await writeStore({ operation: 'quantityImport', materials: plan.materials, transactions: plan.transactions });
-    return sendJson(response, 200, { imported: plan.imported, adjustments: plan.adjustments });
+    if (!result.ok) return sendJson(response, result.reason === 'conflict' ? 409 : 400, { error: result.error });
+    return sendJson(response, 200, { imported: result.imported, adjustments: result.adjustments });
   }
 
   const currentInventoryRequest = (
@@ -3001,20 +2946,19 @@ async function handleApi(request, response, url) {
   if (transactionCorrectionMatch && request.method === 'POST') {
     const original = store.transactions.find((record) => record.id === decodePathSegment(transactionCorrectionMatch[1]));
     if (!original) return sendJson(response, 404, { error: '原始登记不存在' });
+    if (!original.inventoryUnitId) throw new Error('Quantity correction must use the transaction repository');
     if (original.userId !== user.id && user.role !== 'admin') return sendJson(response, 403, { error: '成员只能更正自己的登记；系统管理员可以更正全部登记' });
     if (original.sourceType !== 'manual' || original.correctionOfId) return sendJson(response, 409, { error: '只有原始手工登记可以更正' });
     if (store.transactions.some((record) => record.correctionOfId === original.id)) return sendJson(response, 409, { error: '这笔登记已经更正，不能重复操作' });
-    const input = await readJsonBody(request);
-    const quantity = Number(input.quantity ?? original.quantity);
-    const reason = String(input.reason ?? '').trim();
-    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > original.quantity + 1e-9) return sendJson(response, 400, { error: `更正数量应大于 0 且不超过原登记的 ${original.quantity} ${original.unit}` });
-    if (!reason || reason.length > 300) return sendJson(response, 400, { error: '请填写 1-300 个字符的更正原因' });
+    const input = parseStockCorrection(original, await readJsonBody(request));
+    if (!input.ok) return sendJson(response, 400, { error: input.error });
+    const { quantity, type: correctionType } = input;
     const material = store.materials.find((candidate) => candidate.id === original.materialId);
     if (!material || !material.active) return sendJson(response, 409, { error: '原耗材已归档或删除，不能在线反向更正，请联系系统管理员' });
-    const correctionType = original.type === 'in' ? 'out' : 'in';
     const occurredAt = new Date().toISOString();
 
     if (original.inventoryUnitId) {
+      if (material.unit !== original.unit) return sendJson(response, 409, { error: '耗材单位与原登记不一致，不能自动更正，请核对实物和单位。' });
       const unit = store.inventoryUnits.find((candidate) => candidate.id === original.inventoryUnitId && candidate.active);
       const status = store.inventoryStatuses.find((candidate) => candidate.id === original.statusId && candidate.materialId === original.materialId);
       if (!unit || !status) return sendJson(response, 409, { error: '原库存单元或状态已不存在，不能自动更正' });
@@ -3039,23 +2983,10 @@ async function handleApi(request, response, url) {
       }
       refreshTrackedMaterialQuantity(store, material);
       unit.updatedAt = occurredAt;
-    } else {
-      if (material.trackingMode !== 'quantity') return sendJson(response, 409, { error: '原登记与当前库存管理方式不一致，不能自动更正' });
-      if (correctionType === 'out' && material.quantity < quantity) return sendJson(response, 409, { error: `当前库存只有 ${material.quantity} ${material.unit}，不足以冲销原入库` });
-      material.quantity += correctionType === 'in' ? quantity : -quantity;
-      material.updatedAt = occurredAt;
     }
 
     const group = transactionGroupSnapshot(store, user);
-    const correction = {
-      id: randomUUID(), type: correctionType, materialId: original.materialId, materialName: original.materialName, quantity, unit: original.unit,
-      userId: user.id, userName: user.name, ...group, sourceType: 'manual', counterparty: '更正原登记',
-      note: `更正 ${original.id.slice(0, 8)}：${reason}`, occurredAt, operation: 'stock',
-      inventoryUnitId: original.inventoryUnitId, inventoryUnitLabel: original.inventoryUnitLabel,
-      statusId: original.statusId, statusName: original.statusName, accessScope: original.accessScope,
-      ownerUserId: original.ownerUserId, ownerName: original.ownerName, positionCode: original.positionCode,
-      correctionOfId: original.id,
-    };
+    const correction = createStockCorrection({ id: randomUUID(), original, input, user, ...group, occurredAt });
     store.transactions.push(correction);
     await writeStore({ operation: 'syncStore', store });
     return sendJson(response, 201, { transaction: correction, material });
@@ -3300,26 +3231,6 @@ if (savedWarehouseSync) {
   }
 }
 await withStorageMutation((view) => bindWarehouseSync(view, warehouseSyncConfig));
-
-async function withStorageMutation(task, afterCommit) {
-  return enqueueMutation(() => requestStorage.run(storage.writeView, async () => {
-    storage.beginWrite();
-    try {
-      const result = await task(storage.writeView);
-      storage.commitWrite();
-      afterCommit?.();
-      return result;
-    } catch (error) {
-      storage.rollbackWrite();
-      throw error;
-    }
-  }));
-}
-function enqueueMutation(task) {
-  const result = mutationQueue.then(task, task);
-  mutationQueue = result.catch(() => undefined);
-  return result;
-}
 
 function auditEntitySnapshot(type, value) {
   if (!value) return null;
