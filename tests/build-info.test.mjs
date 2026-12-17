@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -32,11 +32,6 @@ test('build info exposes safe provenance and self-hosted capabilities', () => {
   });
 });
 
-test('invalid source commit is omitted instead of leaking arbitrary environment text', () => {
-  const info = createBuildInfo({ sourceCommit: 'private-hostname or token' });
-  assert.equal(info.sourceCommit, '');
-});
-
 test('runtime capabilities can be updated without changing build provenance', () => {
   const base = createBuildInfo({ appVersion: '2026.12.11-r8', sourceCommit: '1234567' });
   const updated = withBuildCapabilities(base, { warehouseSync: true });
@@ -46,14 +41,17 @@ test('runtime capabilities can be updated without changing build provenance', ()
   assert.equal(base.capabilities.warehouseSync, false);
 });
 
-test('packaged build info reads the bundled source commit when no environment override exists', async () => {
+test('invalid overrides fall back to bundled provenance or an empty source commit', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'openlabstock-build-info-'));
   try {
     const modulePath = path.join(root, 'build-info.mjs');
     const sourceModule = fileURLToPath(new URL('../src/server/build-info.mjs', import.meta.url));
     copyFileSync(sourceModule, modulePath);
-    writeFileSync(path.join(root, 'release-provenance.json'), JSON.stringify({ sourceCommit: 'A'.repeat(40) }));
     const isolatedModule = await import(`${pathToFileURL(modulePath).href}?test=${crypto.randomUUID()}`);
+    const invalid = { sourceCommit: 'private-hostname or token' };
+    assert.equal(isolatedModule.createBuildInfo(invalid).sourceCommit, '');
+    writeFileSync(path.join(root, 'release-provenance.json'), JSON.stringify({ sourceCommit: 'A'.repeat(40) }));
+    assert.equal(isolatedModule.createBuildInfo(invalid).sourceCommit, 'a'.repeat(40));
     assert.equal(isolatedModule.createBuildInfo().sourceCommit, 'a'.repeat(40));
     assert.equal(isolatedModule.createBuildInfo({ sourceCommit: 'b'.repeat(40) }).sourceCommit, 'b'.repeat(40));
   } finally {
