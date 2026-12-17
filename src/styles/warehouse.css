@@ -27,6 +27,7 @@ h1 { font-size: 2rem; line-height: 1.2; }
 h2 { font-size: 1.2rem; line-height: 1.45; }
 p, li { line-height: 1.55; }
 .intro p, .hint { margin-top: .45rem; color: var(--muted); }
+main:has(#identify[hidden]) .warehouse-purpose { display: none; }
 .notice { margin-block: 1rem; overflow-wrap: anywhere; }
 .notice:empty { margin-block: .9rem; }
 .notice[data-error] { color: #992b23; }

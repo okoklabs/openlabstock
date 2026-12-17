@@ -101,8 +101,7 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     const materialId = (await stock.json()).material.id;
     const sourceData = await readBootstrap(page);
 
-    await openSystemSettings(page, testInfo);
-    await page.getByRole('tab', { name: '数据管理' }).click();
+    await selectSettingsCategory(await openSystemSettings(page, testInfo), 'data');
     await expect(page.getByLabel('OpenLabStock 备份文件')).toBeHidden();
     const downloaded = page.waitForEvent('download');
     await page.getByRole('button', { name: '下载完整备份' }).click();
@@ -118,8 +117,7 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     expect((await readBootstrap(page)).materials.some(({ id }) => id === materialId)).toBe(false);
     const targetCookies = await page.context().cookies(target.url);
     const dialog = await openSystemSettings(page, testInfo);
-    const dataTab = dialog.getByRole('tab', { name: '数据管理' });
-    await dataTab.click();
+    await selectSettingsCategory(dialog, 'data');
     const openRestore = () => dialog.getByText('从备份恢复 / 换电脑', { exact: true }).click();
     const file = dialog.getByLabel('OpenLabStock 备份文件');
     const password = dialog.getByLabel('当前系统的所有者密码');
@@ -140,8 +138,8 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     await verifyPassword(newPassword);
     await expect(restore).toBeEnabled();
     await expect(password).toHaveValue('');
-    await dialog.getByRole('tab', { name: '账号安全' }).click();
-    await dataTab.click();
+    await selectSettingsCategory(dialog, 'account');
+    await selectSettingsCategory(dialog, 'data');
     await expect(file).toBeHidden();
     await openRestore();
     await expect(file).toHaveValue('');
@@ -191,24 +189,27 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
   try {
     const initialPassword = 'warehouse-demo-123';
     terminal = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', INITIAL_ADMIN_PASSWORD: initialPassword });
-    async function openSettings(url, username, password, tabName) {
+    async function openSync(url, username, password, isTerminal) {
       const login = await page.request.post(`${url}/api/login`, { data: { username, password } });
       expect(login.ok()).toBeTruthy();
       await page.goto(url);
-      await openSystemSettings(page, testInfo);
-      await page.getByRole('tab', { name: tabName }).click();
-      return page.locator('[data-settings-panel="warehouse"]');
+      const panel = await openWarehouseSync(page, testInfo);
+      await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', !isTerminal);
+      return panel;
     }
-    let panel = await openSettings(center.url, 'admin', 'admin123', '仓库同步');
-    await expect(panel.getByRole('link', { name: '打开共享登记' })).toHaveCount(0);
+    let panel = await openSync(center.url, 'admin', 'admin123', false);
     await panel.getByRole('button', { name: '生成配对码' }).click();
     const codeField = panel.getByLabel('配对码');
     await expect(codeField).toHaveValue(/^OLS1\./);
     const pairingCode = await codeField.inputValue();
+    await panel.locator('[data-close-modal]').click();
+    await expect(panel).toBeHidden();
+    await expect(codeField).toHaveValue('');
 
-    panel = await openSettings(terminal.url, 'warehouse-admin', initialPassword, '仓库登记');
+    panel = await openSync(terminal.url, 'warehouse-admin', initialPassword, true);
     await expect(panel.getByRole('heading', { name: '单机工作台' })).toBeVisible();
-    await expect(panel.getByRole('link', { name: '打开共享登记' })).toBeVisible();
+    await expect(page.locator('[data-open-warehouse]')).toHaveAttribute('href', '/warehouse/');
+    await expect(page.locator('[data-open-warehouse]')).toHaveAttribute('title', /仓库共用电脑/);
     await expect(panel.getByRole('link', { name: '查看同步详情' })).toHaveCount(0);
     await expect(panel.getByLabel('配对码')).toBeHidden();
     if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
@@ -225,7 +226,7 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
     await expect(panel.getByRole('heading', { name: '库存服务器同步' })).toBeVisible();
     await expect(panel.getByRole('status')).toHaveText('服务器已连接 · 待同步 0 笔');
     await expect(panel.getByText(`服务器地址：${center.url}`, { exact: false })).toBeVisible();
-    await expect(panel.getByRole('link', { name: '打开共享登记' })).toBeVisible();
+    await expect(panel.locator('a[href="/warehouse/"]')).toHaveCount(0);
     await expect(panel.getByLabel('配对码')).toBeHidden();
     expect((await readBootstrap(page)).materials.length).toBeGreaterThan(0);
     await panel.getByRole('link', { name: '查看同步详情' }).click();
@@ -248,7 +249,8 @@ test('登录、二维码定位与确认登记只产生一次库存写入', async
   await page.locator('[data-login-form] button[type="submit"]').click();
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   await expect(page.getByRole('heading', { name: '库存总览' })).toBeVisible();
-  await expect(page.locator('.sidebar a[href="/warehouse/"]')).toHaveCount(0);
+  await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', true);
+  await expect(page.locator('[data-open-warehouse-sync]')).toHaveJSProperty('hidden', true);
   const dashboard = page.locator('[data-view="dashboard"]');
   const normalRegistration = page.locator('[data-modal="transaction"]');
   await dashboard.locator('[data-open-modal="in"]').click();
@@ -377,9 +379,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
       mode: 'terminal', configured: true, canInitialize: false, origin: 'https://inventory.example.org' } });
   });
   await page.goto(baseUrl);
-  const settings = await openSystemSettings(page, testInfo);
-  await settings.getByRole('tab', { name: '仓库登记' }).click();
-  const panel = settings.locator('[data-settings-panel="warehouse"]');
+  const panel = await openWarehouseSync(page, testInfo);
   await expect(panel).toContainText('服务器拒绝连接，已暂停');
   await expect(panel).toContainText('核对登记机配对信息');
   await panel.screenshot({ path: testInfo.outputPath('sync-paused.png') });
@@ -387,7 +387,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await expect(panel).toContainText('约 18 秒后自动重试');
   await expect(panel).toContainText('服务器暂时不可用 · 待同步 1 笔 · 需管理员核对 1 笔');
   expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy();
-  await settings.getByRole('link', { name: '核对未同步的登记' }).click();
+  await panel.getByRole('link', { name: '核对未同步的登记' }).click();
   await expect(page.locator('#sync-review-summary')).toHaveText('服务器已连接 · 待同步 1 笔 · 需管理员核对 1 笔 · 已同步到服务器 1 笔');
   const details = page.locator('#sync-conflict');
   await expect(details).toContainText('这笔登记未同步，没有改动服务器库存。');
@@ -415,12 +415,8 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
   expect(owner.ok()).toBeTruthy();
   await page.goto(baseUrl);
-  await openSystemSettings(page, testInfo);
-  await page.getByRole('tab', { name: '仓库登记' }).click();
-  const warehouseSettings = page.locator('[data-settings-panel="warehouse"]');
+  const warehouseSettings = await openWarehouseSync(page, testInfo);
   await expect(warehouseSettings.getByRole('heading', { name: '单机工作台' })).toBeVisible();
-  const openRegistration = warehouseSettings.getByRole('link', { name: '打开共享登记' });
-  await expect(openRegistration).toBeVisible();
   await expect(warehouseSettings.getByLabel('配对码')).toBeHidden();
   await expect(warehouseSettings.getByText('这台电脑已有本机数据', { exact: false })).toBeHidden();
   const disclosure = warehouseSettings.getByText('连接库存服务器（可选）', { exact: true });
@@ -444,15 +440,27 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
     await page.screenshot({ path: image });
     await testInfo.attach('warehouse-standalone-settings', { path: image, contentType: 'image/png' });
   }
-  await openRegistration.click();
+  await warehouseSettings.locator('[data-close-modal]').click();
+  await expect(warehouseSettings).toBeHidden();
+  await openSidebar(page, testInfo);
+  await page.locator('[data-open-warehouse]').click();
   await expect(page).toHaveURL(`${baseUrl}/warehouse/`);
   await expect(page.getByLabel('个人码或卡号', { exact: true })).toBeVisible();
+  const purpose = page.locator('.warehouse-purpose');
+  await expect(purpose).toBeVisible();
+  await expect(purpose).toContainText('仓库共用电脑上轮流登记出入库');
+  await expect(purpose).toContainText('手机或个人电脑');
+  await expect(purpose.getByRole('link', { name: '工作台' })).toHaveAttribute('href', '/');
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+    await page.screenshot({ path: testInfo.outputPath('warehouse-standby.png') });
+  }
   const before = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   const directory = await (await page.request.get(`${baseUrl}/api/warehouse/members`)).json();
   const member = directory.members.find((entry) => entry.username === 'student');
   const material = before.materials.find((entry) => entry.trackingMode === 'quantity' && entry.quantity > 2);
   await page.goto(`${baseUrl}/warehouse/?setup=1`);
   await page.getByLabel('成员', { exact: true }).selectOption(member.id);
+  await expect(purpose).toBeHidden();
   await page.getByRole('button', { name: '发放或补发' }).click();
   await expect(page.locator('#issued-code')).toHaveText(/^OLS1[A-F0-9]{32}$/);
   const code = await page.locator('#issued-code').innerText();
@@ -461,6 +469,7 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await badge.fill(code);
   await badge.press('Enter');
   await expect(page.locator('#member-name')).toHaveText(member.name);
+  await expect(purpose).toBeHidden();
   const scanner = page.getByLabel('扫码或查找物品');
   await scanner.fill('https://previous.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d');
   await scanner.press('Enter');
@@ -486,6 +495,7 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await expect(page.locator('#notice')).toHaveText('1 项出库登记已保存在这台电脑。');
   await expect(page.locator('#sync-indicator')).toHaveText('仅保存在这台电脑');
   await expect(badge).toBeVisible();
+  await expect(purpose).toBeVisible();
   const afterOut = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   expect(afterOut.transactionTotal).toBe(before.transactionTotal + 1);
 
@@ -827,19 +837,39 @@ test('管理员可为每种耗材独立设置临期提醒天数', async ({ page 
   expect(hasHorizontalOverflow, `${testInfo.project.name} 不应出现页面级横向滚动`).toBe(false);
 });
 
-async function openSystemSettings(page, testInfo) {
-  if (testInfo.project.name.startsWith('mobile')) {
+async function openSidebar(page, testInfo) {
+  if (testInfo.project.name.startsWith('mobile') && !await page.locator('.sidebar.mobile-open').count()) {
     await page.locator('[data-menu-toggle]').click();
     await expect(page.locator('.sidebar.mobile-open')).toBeVisible();
   }
+}
+
+async function openSystemSettings(page, testInfo) {
+  await openSidebar(page, testInfo);
   await page.locator('[data-open-settings]').click();
   const dialog = page.locator('[data-modal="settings"]');
   await expect(dialog).toBeVisible();
   return dialog;
 }
 
+async function openWarehouseSync(page, testInfo) {
+  await openSidebar(page, testInfo);
+  await page.locator('[data-open-warehouse-sync]').click();
+  const dialog = page.locator('[data-modal="warehouse-sync"]');
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function selectSettingsCategory(dialog, key) {
+  const back = dialog.locator('[data-settings-back]');
+  if (await back.isVisible()) await back.click();
+  await dialog.locator(`[data-settings-tab="${key}"]`).click();
+}
+
 async function expectVisibleSettingsPanel(dialog, panelName) {
-  await expect(dialog.locator('[data-settings-tab][aria-selected="true"]')).toHaveAttribute('data-settings-tab', panelName);
+  if (await dialog.locator('.settings-tabs[role="tablist"]').isVisible()) {
+    await expect(dialog.locator('[data-settings-tab][aria-selected="true"]')).toHaveAttribute('data-settings-tab', panelName);
+  }
   const visiblePanels = await dialog.locator('[data-settings-panel]').evaluateAll((panels) => panels
     .filter((panel) => getComputedStyle(panel).display !== 'none')
     .map((panel) => panel.dataset.settingsPanel));
@@ -855,7 +885,58 @@ test('系统设置在保存实验室信息和切换标签后只显示当前面�
   await page.locator('[data-login-form] button[type="submit"]').click();
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   const dialog = await openSystemSettings(page, testInfo);
+  const categories = dialog.locator('[data-settings-tab]:visible');
+  await expect(categories).toHaveCount(6);
+  await expect(dialog.locator('[data-settings-tab="warehouse"]')).toHaveCount(0);
+  const rows = await categories.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()));
+  expect(rows.every((row, i) => row.x === rows[0].x && (!i || row.y >= rows[i - 1].bottom))).toBe(true);
+  const lab = dialog.locator('[data-settings-tab="lab"]');
+  if (testInfo.project.name.startsWith('mobile')) {
+    await expect(dialog.locator('[data-settings-panel]:visible')).toHaveCount(0);
+    if (process.env.WAREHOUSE_QA_SCREENSHOTS) await page.screenshot({ path: testInfo.outputPath('settings-list.png') });
+    await selectSettingsCategory(dialog, 'lab');
+    await dialog.locator('[data-settings-back]').click();
+    await expect(lab).toBeFocused();
+    await selectSettingsCategory(dialog, 'lab');
+  } else {
+    await expect(dialog.getByRole('tablist', { name: '设置分类' })).toHaveAttribute('aria-orientation', 'vertical');
+    await lab.press('ArrowDown');
+    await expectVisibleSettingsPanel(dialog, 'groups');
+    await page.keyboard.press('ArrowUp');
+    await expect(lab).toBeFocused();
+    await page.keyboard.press('End');
+    await expectVisibleSettingsPanel(dialog, 'maintenance');
+    await page.keyboard.press('Home');
+    await expect(lab).toBeFocused();
+  }
   await expectVisibleSettingsPanel(dialog, 'lab');
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) await page.screenshot({ path: testInfo.outputPath('settings-lab.png') });
+
+  const chooseIcon = dialog.locator('label[for="settings-brand-file"]');
+  const restoreIcon = dialog.locator('[data-remove-brand]');
+  await expect(chooseIcon).toBeVisible();
+  await expect(restoreIcon).toBeVisible();
+  expect((await chooseIcon.boundingBox()).y).toBeCloseTo((await restoreIcon.boundingBox()).y, 0);
+  expect(await dialog.locator('.settings-content').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.locator('#settings-lab-name').focus();
+  await page.keyboard.press('Tab');
+  await expect(dialog.locator('#settings-brand-file')).toBeFocused();
+  await expect(chooseIcon).toHaveCSS('outline-style', 'solid');
+
+  const defaultIcon = dialog.locator('[data-brand-preview-default]');
+  const customIcon = dialog.locator('[data-brand-preview-image]');
+  await expect(defaultIcon).toBeVisible();
+  await expect.poll(() => defaultIcon.evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(restoreIcon).toBeDisabled();
+  await dialog.locator('#settings-brand-file').setInputFiles(path.join(rootDir, 'public/icons/openlabstock-512-v1.png'));
+  await expect(customIcon).toBeVisible();
+  await expect.poll(() => customIcon.evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(defaultIcon).toBeHidden();
+  await expect(restoreIcon).toBeEnabled();
+  await restoreIcon.click();
+  await expect(customIcon).toBeHidden();
+  await expect(defaultIcon).toBeVisible();
+  await expect(restoreIcon).toBeDisabled();
 
   const labName = `设置面板回归-${testInfo.project.name}`;
   await dialog.locator('#settings-lab-name').fill(labName);
@@ -879,17 +960,17 @@ test('系统设置在保存实验室信息和切换标签后只显示当前面�
   await expectVisibleSettingsPanel(dialog, 'lab');
   expect((await readBootstrap(page)).settings.labName).toBe(labName);
 
-  await dialog.locator('[data-settings-tab="alerts"]').click();
+  await selectSettingsCategory(dialog, 'alerts');
   await expectVisibleSettingsPanel(dialog, 'alerts');
   await expect(dialog.locator('[data-alert-settings-form]')).toBeVisible();
 
-  await dialog.locator('[data-settings-tab="maintenance"]').click();
+  await selectSettingsCategory(dialog, 'maintenance');
   await expectVisibleSettingsPanel(dialog, 'maintenance');
   await expect(dialog.locator('[data-maintenance-version]')).not.toHaveText('尚未检查');
   await expect(dialog.locator('[data-maintenance-database]')).toHaveText('正常');
   await expect(dialog.locator('[data-maintenance-backup]')).toHaveText('尚未生成');
 
-  await dialog.locator('[data-settings-tab="lab"]').click();
+  await selectSettingsCategory(dialog, 'lab');
   await expectVisibleSettingsPanel(dialog, 'lab');
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
   const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
@@ -904,10 +985,10 @@ test('普通成员打开系统设置时只显示个人账号面板', async ({ pa
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   const dialog = await openSystemSettings(page, testInfo);
   await expectVisibleSettingsPanel(dialog, 'account');
-  await expect(dialog.locator('[data-settings-tab="lab"]')).toBeHidden();
-  await expect(dialog.locator('[data-settings-tab="groups"]')).toBeHidden();
-  await expect(dialog.locator('[data-settings-tab="alerts"]')).toBeHidden();
-  await expect(dialog.locator('[data-settings-tab="maintenance"]')).toBeHidden();
+  await expect(dialog.locator('.settings-tabs')).toBeHidden();
+  await expect(dialog.locator('[data-settings-back]')).toBeHidden();
+  await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', true);
+  await expect(page.locator('[data-open-warehouse-sync]')).toHaveJSProperty('hidden', true);
   const maintenance = await page.request.get(`${baseUrl}/api/admin/maintenance-status`);
   expect(maintenance.status()).toBe(403);
 });
