@@ -38,7 +38,7 @@ export function validateStorageContext(context, { candidateTenantId } = {}) {
     tenantId: textField(context.tenantId, 'tenantId'),
     actorUserId: textField(context.actorUserId, 'actorUserId'),
     requestId: textField(context.requestId, 'requestId', { uuid: true }),
-    sourceIp: context.sourceIp == null ? '' : textField(String(context.sourceIp), 'sourceIp'),
+    sourceIp: context.sourceIp == null || context.sourceIp === '' ? '' : textField(String(context.sourceIp), 'sourceIp'),
     supportGrantId: context.supportGrantId == null ? null : textField(String(context.supportGrantId), 'supportGrantId'),
     authMode: context.authMode == null ? 'fine' : textField(String(context.authMode), 'authMode'),
     actorRole: context.actorRole == null ? 'member' : textField(String(context.actorRole), 'actorRole'),

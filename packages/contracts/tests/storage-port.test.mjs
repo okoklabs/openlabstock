@@ -24,6 +24,14 @@ test('storage context requires tenant, actor, and request identity', () => {
   }
 });
 
+test('a resolved context without a source IP can be validated again by storage commands', () => {
+  const { sourceIp, ...request } = context();
+  const resolved = validateStorageContext(request);
+  assert.equal(resolved.sourceIp, '');
+  assert.deepEqual(validateStorageContext(resolved), resolved);
+  assert.throws(() => validateStorageContext({ ...resolved, sourceIp: 'bad\nip' }), StorageContextError);
+});
+
 test('candidate tenant cannot override the server-resolved tenant', () => {
   assert.throws(() => validateStorageContext(context(), { candidateTenantId: 'team-b' }), (error) => {
     assert.equal(error.code, 'TENANT_CONTEXT_MISMATCH');
