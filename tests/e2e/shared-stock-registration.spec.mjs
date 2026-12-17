@@ -1,7 +1,12 @@
 import { expect, test } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
-const workspaceUrl = 'https://stock-regression.okklab.com';
+import { createBuildInfo } from '../../src/server/build-info.mjs';
+
+const workspaceUrl = 'https://stock-regression.example.test';
+const hosted = createBuildInfo({ deploymentMode: 'hosted', authMode: 'fine', storageMode: 'postgres',
+  capabilities: { backupRestore: false } });
+const local = createBuildInfo({ capabilities: { warehouseTerminal: true, warehouseSync: false } });
 const existingMaterial = {
   id: '98adcc6f-21e0-4be6-bf72-fca503d0f7f4',
   name: '无菌移液管',
@@ -22,7 +27,7 @@ const existingMaterial = {
 test.use({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai' });
 
 // Serve the real build while isolating the shared API from any deployed workspace.
-async function openSharedRegistration(page, { role, materials = [] }) {
+async function serveWorkspace(page, { role = 'member', materials = [], build = hosted, signedIn = true, owner = false, warehouseSettings }) {
   const user = {
     id: '6af51843-e527-4dee-9e03-11aa91f54b33',
     username: 'stock-regression',
@@ -33,9 +38,12 @@ async function openSharedRegistration(page, { role, materials = [] }) {
     tagIds: [],
     active: true,
     lastLoginAt: null,
-    isOwner: false,
+    isOwner: owner,
+    accountManagedBy: owner && build === hosted ? 'fine' : 'local',
   };
   const bootstrap = {
+    build,
+    warehouseSettings,
     version: 'test',
     user,
     settings: {
@@ -73,7 +81,11 @@ async function openSharedRegistration(page, { role, materials = [] }) {
     const url = new URL(request.url());
     if (url.origin !== workspaceUrl) return route.abort();
     if (request.method() === 'GET' && url.pathname === '/api/bootstrap') {
+      if (!signedIn) return route.fulfill({ status: 401, json: {} });
       return route.fulfill({ json: bootstrap });
+    }
+    if (url.pathname === '/api/public-settings') {
+      return route.fulfill({ json: { build, version: 'test', settings: { ...bootstrap.settings, loginUsername: 'local-owner' } } });
     }
     if (request.method() === 'POST' && url.pathname === '/api/transactions') {
       writes.push({ body: request.postDataJSON(), requestId: request.headers()['x-request-id'] });
@@ -87,6 +99,55 @@ async function openSharedRegistration(page, { role, materials = [] }) {
   });
 
   await page.goto(workspaceUrl);
+  return writes;
+}
+
+for (const build of [hosted, local]) {
+  test(`同域名按服务配置显示登录方式：${build.deployment.mode}`, async ({ page }) => {
+    await serveWorkspace(page, { build, signedIn: false });
+    await expect(page.locator('body')).toHaveClass(/auth-login/);
+    await expect(page.locator('#login-username')).toBeVisible();
+    await expect(page.locator('#login-username')).toHaveValue(build === hosted ? '' : 'local-owner');
+    await expect(page.locator('[data-fine-login-link]')).toBeVisible({ visible: build === hosted });
+  });
+}
+
+for (const signedIn of [true, false]) {
+  test(`无效配置只允许重新加载：${signedIn ? '工作台' : '登录页'}`, async ({ page }) => {
+    await serveWorkspace(page, { build: null, signedIn });
+    await expect(page.locator('.startup-status.slow')).toContainText('工作台配置');
+    await expect(page.locator('[data-retry-startup]')).toBeVisible();
+    await expect(page.locator('#login-username')).toBeHidden();
+    await expect(page.locator('[data-open-warehouse]')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
+
+test('首次连接前保留仓库同步入口，登记入口仍受终端能力控制', async ({ page }) => {
+  await serveWorkspace(page, { build: local, role: 'admin', owner: true, warehouseSettings: 'terminal' });
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  for (const selector of ['[data-open-warehouse]', '[data-open-warehouse-sync]']) {
+    await expect(page.locator(selector)).toHaveJSProperty('hidden', false);
+  }
+  await expect(page.locator('.database-backup-panel')).toHaveCount(1);
+});
+
+test('托管所有者不展示本机工具，切换账号后重新核对会话', async ({ page }) => {
+  await serveWorkspace(page, { role: 'admin', owner: true });
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  await expect(page.locator('.database-backup-panel')).toHaveCount(0);
+  await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', true);
+  const reload = page.waitForRequest(request => request.isNavigationRequest());
+  await page.evaluate(() => {
+    document.cookie = 'okk_lab_owner_session_change=changed; path=/';
+    window.dispatchEvent(new Event('focus'));
+  });
+  await reload;
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+});
+
+async function openSharedRegistration(page, options) {
+  const writes = await serveWorkspace(page, options);
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   await expect(page.locator('html')).toHaveAttribute('data-team-workspace', '');
   await page.locator('[data-view="dashboard"] [data-open-modal="in"]').click();

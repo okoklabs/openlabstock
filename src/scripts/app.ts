@@ -13,8 +13,20 @@ import {
   materialIdPattern,
 } from './material-qr.mjs';
 
-const isTeamWorkspace = isSharedWorkspaceHost();
-if (isTeamWorkspace) {
+import { resolveWorkspaceProfile } from './workspace-profile.mjs';
+
+let workspaceProfile: ReturnType<typeof resolveWorkspaceProfile> | undefined;
+let isTeamWorkspace = false;
+function applyWorkspaceProfile(build: unknown) {
+  const profile = resolveWorkspaceProfile(build);
+  if (workspaceProfile && profile.hosted !== workspaceProfile.hosted) {
+    throw new Error('工作台的登录方式已变更，请重新加载。');
+  }
+  workspaceProfile = profile;
+  if (!profile.hosted || isTeamWorkspace) return;
+  isTeamWorkspace = true;
+  initializeTeamDrawer();
+  monitorOwnerSession();
   document.documentElement.setAttribute('data-team-workspace', '');
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#edefe6');
   const scanActionLabel = '扫码';
@@ -65,7 +77,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = { build: unknown; warehouseSettings?: WarehouseSettingsMode; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -3810,10 +3822,6 @@ function showLogin(message = '', { notice = '', username = '' } = {}) {
   else if (!isTeamWorkspace || message) usernameInput?.focus();
 }
 
-function isSharedWorkspaceHost() {
-  const hostname = window.location.hostname.toLowerCase();
-  return hostname.endsWith('.okklab.com') && hostname !== 'www.okklab.com';
-}
 
 function fineLoginUrl() {
   return `/auth/fine/start?next=${encodeURIComponent(window.location.href)}`;
@@ -3841,9 +3849,10 @@ function verifyOwnerWorkspace() {
 async function loadBootstrap() {
   cancelTransactionLoad();
   const generation = ++bootstrapGeneration;
-  const requestedNotice = isTeamWorkspace ? readOwnerSessionNotice() : '';
+  const requestedNotice = readOwnerSessionNotice();
   const nextState = await api<Bootstrap>('/api/bootstrap');
   if (generation !== bootstrapGeneration) return;
+  applyWorkspaceProfile(nextState.build);
   if (isTeamWorkspace && nextState.user.accountManagedBy === 'fine') {
     ownerSessionNotice = requestedNotice;
     if (ownerSessionNotice !== readOwnerSessionNotice()) {
@@ -3875,34 +3884,39 @@ async function loadBootstrap() {
 }
 
 async function initialize() {
-  // Standalone login pages can load public branding. Team branding comes
-  // from the authenticated workspace bootstrap.
-  const settingsRequest = isTeamWorkspace
-    ? undefined
-    : api<{ settings: LabSettings; version: string }>('/api/public-settings')
-        .then((result) => {
-          if (state) return;
-          renderBranding(result.settings);
-          renderVersion(result.version);
-          const usernameInput = $<HTMLInputElement>('#login-username');
-          const usernameHint = $('[data-login-username-hint]');
-          const usernameLabel = $('[data-login-username]');
-          if (result.settings.loginUsername && usernameInput && usernameHint && usernameLabel) {
-            usernameInput.value = result.settings.loginUsername;
-            usernameLabel.textContent = result.settings.loginUsername;
-            usernameHint.removeAttribute('hidden');
-          }
-        })
-        .catch(() => undefined);
   try {
-    await loadBootstrap();
+    try {
+      await loadBootstrap();
+      return;
+    } catch (error) {
+      if ((error as { status?: number }).status !== 401) throw error;
+    }
+    const result = await api<{ build: unknown; settings: LabSettings; version: string }>('/api/public-settings');
+    applyWorkspaceProfile(result.build);
+    if (!isTeamWorkspace) {
+      renderBranding(result.settings);
+      renderVersion(result.version);
+      const usernameInput = $<HTMLInputElement>('#login-username');
+      const usernameHint = $('[data-login-username-hint]');
+      const usernameLabel = $('[data-login-username]');
+      if (result.settings.loginUsername && usernameInput && usernameHint && usernameLabel) {
+        usernameInput.value = result.settings.loginUsername;
+        usernameLabel.textContent = result.settings.loginUsername;
+        usernameHint.removeAttribute('hidden');
+      }
+    }
+    showLogin();
   } catch (error) {
-    await settingsRequest;
-    showLogin((error as { status?: number }).status && (error as { status?: number }).status !== 401 ? (error as Error).message : '');
+    window.clearTimeout(workspaceSlowTimer);
+    document.body.classList.add('startup-slow');
+    $('.startup-title')!.textContent = '无法打开工作台';
+    $('.startup-status.slow')!.textContent = error instanceof TypeError || !(error instanceof Error)
+      ? '请检查网络和服务器连接后重试。' : error.message;
+    $('[data-startup-loader] .m3-linear-progress')?.setAttribute('hidden', '');
   }
 }
 
-if (isTeamWorkspace) {
+function initializeTeamDrawer() {
   updateNavSelection('dashboard');
   setMobileDrawer(false);
   drawerScrim?.setAttribute('tabindex', '-1');
@@ -5076,7 +5090,7 @@ function selectOrganizationSettingsPanel(view: OrganizationSettingsView) {
 
 type SettingsPanel = 'lab' | 'groups' | 'alerts' | 'account' | 'data' | 'maintenance';
 type WarehouseSettingsMode = 'terminal' | 'receiver';
-const warehouseSettingsMode = () => (state as (Bootstrap & { warehouseSettings?: WarehouseSettingsMode }) | null)?.warehouseSettings;
+const warehouseSettingsMode = () => state?.warehouseSettings;
 let activeSettingsPanel: SettingsPanel = 'lab';
 let showSettingsList = false;
 const settingsTabs = $('.settings-tabs')!;
@@ -5086,7 +5100,7 @@ const settingsButtons = $$<HTMLButtonElement>('[data-settings-tab]', settingsTab
 
 function selectSettingsPanel(panel: SettingsPanel) {
   const isManager = Boolean(state && canManageMembers(state.user));
-  const canManageBackup = Boolean(state?.user.isOwner) && !isTeamWorkspace;
+  const canManageBackup = Boolean(state?.user.isOwner && workspaceProfile?.backupRestore);
   const panelAccess: Record<SettingsPanel, boolean> = {
     lab: isManager,
     groups: isManager,
@@ -5403,7 +5417,7 @@ function ensureAlertSettingsPanel() {
 }
 
 function ensureDatabaseBackupPanel() {
-  if (isTeamWorkspace) return;
+  if (!workspaceProfile?.backupRestore) return;
   const accountPanel = $('[data-settings-panel="account"]');
   if (!accountPanel || databaseBackupPanel) return;
   let databaseSettingsPanel = $('[data-settings-panel="data"]');
@@ -5657,7 +5671,7 @@ function syncSettingsPanels() {
   ensureDatabaseBackupPanel();
   ensureMaintenanceStatusPanel();
   const mode = warehouseSettingsMode();
-  $('[data-open-warehouse]')!.hidden = mode !== 'terminal';
+  $('[data-open-warehouse]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal;
   $('[data-open-warehouse-sync]')!.hidden = !mode;
   if (mode) ensureWarehouseSyncModal();
   else if (warehouseSyncModal?.classList.contains('open')) closeModals();
@@ -6593,7 +6607,7 @@ enhanceM3Selects();
 enhanceM3Autocompletes();
 beginWorkspaceLoading();
 $<HTMLButtonElement>('[data-retry-startup]')?.addEventListener('click', () => window.location.reload());
-if (isTeamWorkspace) {
+function monitorOwnerSession() {
   window.setInterval(verifyOwnerWorkspace, 1000);
   window.addEventListener('focus', verifyOwnerWorkspace);
   document.addEventListener('visibilitychange', verifyOwnerWorkspace);
