@@ -66,9 +66,9 @@ async function login(username, password, origin = baseUrl) {
   return session;
 }
 
-async function startServer(origin, serverDataDir = dataDir, extraEnv = {}) {
+async function startServer(origin, serverDataDir = dataDir, extraEnv = {}, nodeArgs = []) {
   const port = new URL(origin).port;
-  const processHandle = spawn(process.execPath, ['server.mjs'], {
+  const processHandle = spawn(process.execPath, [...nodeArgs, 'server.mjs'], {
     cwd: rootDir,
     env: {
       ...process.env,
@@ -115,6 +115,35 @@ async function stopServer(processHandle) {
   processHandle.kill();
   await exited;
 }
+
+test('团队工作台在登录前后使用同一托管配置，只为授权接收端显示配对', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-profile-'));
+  let instance;
+  t.after(async () => {
+    await stopServer(instance);
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  instance = await startServer(origin, dir, {}, ['--import', './tests/fixtures/profile-runtime.mjs']);
+  const health = await request('/api/health', { origin });
+  const settings = await request('/api/public-settings', { origin });
+  assert.equal(settings.response.status, 200);
+  assert.equal(settings.response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(Object.keys(settings.payload).sort(), ['build', 'settings', 'version']);
+  assert.deepEqual(settings.payload.build, health.payload.build);
+  assert.deepEqual(health.payload.build.deployment, { mode: 'hosted', auth: 'fine', storage: 'postgres' });
+  assert.equal(health.payload.build.capabilities.backupRestore, false);
+  assert.equal(health.payload.build.capabilities.warehouseTerminal, false);
+  assert.equal((await request('/api/bootstrap', { origin })).response.status, 401);
+  for (const role of ['member', 'receiver']) {
+    const { payload, response } = await request('/api/bootstrap', { origin, requestHeaders: { 'x-test-role': role } });
+    assert.equal(response.status, 200);
+    assert.equal(payload.version, expectedVersion);
+    assert.deepEqual(payload.build.deployment, health.payload.build.deployment);
+    assert.equal(payload.build.capabilities.warehouseSync, role === 'receiver');
+    assert.equal(payload.warehouseSettings, role === 'receiver' ? 'receiver' : undefined);
+  }
+});
 
 async function runNodeScript(script, env = {}) {
   const processHandle = spawn(process.execPath, [script], {

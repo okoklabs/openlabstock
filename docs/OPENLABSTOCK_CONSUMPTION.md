@@ -96,7 +96,7 @@ OpenLabStock PR
 - `/api/health` 等接口提供构建来源字段。公开预览 `20261214-r1` 已从标签提交 `bc75c5a13b03f734811f216a2372ab389e9c8a27` 构建；GitHub Actions 的生产包、Windows 便携版、安装器和发布任务均成功。未嵌入来源的本地开发构建仍可能没有 `sourceCommit`。托管版本提升仍需在目标环境独立验收。
 - `packages/core` 目前承载一部分领域规则与用例，`packages/contracts` 承载存储/分页/仓库同步契约；这不是完整的应用服务层。`server.mjs` 仍集中大量 HTTP 路由和库存事务编排。
 - `src/storage/open.mjs` 仅在测试或显式注入 PostgreSQL adapter 时允许选择 PostgreSQL；公开发行物不含该 adapter。当前公共仓库没有可运行的 PostgreSQL SaaS 存储层、租户控制面或共享租户容量测试。
-- 仓库同步协议已经在公共 SQLite/登记机侧实现；OKK 托管接收端仍需在私有 PostgreSQL 组合根实现并通过相同协议测试。
+- 公共 SQLite 和登记机使用同一套仓库同步协议。托管接收端独立验收；登录后由服务端通过 `warehouseSettings: receiver` 指示配对管理入口，公开配置不披露团队、成员或配对状态。
 - 工作台从 `/api/bootstrap` 读取 `build`，未登录（401）时从 `/api/public-settings` 读取同一契约。两者都必须提供 `format: 1`、`product: openlabstock`、`deployment` 和布尔能力 `capabilities.warehouseTerminal`、`capabilities.backupRestore`。仅接受 `self-hosted/local/sqlite` 和 `hosted/fine/postgres` 两种组合，登录入口与团队样式按组合选择，不再从域名推断。缺失或矛盾时提示重新加载，不回退到本地登录。托管端升级时先提供这两个接口，再切换工作台资源。
 - 本机备份限自托管所有者；仓库登记还要求服务端返回 `warehouseSettings: terminal`。配对管理由 `warehouseSettings` 决定，首次配对时 `warehouseSync` 仍可能为 `false`。这些显示规则不替代服务端授权。
 
