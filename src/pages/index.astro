@@ -1,5 +1,6 @@
 ---
 import {
+  Activity,
   AlertTriangle,
   Archive,
   ArrowDownToLine,
@@ -11,6 +12,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   ClipboardList,
+  Database,
   Download,
   FileSpreadsheet,
   History,
@@ -26,6 +28,7 @@ import {
   Plus,
   Printer,
   QrCode,
+  RefreshCw,
   RotateCcw,
   RotateCcwKey,
   Search,
@@ -551,29 +554,42 @@ import '../styles/team-workspace.css';
       .material-qr-action > div { min-width: 0; }
       .material-qr-action h3 { margin: 0; font-size: 12px; }
       .material-qr-action p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
-      .settings-modal { width: min(620px, 100%); }
-      .settings-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 22px; }
-      .settings-tabs.manager-view { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-      .settings-tabs.owner-view { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-      .settings-tabs.warehouse-settings-tabs { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+      .settings-modal { width: min(840px, 100%); }
+      .settings-modal.member-only, .warehouse-sync-modal { width: min(620px, 100%); }
+      .settings-modal .modal-header { align-items: center; gap: 12px; padding: 12px 18px 12px 24px; }
+      .settings-modal .modal-header h2 { flex: 1; }
+      .settings-layout { display: grid; min-height: 0; grid-template-columns: 190px minmax(0, 1fr); height: min(540px, 68dvh); }
+      .member-only .settings-layout { grid-template-columns: minmax(0, 1fr); height: auto; }
+      .settings-tabs { display: flex; flex-direction: column; gap: 4px; padding: 20px 16px 24px 20px; border-right: 1px solid var(--line); overflow-y: auto; overscroll-behavior: contain; }
+      .settings-tabs .segment.active { background: var(--primary-soft); color: var(--primary-deep); box-shadow: none; }
+      .settings-tabs .segment { flex: none; justify-content: flex-start; gap: 12px; padding: 0 14px; font-size: 14px; }
+      .settings-tabs .settings-chevron { display: none; margin-left: auto; }
+      .settings-content { min-height: 0; min-width: 0; overscroll-behavior: contain; }
+      a.nav-item { text-decoration: none; }
       .warehouse-settings-status { min-height: 1.5em; overflow-wrap: anywhere; }
       .warehouse-settings-status:empty { display: none; }
-      .warehouse-settings-entry:not([hidden]) { margin-block: 0.75rem 1rem; }
       .warehouse-settings-connection > summary { cursor: pointer; padding-block: 0.625rem; font-weight: 600; }
       .warehouse-settings-connection > .modal-footer:empty { display: none; }
-      [data-settings-panel="warehouse"] [hidden] { display: none; }
-      .settings-tabs.member-only { grid-template-columns: 1fr; }
+      .warehouse-sync-modal [hidden], .settings-modal [hidden] { display: none; }
       .settings-panel[hidden] { display: none; }
       .settings-section-heading { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
       .settings-section-icon { width: 40px; height: 40px; flex: 0 0 40px; display: grid; place-items: center; border-radius: 12px; color: var(--primary-deep); background: var(--primary-soft); }
       .settings-section-heading h3 { margin: 1px 0 4px; font-size: 15px; }
-      .settings-section-heading p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
-      .brand-upload { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 14px; margin-top: 14px; }
+      .settings-section-heading p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+      @media (min-width: 761px) {
+        [data-settings-panel="lab"], [data-lab-settings-form] { display: flex; flex-direction: column; }
+        [data-settings-panel="lab"] { min-height: 100%; }
+        [data-lab-settings-form] { flex: 1; }
+        [data-lab-settings-form] .modal-footer { margin-top: auto; }
+      }
+      .brand-upload { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 8px 14px; margin-top: 20px; }
+      .brand-upload-preview { grid-row: span 2; }
       .brand-upload-preview { width: 64px; height: 64px; display: grid; place-items: center; overflow: hidden; border-radius: 16px; color: white; background: var(--primary); box-shadow: var(--shadow-1); }
       .brand-upload-preview img { width: 100%; height: 100%; object-fit: cover; }
       .brand-upload-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
       .brand-upload-actions input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-      .brand-upload-actions p { width: 100%; margin: 0; color: var(--muted); font-size: 10px; }
+      .brand-upload-actions input:focus-visible + label { outline: 2px solid var(--primary); outline-offset: 2px; }
+      .brand-upload > p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
       .alert-preference-list { display: grid; gap: 10px; }
       .alert-preference { min-height: 66px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); cursor: pointer; }
       .alert-preference > span:first-child { min-width: 0; display: grid; gap: 4px; }
@@ -1115,8 +1131,12 @@ import '../styles/team-workspace.css';
         .field.full { grid-column: auto; }
         .new-material-fields { grid-template-columns: 1fr; }
         .new-material-fields > p { grid-column: auto; }
-        .brand-upload { grid-template-columns: 54px minmax(0, 1fr); }
-        .brand-upload-preview { width: 54px; height: 54px; border-radius: 14px; }
+        .settings-modal .modal-header { padding: 10px 14px; }
+        [data-settings-panel="lab"] .settings-section-heading h3 { display: none; }
+        .brand-upload { grid-template-columns: 54px minmax(0, 1fr); column-gap: 12px; }
+        .brand-upload-preview { grid-row: auto; width: 54px; height: 54px; border-radius: 14px; }
+        .brand-upload-actions .button { min-height: 44px; padding-inline: 10px; gap: 6px; font-size: 14px; }
+        .brand-upload > p { grid-column: 1 / -1; }
         .settings-list-scroll { max-height: min(224px, 28dvh); }
         .group-row { grid-template-columns: minmax(0, 1fr); }
         .group-row-actions { justify-content: flex-end; }
@@ -1125,10 +1145,10 @@ import '../styles/team-workspace.css';
         .tag-row { grid-template-columns: minmax(0, 1fr) auto; }
         .tag-row-main { grid-template-columns: minmax(0, 1fr); gap: 2px; }
         .tag-row small { padding-left: 10px; }
-        .settings-tabs, .settings-tabs.manager-view, .settings-tabs.owner-view { display: flex; grid-template-columns: none; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-        .settings-tabs::-webkit-scrollbar { display: none; }
-        .settings-tabs .segment { min-width: 116px; flex: 0 0 116px; padding-inline: 12px; white-space: nowrap; }
-        .settings-tabs.member-only .segment { min-width: 100%; flex-basis: 100%; }
+        .settings-layout { grid-template-columns: minmax(0, 1fr); height: auto; }
+        .settings-tabs { border: 0; padding: 0 16px calc(20px + env(safe-area-inset-bottom)); gap: 0; }
+        .settings-tabs .segment { height: 52px; border-radius: 8px; }
+        .settings-tabs .settings-chevron { display: block; }
         .modal-backdrop { top: var(--mobile-viewport-offset-top, 0px); right: 0; bottom: auto; left: 0; height: var(--mobile-viewport-height, 100dvh); padding: max(10px, env(safe-area-inset-top)) 10px max(10px, env(safe-area-inset-bottom)); align-items: flex-end; overflow: hidden; touch-action: none; }
         .modal { max-height: 100%; border-radius: 24px; }
         :root[data-team-workspace] body.modal-open .toast {
@@ -1240,7 +1260,7 @@ import '../styles/team-workspace.css';
       .directory-person-name span, .directory-person-admin-meta, .member-tag, .directory-person p,
       .m3-select-option, .m3-autocomplete-option strong, .m3-autocomplete-option small,
       .modal-header p, .field label, .field-hint, .new-material-fields > p,
-      .settings-section-heading p, .brand-upload-actions p, .organization-settings-tab-count,
+      .settings-section-heading p, .organization-settings-tab-count,
       .settings-subheading p, .tag-row small, .tag-picker-empty, .tag-choice span,
       .group-row small, .current-stock-note, .material-lifecycle p, .settings-account small,
       .import-drop span, .import-warning, .notification-item small, .login-error,
@@ -1350,10 +1370,15 @@ import '../styles/team-workspace.css';
           <button class="nav-item active" type="button" data-view-target="dashboard"><LayoutDashboard size={17} />总览</button>
           <button class="nav-item" type="button" data-view-target="inventory"><Package size={17} />库存管理<span class="nav-badge" data-low-stock-count>0</span></button>
           <button class="nav-item" type="button" data-view-target="transactions"><ClipboardList size={17} />库存活动</button>
-          <button class="nav-item" type="button" data-view-target="members"><Users size={17} />成员管理</button>
+          <a class="nav-item" href="/warehouse/" data-open-warehouse title="供成员在仓库共用电脑上轮流登记出入库" hidden><ScanLine size={17} />仓库登记</a>
+            <button class="nav-item" type="button" data-view-target="members"><Users size={17} />成员管理</button>
         </nav>
         <div class="nav-label" style="margin-top:24px">系统</div>
-        <nav class="nav"><button class="nav-item" type="button" data-view-target="audit" data-system-admin-only><History size={17} />系统审计</button><button class="nav-item" type="button" data-open-settings><Settings size={17} />系统设置</button></nav>
+          <nav class="nav">
+            <button class="nav-item" type="button" data-view-target="audit" data-system-admin-only><History size={17} />系统审计</button>
+            <button class="nav-item" type="button" data-open-warehouse-sync hidden><RefreshCw size={17} />仓库同步</button>
+            <button class="nav-item" type="button" data-open-settings><Settings size={17} />系统设置</button>
+          </nav>
         <div class="sidebar-spacer"></div>
         <div class="sidebar-note"><strong>库存提醒</strong><span data-sidebar-stock-note>正在读取库存状态。</span></div>
         <div class="sidebar-version" title="当前系统版本">版本 <span data-app-version>正在读取</span></div>
@@ -1524,7 +1549,77 @@ import '../styles/team-workspace.css';
 
     <div class="modal-backdrop" data-modal="inventory-operation"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="inventory-operation-title"><div class="modal-header"><div><h2 id="inventory-operation-title" data-inventory-operation-title>登记使用</h2><p data-inventory-operation-subtitle>记录使用，不改变当前库存数量</p></div><button class="icon-button" type="button" data-close-inventory-operation title="关闭"><X size={18} /></button></div><div class="modal-body"><div class="operation-source" data-operation-source><strong>库存明细</strong><span>请选择操作</span></div><form data-inventory-operation-form><div class="form-grid"><div class="field full" data-operation-type-field><label for="inventory-operation-type">维护操作</label><select id="inventory-operation-type" required><option value="state_change">变更状态</option></select></div><div class="field"><label for="inventory-operation-quantity">数量</label><input id="inventory-operation-quantity" type="number" min="0.000001" step="any" value="1" required /></div><div class="field" data-operation-status-field><label for="inventory-operation-status">目标状态</label><select id="inventory-operation-status"></select></div><div class="field" data-operation-access-field><label for="inventory-operation-access">目标使用范围</label><select id="inventory-operation-access"><option value="shared">开放使用</option><option value="user">成员自用</option></select></div><div class="field" data-operation-owner-field hidden><label for="inventory-operation-owner">自用成员</label><select id="inventory-operation-owner"></select></div><div class="field" data-operation-position-field><label for="inventory-operation-position" data-operation-position-label>格位 / 单件编号</label><input id="inventory-operation-position" maxlength="40" placeholder="例如：2-3" /><span class="field-hint" data-operation-position-hint></span></div><div class="field" data-operation-context-field><label for="inventory-operation-counterparty" data-operation-counterparty-label>用途 / 实验项目</label><input id="inventory-operation-counterparty" maxlength="120" placeholder="例如：项目名称" /><span class="field-hint" data-operation-context-hint></span></div><div class="field" data-operation-date-field><label for="inventory-operation-date">发生时间</label><input id="inventory-operation-date" type="datetime-local" /></div><div class="field full"><label for="inventory-operation-note">备注</label><textarea id="inventory-operation-note" maxlength="500"></textarea></div></div><div class="modal-footer"><button class="button" type="button" data-close-inventory-operation>取消</button><button class="button primary" type="submit"><Check size={15} /><span data-inventory-operation-submit-label>保存使用登记</span></button></div></form></div></section></div>
 
-    <div class="modal-backdrop" data-modal="settings"><section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div class="modal-header"><div><h2 id="settings-title">系统设置</h2><p data-settings-subtitle>管理实验室、组织、标签与当前账号安全</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div><div class="modal-body"><div class="segmented settings-tabs" role="tablist" aria-label="设置分类"><button class="segment active" type="button" role="tab" aria-selected="true" data-settings-tab="lab"><Building2 size={15} />实验室信息</button><button class="segment" type="button" role="tab" aria-selected="false" data-settings-tab="groups"><Users size={15} />组织与标签</button><button class="segment" type="button" role="tab" aria-selected="false" data-settings-tab="account"><ShieldCheck size={15} />账号安全</button></div><div data-settings-panel="lab"><div class="settings-section-heading"><span class="settings-section-icon"><Building2 size={19} /></span><div><h3>实验室与品牌</h3><p>用于工作台内的组织标识，仅系统管理员可以修改。</p></div></div><form data-lab-settings-form><div class="form-grid"><div class="field full"><label for="settings-app-name">左上角显示名称</label><input id="settings-app-name" maxlength="30" placeholder="OpenLabStock" required /><span class="field-hint">建议使用简短名称，避免在侧栏中截断</span></div><div class="field full"><label for="settings-lab-name">实验室名称</label><input id="settings-lab-name" maxlength="100" autocomplete="organization" required /></div></div><div class="brand-upload"><span class="brand-upload-preview"><img src="/icons/openlabstock-512-v1.png" data-brand-preview-default alt="默认图标预览" width="25" height="25" /><img data-brand-preview-image alt="图标预览" hidden /></span><div class="brand-upload-actions"><label class="button" for="settings-brand-file"><Upload size={15} />选择自定义图标</label><input id="settings-brand-file" type="file" accept="image/png,image/jpeg,image/webp" /><button class="button" type="button" data-remove-brand><Trash2 size={15} />恢复默认</button><p>支持 PNG、JPG、WebP，建议使用正方形图片，最大 512 KB。</p></div></div><div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit"><Check size={15} />保存实验室信息</button></div></form></div><div data-settings-panel="groups" hidden><div class="settings-section-heading"><span class="settings-section-icon"><Tags size={19} /></span><div><h3>组织与标签</h3><p>组织分组用于唯一归属和消耗核算；标签用于可多选职责和成员检索。</p></div></div><section class="organization-settings-section"><div class="settings-subheading"><h4>组织分组</h4><p>适用于课题组、公共平台等内部组织。每位成员只能属于一个分组，所有分组共享同一库存。</p></div><div class="group-list" data-groups-settings-list></div><form class="add-group-form" data-add-group-form><div class="field"><label for="new-group-name">新组织分组</label><input id="new-group-name" maxlength="40" placeholder="例如：课题组 A" required /></div><button class="button primary" type="submit"><Plus size={15} />添加分组</button></form></section><section class="organization-settings-section"><div class="settings-subheading"><h4>成员标签</h4><p>适用于采购负责人、危化品、光刻等交叉职责，可为一人选择多个；不参与库存消耗相加。</p></div><div class="tag-list" data-tags-settings-list></div><form class="add-tag-form" data-add-tag-form><div class="field"><label for="new-tag-name">新成员标签</label><input id="new-tag-name" maxlength="24" placeholder="例如：采购负责人" required /></div><button class="button tonal" type="submit"><Plus size={15} />添加标签</button></form></section></div><div data-settings-panel="account" hidden><div class="settings-section-heading"><span class="settings-section-icon"><ShieldCheck size={19} /></span><div><h3>我的资料与账号安全</h3><p data-team-account-description>你可以更新显示信息。修改密码后，其他设备需要重新登录。</p><p data-fine-account-description hidden>请在 OKK 账号中心管理显示名称和密码。</p></div></div><div class="settings-account"><span class="avatar" data-settings-account-avatar>员</span><span><strong data-settings-account-name>当前用户</strong><small data-settings-account-meta>登录账号</small></span></div><div class="modal-footer" data-fine-account-action hidden><a class="button primary" href="https://id.okkfine.com/auth/fine/account">前往 OKK 账号中心</a></div><form data-profile-form><div class="form-grid"><div class="field full"><label for="profile-name">显示姓名</label><input id="profile-name" maxlength="40" required /></div><div class="field full" data-profile-group-field hidden><label for="profile-group">所属组织分组</label><select id="profile-group" data-group-select></select><span class="field-hint">系统管理员可维护自己的组织归属；变更只影响之后登记的流水。</span></div><div class="field full"><label for="profile-note">成员备注（选填）</label><textarea id="profile-note" maxlength="300" placeholder="例如：负责光刻耗材；联系方式或值班安排"></textarea><span class="field-hint">启用账号的成员都能在成员目录看到这段内容。</span></div><div class="field full"><label>我的职责标签（可多选）</label><div class="tag-picker" data-tag-picker="profile"></div><span class="field-hint">可从管理员维护的标签中选择；标签会显示在成员目录。</span></div></div><div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit"><Check size={15} />保存个人资料</button></div></form><form data-password-form><div class="form-grid"><div class="field full"><label for="current-password">当前密码</label><input id="current-password" type="password" autocomplete="current-password" required /></div><div class="field full"><label for="new-password">新密码</label><input id="new-password" type="password" minlength="8" autocomplete="new-password" required /><span class="field-hint">至少 8 位，建议不要与其他网站共用密码</span></div></div><div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit"><Check size={15} />更新密码</button></div></form></div></div></section></div>
+    <div class="modal-backdrop" data-modal="settings">
+      <section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div class="modal-header">
+          <button class="icon-button" type="button" data-settings-back hidden aria-label="返回设置分类"><ChevronLeft size={18} /></button>
+          <h2 id="settings-title">系统设置</h2>
+          <button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button>
+        </div>
+        <div class="settings-layout">
+          <div class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分类">
+            {[
+              { key: 'lab', label: '实验室信息', Icon: Building2 },
+              { key: 'groups', label: '组织与标签', Icon: Users },
+              { key: 'alerts', label: '首页预警', Icon: Bell },
+              { key: 'account', label: '账号安全', Icon: ShieldCheck },
+              { key: 'data', label: '数据管理', Icon: Database },
+              { key: 'maintenance', label: '系统状态', Icon: Activity },
+            ].map(({ key, label, Icon }) => (
+              <button class="segment" type="button" role="tab" id={`settings-tab-${key}`} aria-controls={`settings-panel-${key}`} data-settings-tab={key}>
+                <Icon size={17} />{label}<ChevronRight className="settings-chevron" size={16} />
+              </button>
+            ))}
+          </div>
+          <div class="modal-body settings-content">
+            <div data-settings-panel="lab">
+              <div class="settings-section-heading">
+                <div><h3>实验室信息</h3><p>名称和图标会显示在所有成员的工作台上。</p></div>
+              </div>
+              <form data-lab-settings-form>
+                <div class="form-grid">
+                  <div class="field full">
+                    <label for="settings-app-name">侧栏显示名称</label>
+                    <input id="settings-app-name" maxlength="30" placeholder="OpenLabStock" required />
+                    <span class="field-hint">建议使用简短名称，避免在侧栏中截断</span>
+                  </div>
+                  <div class="field full">
+                    <label for="settings-lab-name">实验室名称</label>
+                    <input id="settings-lab-name" maxlength="100" autocomplete="organization" required />
+                  </div>
+                </div>
+                <div class="brand-upload">
+                  <span class="brand-upload-preview">
+                    <img src="/icons/openlabstock-512-v1.png" data-brand-preview-default alt="默认图标预览" width="25" height="25" />
+                    <img data-brand-preview-image alt="图标预览" hidden />
+                  </span>
+                  <div class="brand-upload-actions">
+                    <input id="settings-brand-file" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="settings-brand-help" />
+                    <label class="button" for="settings-brand-file"><Upload size={16} />选择图标</label>
+                    <button class="button" type="button" data-remove-brand><RotateCcw size={16} />恢复默认</button>
+                  </div>
+                  <p id="settings-brand-help">PNG、JPG 或 WebP，最大 512 KB，建议使用正方形图片。</p>
+                </div>
+                <div class="modal-footer">
+                  <button class="button" type="button" data-close-modal>取消</button>
+                  <button class="button primary" type="submit"><Check size={16} />保存实验室信息</button>
+                </div>
+              </form>
+            </div>
+            <div data-settings-panel="groups" hidden><div class="settings-section-heading"><span class="settings-section-icon"><Tags size={19} /></span><div><h3>组织与标签</h3><p>组织分组用于唯一归属和消耗核算；标签用于可多选职责和成员检索。</p></div></div><section class="organization-settings-section"><div class="settings-subheading"><h4>组织分组</h4><p>适用于课题组、公共平台等内部组织。每位成员只能属于一个分组，所有分组共享同一库存。</p></div><div class="group-list" data-groups-settings-list></div><form class="add-group-form" data-add-group-form><div class="field"><label for="new-group-name">新组织分组</label><input id="new-group-name" maxlength="40" placeholder="例如：课题组 A" required /></div><button class="button primary" type="submit"><Plus size={15} />添加分组</button></form></section><section class="organization-settings-section"><div class="settings-subheading"><h4>成员标签</h4><p>适用于采购负责人、危化品、光刻等交叉职责，可为一人选择多个；不参与库存消耗相加。</p></div><div class="tag-list" data-tags-settings-list></div><form class="add-tag-form" data-add-tag-form><div class="field"><label for="new-tag-name">新成员标签</label><input id="new-tag-name" maxlength="24" placeholder="例如：采购负责人" required /></div><button class="button tonal" type="submit"><Plus size={15} />添加标签</button></form></section></div><div data-settings-panel="account" hidden><div class="settings-section-heading"><span class="settings-section-icon"><ShieldCheck size={19} /></span><div><h3>我的资料与账号安全</h3><p data-team-account-description>你可以更新显示信息。修改密码后，其他设备需要重新登录。</p><p data-fine-account-description hidden>请在 OKK 账号中心管理显示名称和密码。</p></div></div><div class="settings-account"><span class="avatar" data-settings-account-avatar>员</span><span><strong data-settings-account-name>当前用户</strong><small data-settings-account-meta>登录账号</small></span></div><div class="modal-footer" data-fine-account-action hidden><a class="button primary" href="https://id.okkfine.com/auth/fine/account">前往 OKK 账号中心</a></div><form data-profile-form><div class="form-grid"><div class="field full"><label for="profile-name">显示姓名</label><input id="profile-name" maxlength="40" required /></div><div class="field full" data-profile-group-field hidden><label for="profile-group">所属组织分组</label><select id="profile-group" data-group-select></select><span class="field-hint">系统管理员可维护自己的组织归属；变更只影响之后登记的流水。</span></div><div class="field full"><label for="profile-note">成员备注（选填）</label><textarea id="profile-note" maxlength="300" placeholder="例如：负责光刻耗材；联系方式或值班安排"></textarea><span class="field-hint">启用账号的成员都能在成员目录看到这段内容。</span></div><div class="field full"><label>我的职责标签（可多选）</label><div class="tag-picker" data-tag-picker="profile"></div><span class="field-hint">可从管理员维护的标签中选择；标签会显示在成员目录。</span></div></div><div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit"><Check size={15} />保存个人资料</button></div></form><form data-password-form><div class="form-grid"><div class="field full"><label for="current-password">当前密码</label><input id="current-password" type="password" autocomplete="current-password" required /></div><div class="field full"><label for="new-password">新密码</label><input id="new-password" type="password" minlength="8" autocomplete="new-password" required /><span class="field-hint">至少 8 位，建议不要与其他网站共用密码</span></div></div><div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit"><Check size={15} />更新密码</button></div></form></div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="modal-backdrop" data-modal="warehouse-sync">
+      <section class="modal warehouse-sync-modal" role="dialog" aria-modal="true" aria-labelledby="warehouse-sync-title">
+        <div class="modal-header">
+          <h2 id="warehouse-sync-title">仓库同步</h2>
+          <button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button>
+        </div>
+        <div class="modal-body"></div>
+      </section>
+    </div>
 
     <div class="modal-backdrop" data-modal="notifications"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="notifications-title"><div class="modal-header"><div><h2 id="notifications-title">库存通知</h2><p>需要关注的低库存或有效期</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div><div class="modal-body"><div class="notification-list" data-notification-list></div><div class="modal-footer"><button class="button primary" type="button" data-notifications-inventory>查看库存</button></div></div></section></div>
 

@@ -181,6 +181,8 @@ const materialInfoModal = $('[data-modal="material-info"]');
 const inventoryDetailModal = $('[data-modal="inventory-detail"]');
 const inventoryOperationModal = $('[data-modal="inventory-operation"]');
 const settingsModal = $('[data-modal="settings"]');
+const warehouseSyncModal = $('[data-modal="warehouse-sync"]');
+let resetWarehouseSync = () => {};
 const notificationsModal = $('[data-modal="notifications"]');
 const permissionsModal = $('[data-modal="permissions"]');
 const materialGuideModal = $('[data-modal="material-guide"]');
@@ -561,6 +563,7 @@ const switchView = (name = 'dashboard') => {
 
 const closeModals = () => {
   if (settingsModal?.classList.contains('open')) resetDatabaseRestore();
+  if (warehouseSyncModal?.classList.contains('open')) resetWarehouseSync();
   scannedInventoryLink = null;
   const hadOpenModal = Boolean($('.modal-backdrop.open'));
   stopScanner();
@@ -582,7 +585,7 @@ const closeModals = () => {
   inventoryOperationBalance = null;
   inventoryOperationReturnFocus = null;
   pendingInventoryStatusRequest = null;
-  [transactionModal, importModal, memberModal, memberActionModal, materialActionModal, materialInfoModal, inventoryDetailModal, inventoryOperationModal, settingsModal, notificationsModal, permissionsModal, materialGuideModal, scannerModal, materialQrModal, batchLabelModal, correctionModal, auditDetailModal, stocktakeModal, stocktakeCreateModal, stocktakeCountModal, stocktakeCancelModal, confirmModal].forEach((modal) => modal?.classList.remove('open'));
+  [transactionModal, importModal, memberModal, memberActionModal, materialActionModal, materialInfoModal, inventoryDetailModal, inventoryOperationModal, settingsModal, warehouseSyncModal, notificationsModal, permissionsModal, materialGuideModal, scannerModal, materialQrModal, batchLabelModal, correctionModal, auditDetailModal, stocktakeModal, stocktakeCreateModal, stocktakeCountModal, stocktakeCancelModal, confirmModal].forEach((modal) => modal?.classList.remove('open'));
   $('[data-modal="inventory-anomaly-fix"]')?.classList.remove('open');
   document.body.classList.remove('modal-open');
   unlockModalPage();
@@ -662,7 +665,8 @@ const openModal = (modal: Element | null) => {
       }
       return;
     }
-    const target = modal?.querySelector<HTMLElement>('input:not([type="file"]):not([aria-hidden="true"]), textarea, .m3-select-trigger, button:not([data-close-modal])');
+    const target = modal && $$<HTMLElement>('input:not([type="file"]), textarea, .m3-select-trigger, button:not([data-close-modal])', modal)
+      .find((element) => element.tabIndex >= 0 && !element.matches(':disabled, [aria-hidden="true"]') && element.getClientRects().length);
     target?.focus();
   });
 };
@@ -3709,13 +3713,10 @@ function renderApp() {
   if (membersPageDescription) membersPageDescription.textContent = canManageMembers(state.user)
     ? '查看成员目录并管理账号、身份、组织分组和职责标签。'
     : '查找同学负责的耗材范围和联系方式。';
-  const canManageSettings = canManageMembers(state.user);
   const teamOwnerPermissions = $('[data-permission-owner-description]');
   if (isTeamWorkspace && teamOwnerPermissions) {
     teamOwnerPermissions.textContent = '唯一身份。任命和管理系统管理员，拥有完整的系统与库存权限。所有权由平台管理。';
   }
-  const settingsSubtitle = $('[data-settings-subtitle]');
-  if (settingsSubtitle) settingsSubtitle.textContent = canManageSettings ? '管理实验室、组织、首页预警与当前账号资料' : '管理当前账号资料与登录密码';
   syncSettingsPanels();
   const recentHeading = $('[data-recent-heading]');
   const recentDescription = $('[data-recent-description]');
@@ -5073,10 +5074,15 @@ function selectOrganizationSettingsPanel(view: OrganizationSettingsView) {
   });
 }
 
-type SettingsPanel = 'lab' | 'groups' | 'alerts' | 'account' | 'data' | 'maintenance' | 'warehouse';
+type SettingsPanel = 'lab' | 'groups' | 'alerts' | 'account' | 'data' | 'maintenance';
 type WarehouseSettingsMode = 'terminal' | 'receiver';
 const warehouseSettingsMode = () => (state as (Bootstrap & { warehouseSettings?: WarehouseSettingsMode }) | null)?.warehouseSettings;
 let activeSettingsPanel: SettingsPanel = 'lab';
+let showSettingsList = false;
+const settingsTabs = $('.settings-tabs')!;
+const settingsContent = $('.settings-content')!;
+const settingsBack = $('[data-settings-back]')!;
+const settingsButtons = $$<HTMLButtonElement>('[data-settings-tab]', settingsTabs);
 
 function selectSettingsPanel(panel: SettingsPanel) {
   const isManager = Boolean(state && canManageMembers(state.user));
@@ -5088,64 +5094,56 @@ function selectSettingsPanel(panel: SettingsPanel) {
     account: true,
     data: canManageBackup,
     maintenance: isManager,
-    warehouse: Boolean(warehouseSettingsMode()),
   };
   const nextPanel = panelAccess[panel] ? panel : 'account';
   if (activeSettingsPanel === 'data' && nextPanel !== 'data') resetDatabaseRestore();
+  if (nextPanel !== activeSettingsPanel) settingsContent.scrollTop = 0;
   activeSettingsPanel = nextPanel;
-
-  $$<HTMLButtonElement>('[data-settings-tab]').forEach((button) => {
+  const mobile = mobileDrawerMedia.matches;
+  const list = isManager && mobile && showSettingsList;
+  $('.settings-modal')?.classList.toggle('member-only', !isManager);
+  settingsTabs.hidden = !isManager || (mobile && !list);
+  settingsTabs.setAttribute('role', mobile ? 'group' : 'tablist');
+  if (mobile) settingsTabs.removeAttribute('aria-orientation');
+  else settingsTabs.setAttribute('aria-orientation', 'vertical');
+  settingsBack.hidden = !isManager || !mobile || list;
+  settingsContent.hidden = list;
+  const title = $('#settings-title')!;
+  title.textContent = isManager ? '系统设置' : '我的账号';
+  settingsButtons.forEach((button) => {
     const tab = button.dataset.settingsTab as SettingsPanel;
-    const active = tab === activeSettingsPanel;
-    button.classList.toggle('is-hidden', !panelAccess[tab]);
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-selected', String(active));
-    if (tab === 'warehouse') {
-      const label = $('[data-warehouse-tab-label]', button);
-      if (label) label.textContent = warehouseSettingsMode() === 'receiver' ? '仓库同步' : '仓库登记';
+    const active = tab === nextPanel;
+    button.hidden = !panelAccess[tab];
+    button.classList.toggle('active', active && !mobile);
+    button.tabIndex = mobile || active ? 0 : -1;
+    if (mobile) {
+      button.removeAttribute('role');
+      button.removeAttribute('aria-selected');
+      if (isManager && active && !list) title.textContent = button.textContent?.trim() ?? '';
+    } else {
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(active));
     }
   });
-  $$<HTMLElement>('[data-settings-panel]').forEach((content) => {
-    content.hidden = content.dataset.settingsPanel !== activeSettingsPanel;
+  $$('[data-settings-panel]', settingsContent).forEach((content) => {
+    const key = content.dataset.settingsPanel;
+    content.id = `settings-panel-${key}`;
+    content.setAttribute('role', mobile || !isManager ? 'region' : 'tabpanel');
+    content.setAttribute('aria-labelledby', isManager ? `settings-tab-${key}` : 'settings-title');
+    content.hidden = list || key !== nextPanel;
   });
-
-  const tabs = $('.settings-tabs');
-  tabs?.classList.toggle('member-only', !isManager);
-  tabs?.classList.toggle('manager-view', isManager && !canManageBackup);
-  tabs?.classList.toggle('owner-view', canManageBackup);
-  tabs?.classList.toggle('warehouse-settings-tabs', panelAccess.warehouse);
   if (activeSettingsPanel === 'groups') selectOrganizationSettingsPanel(organizationSettingsView);
 }
 
 type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean;
   origin: string | null; lastSyncAt?: string | null };
 
-function ensureWarehouseSettingsPanel() {
-  const account = $('[data-settings-panel="account"]');
-  const tabs = $('.settings-tabs');
-  if (!account || !tabs || $('[data-settings-panel="warehouse"]')) return;
-  const tab = document.createElement('button');
-  tab.type = 'button';
-  tab.className = 'segment is-hidden';
-  tab.dataset.settingsTab = 'warehouse';
-  tab.setAttribute('role', 'tab');
-  tab.setAttribute('aria-selected', 'false');
-  const icon = cloneButtonIcon('[data-open-settings]');
-  if (icon) tab.append(icon);
-  const tabLabel = document.createElement('span');
-  tabLabel.dataset.warehouseTabLabel = '';
-  tabLabel.textContent = '仓库登记';
-  tab.append(tabLabel);
-  tabs.append(tab);
-
-  const panel = document.createElement('div');
-  panel.dataset.settingsPanel = 'warehouse';
-  panel.hidden = true;
+function ensureWarehouseSyncModal() {
+  if (!warehouseSyncModal) return;
+  const panel = $('.modal-body', warehouseSyncModal);
+  if (!panel || panel.querySelector('[data-sync-heading]')) return;
   panel.innerHTML = `
-    <div class="settings-section-heading"><div><h3 data-sync-heading>仓库登记</h3><p data-sync-intro></p></div></div>
-    <div class="warehouse-settings-entry" data-warehouse-entry hidden>
-      <a class="button" href="/warehouse/">打开共享登记</a>
-    </div>
+    <div class="settings-section-heading"><div><h3 data-sync-heading>本机同步</h3><p data-sync-intro></p></div></div>
     <details class="warehouse-settings-connection" data-sync-connection open>
       <summary data-sync-disclosure hidden>连接库存服务器（可选）</summary>
       <p class="field-hint" data-sync-explanation hidden></p>
@@ -5157,10 +5155,8 @@ function ensureWarehouseSettingsPanel() {
       <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
       <div class="modal-footer" data-sync-actions></div>
     </details>`;
-  account.before(panel);
   const heading = $('[data-sync-heading]', panel)!;
   const intro = $('[data-sync-intro]', panel)!;
-  const shared = $('[data-warehouse-entry]', panel)!;
   const connection = $<HTMLDetailsElement>('[data-sync-connection]', panel)!;
   const disclosure = $('[data-sync-disclosure]', panel)!;
   const explanation = $('[data-sync-explanation]', panel)!;
@@ -5171,6 +5167,13 @@ function ensureWarehouseSettingsPanel() {
   const actions = $('[data-sync-actions]', panel)!;
   const endpoint = '/api/warehouse-sync/settings';
   let generation = 0;
+  let timer: number;
+  resetWarehouseSync = () => {
+    generation++;
+    window.clearTimeout(timer);
+    code.value = '';
+    actions.replaceChildren();
+  };
 
   const addAction = (label: string, primary: boolean, run: () => Promise<void>) => {
     const button = document.createElement('button');
@@ -5178,10 +5181,11 @@ function ensureWarehouseSettingsPanel() {
     button.className = primary ? 'button primary' : 'button';
     button.textContent = label;
     button.addEventListener('click', async () => {
+      const request = generation;
       const buttons = $$<HTMLButtonElement>('button', actions);
       buttons.forEach((entry) => { entry.disabled = true; });
       try { await run(); }
-      catch (error) { status.textContent = (error as Error).message; }
+      catch (error) { if (request === generation) status.textContent = (error as Error).message; }
       finally { buttons.forEach((entry) => { entry.disabled = false; }); }
     });
     actions.append(button);
@@ -5189,11 +5193,10 @@ function ensureWarehouseSettingsPanel() {
   };
 
   async function loadPanel() {
+    window.clearTimeout(timer);
     const request = ++generation;
-    const terminalMode = warehouseSettingsMode() === 'terminal';
-    heading.textContent = terminalMode ? '仓库登记' : '连接仓库登记机';
+    heading.textContent = warehouseSettingsMode() === 'terminal' ? '本机同步' : '连接仓库登记机';
     intro.textContent = '';
-    shared.hidden = !terminalMode;
     disclosure.hidden = true;
     explanation.hidden = true;
     connection.open = true;
@@ -5204,15 +5207,16 @@ function ensureWarehouseSettingsPanel() {
     status.textContent = '正在载入同步设置…';
     try {
       const config = await api<WarehouseSetupStatus>(endpoint);
-      if (request !== generation || activeSettingsPanel !== 'warehouse') return;
+      if (request !== generation || !warehouseSyncModal?.classList.contains('open')) return;
       status.textContent = '';
       hint.textContent = '';
       if (config.mode === 'receiver') {
         heading.textContent = '连接仓库登记机';
-        intro.textContent = '复制配对码，在仓库电脑的「系统设置 → 仓库登记」中展开「连接库存服务器」，再粘贴配对码。';
+        intro.textContent = '复制配对码，在仓库电脑的「侧栏 → 仓库同步」中展开「连接库存服务器」，再粘贴配对码。';
         status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
         addAction(config.configured ? '显示配对码' : '生成配对码', true, async () => {
           const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({ action: 'pairing-code', origin: window.location.origin }) });
+          if (request !== generation) return;
           code.readOnly = true;
           code.value = result.code;
           codeField.hidden = false;
@@ -5222,10 +5226,12 @@ function ensureWarehouseSettingsPanel() {
               if (navigator.clipboard) {
                 try {
                   await navigator.clipboard.writeText(code.value);
+                  if (request !== generation) return;
                   status.textContent = '配对码已复制。';
                   return;
                 } catch { /* Selection is available when clipboard access is blocked. */ }
               }
+              if (request !== generation) return;
               code.focus();
               code.select();
               status.textContent = '已选中配对码，按 Ctrl+C 复制。';
@@ -5275,11 +5281,10 @@ function ensureWarehouseSettingsPanel() {
             render(next);
           } catch {
             if (!visible() || version !== revision) return;
-            status.textContent = '无法读取本机同步状态，请重新打开仓库登记。';
+            status.textContent = '无法读取本机同步状态，请重新打开仓库同步。';
             intro.textContent = '';
           }
         };
-        let timer: number;
         function schedule(current: WarehouseSyncProgress) {
           timer = window.setTimeout(refresh, Math.min(5, (current.retryInSeconds ?? 4) + 1) * 1000);
         }
@@ -5300,7 +5305,7 @@ function ensureWarehouseSettingsPanel() {
         return;
       } else {
         heading.textContent = '单机工作台';
-        intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。多人轮流操作时，可打开共享登记，手动输入或扫码。';
+        intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。多人轮流操作时，可从侧栏进入「仓库登记」，手动输入或扫码。';
         disclosure.hidden = false;
         connection.open = false;
         explanation.hidden = false;
@@ -5317,11 +5322,13 @@ function ensureWarehouseSettingsPanel() {
         status.textContent = action === 'test' ? '正在测试连接…' : '正在下载库存并初始化…';
         const result = await api<{ origin: string; materials: number; members: number }>(endpoint,
           { method: 'POST', body: JSON.stringify({ action, code: code.value }) });
+        if (request !== generation) return;
         if (action === 'test') {
           status.textContent = `测试通过，尚未初始化 · ${result.materials} 项耗材 · ${result.members} 位成员`;
         } else {
           code.value = '';
           await loadBootstrap();
+          if (request !== generation) return;
           await loadPanel();
         }
       };
@@ -5332,13 +5339,11 @@ function ensureWarehouseSettingsPanel() {
     }
   }
 
-  tab.addEventListener('click', () => {
+  $('[data-open-warehouse-sync]')?.addEventListener('click', () => {
     if (!warehouseSettingsMode()) return;
-    selectSettingsPanel('warehouse');
+    setMobileDrawer(false);
+    openModal(warehouseSyncModal);
     void loadPanel();
-  });
-  settingsModal?.addEventListener('focusout', () => {
-    if (!settingsModal.classList.contains('open')) code.value = '';
   });
 }
 
@@ -5354,20 +5359,8 @@ function cloneButtonIcon(sourceSelector: string) {
 
 function ensureAlertSettingsPanel() {
   const accountPanel = $('[data-settings-panel="account"]');
-  const accountTab = $('[data-settings-tab="account"]');
-  const settingsTabs = $('.settings-tabs');
-  if (!accountPanel || !accountTab || !settingsTabs || alertSettingsPanel) return;
-
-  const alertTab = document.createElement('button');
-  alertTab.className = 'segment';
-  alertTab.type = 'button';
-  alertTab.setAttribute('role', 'tab');
-  alertTab.setAttribute('aria-selected', 'false');
-  alertTab.dataset.settingsTab = 'alerts';
-  alertTab.textContent = '首页预警';
+  if (!accountPanel || alertSettingsPanel) return;
   const alertIcon = cloneButtonIcon('[data-open-notifications]');
-  if (alertIcon) alertTab.prepend(alertIcon);
-  accountTab.before(alertTab);
 
   alertSettingsPanel = document.createElement('div');
   alertSettingsPanel.dataset.settingsPanel = 'alerts';
@@ -5376,10 +5369,6 @@ function ensureAlertSettingsPanel() {
   if (alertIcon) $('.settings-section-icon', alertSettingsPanel)?.append(alertIcon.cloneNode(true));
   accountPanel.before(alertSettingsPanel);
 
-  alertTab.addEventListener('click', () => {
-    if (!state || !canManageMembers(state.user)) return;
-    selectSettingsPanel('alerts');
-  });
   $<HTMLFormElement>('[data-alert-settings-form]', alertSettingsPanel)?.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!state || !canManageMembers(state.user)) return;
@@ -5416,28 +5405,13 @@ function ensureAlertSettingsPanel() {
 function ensureDatabaseBackupPanel() {
   if (isTeamWorkspace) return;
   const accountPanel = $('[data-settings-panel="account"]');
-  const settingsTabs = $('.settings-tabs');
-  if (!accountPanel || !settingsTabs || databaseBackupPanel) return;
+  if (!accountPanel || databaseBackupPanel) return;
   let databaseSettingsPanel = $('[data-settings-panel="data"]');
   if (!databaseSettingsPanel) {
-    const dataTab = document.createElement('button');
-    dataTab.className = 'segment';
-    dataTab.type = 'button';
-    dataTab.setAttribute('role', 'tab');
-    dataTab.setAttribute('aria-selected', 'false');
-    dataTab.dataset.settingsTab = 'data';
-    dataTab.textContent = '数据管理';
-    const dataTabIcon = cloneButtonIcon('[data-download-records]');
-    if (dataTabIcon) dataTab.prepend(dataTabIcon);
-    settingsTabs.append(dataTab);
     databaseSettingsPanel = document.createElement('div');
     databaseSettingsPanel.dataset.settingsPanel = 'data';
     databaseSettingsPanel.hidden = true;
     accountPanel.before(databaseSettingsPanel);
-    dataTab.addEventListener('click', () => {
-      if (!state?.user.isOwner) return;
-      selectSettingsPanel('data');
-    });
   }
   const section = document.createElement('section');
   section.className = 'database-backup-panel';
@@ -5607,19 +5581,7 @@ function formatAge(seconds: number | null) {
 
 function ensureMaintenanceStatusPanel() {
   const accountPanel = $('[data-settings-panel="account"]');
-  const settingsTabs = $('.settings-tabs');
-  if (!accountPanel || !settingsTabs || maintenanceStatusPanel) return;
-  const tab = document.createElement('button');
-  tab.className = 'segment';
-  tab.type = 'button';
-  tab.setAttribute('role', 'tab');
-  tab.setAttribute('aria-selected', 'false');
-  tab.dataset.settingsTab = 'maintenance';
-  tab.textContent = '系统状态';
-  const icon = cloneButtonIcon('[data-open-settings]');
-  if (icon) tab.prepend(icon);
-  settingsTabs.append(tab);
-
+  if (!accountPanel || maintenanceStatusPanel) return;
   maintenanceStatusPanel = document.createElement('div');
   maintenanceStatusPanel.dataset.settingsPanel = 'maintenance';
   maintenanceStatusPanel.hidden = true;
@@ -5643,11 +5605,6 @@ function ensureMaintenanceStatusPanel() {
   if (sectionIcon) $('.settings-section-icon', maintenanceStatusPanel)?.append(sectionIcon);
   accountPanel.before(maintenanceStatusPanel);
 
-  tab.addEventListener('click', () => {
-    if (!state || !canManageMembers(state.user)) return;
-    selectSettingsPanel('maintenance');
-    void loadMaintenanceStatus();
-  });
   $<HTMLButtonElement>('[data-maintenance-refresh]', maintenanceStatusPanel)?.addEventListener('click', () => { void loadMaintenanceStatus(true); });
 }
 
@@ -5699,7 +5656,11 @@ function syncSettingsPanels() {
   ensureAlertSettingsPanel();
   ensureDatabaseBackupPanel();
   ensureMaintenanceStatusPanel();
-  ensureWarehouseSettingsPanel();
+  const mode = warehouseSettingsMode();
+  $('[data-open-warehouse]')!.hidden = mode !== 'terminal';
+  $('[data-open-warehouse-sync]')!.hidden = !mode;
+  if (mode) ensureWarehouseSyncModal();
+  else if (warehouseSyncModal?.classList.contains('open')) closeModals();
   selectSettingsPanel(activeSettingsPanel);
 }
 
@@ -5744,6 +5705,9 @@ function openSettings(preferredPanel: 'default' | 'account' = 'default') {
   if (profileNote) profileNote.value = state.user.note;
   renderTagPicker('profile', state.user.tagIds);
   $<HTMLFormElement>('[data-password-form]')?.reset();
+  showSettingsList = mobileDrawerMedia.matches && preferredPanel === 'default';
+  settingsContent.scrollTop = 0;
+  settingsTabs.scrollTop = 0;
   selectSettingsPanel(preferredPanel === 'account' ? 'account' : canManageMembers(state.user) ? 'lab' : 'account');
   openModal(settingsModal);
 }
@@ -5751,12 +5715,41 @@ function openSettings(preferredPanel: 'default' | 'account' = 'default') {
 $<HTMLButtonElement>('[data-open-settings]')?.addEventListener('click', () => openSettings());
 $$<HTMLButtonElement>('[data-open-account-settings]').forEach((button) => button.addEventListener('click', () => openSettings('account')));
 
-$$<HTMLButtonElement>('[data-settings-tab]').forEach((button) => button.addEventListener('click', () => {
-  const panel = button.dataset.settingsTab;
-  if ((panel === 'lab' || panel === 'groups' || panel === 'alerts' || panel === 'maintenance') && (!state || !canManageMembers(state.user))) return;
-  if (panel === 'data' && !state?.user.isOwner) return;
-  selectSettingsPanel(panel === 'lab' || panel === 'groups' || panel === 'alerts' || panel === 'data' || panel === 'maintenance' ? panel : 'account');
+settingsButtons.forEach((button) => button.addEventListener('click', () => {
+  showSettingsList = false;
+  selectSettingsPanel(button.dataset.settingsTab as SettingsPanel);
+  if (!settingsBack.hidden) settingsBack.focus();
+  if (activeSettingsPanel === 'maintenance') void loadMaintenanceStatus();
 }));
+settingsTabs.addEventListener('keydown', (event) => {
+  if (mobileDrawerMedia.matches) return;
+  const tabs = settingsButtons.filter((button) => !button.hidden);
+  const index = tabs.findIndex((button) => button === event.target);
+  if (index < 0) return;
+  const positions: Record<string, number> = {
+    ArrowUp: (index + tabs.length - 1) % tabs.length,
+    ArrowDown: (index + 1) % tabs.length,
+    Home: 0,
+    End: tabs.length - 1,
+  };
+  const next = tabs[positions[event.key]];
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
+  next.click();
+});
+settingsBack.addEventListener('click', () => {
+  if (activeSettingsPanel === 'data') resetDatabaseRestore();
+  showSettingsList = true;
+  settingsContent.scrollTop = 0;
+  selectSettingsPanel(activeSettingsPanel);
+  settingsButtons.find((button) => button.dataset.settingsTab === activeSettingsPanel)?.focus();
+});
+mobileDrawerMedia.addEventListener('change', () => {
+  if (!settingsModal?.classList.contains('open')) return;
+  showSettingsList = false;
+  selectSettingsPanel(activeSettingsPanel);
+});
 
 function updateBrandPreview() {
   const image = $<HTMLImageElement>('[data-brand-preview-image]');
