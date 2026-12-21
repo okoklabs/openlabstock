@@ -112,7 +112,7 @@ OpenLabStock PR
 
 - `parseWarehouseOperation` 校验并规范化仓库终端提交。`applyWarehouseOperation` 统一处理回执重放、成员及课题组核对、批次冲突和调减/作废。配对授权、数据库事务和库存登记仍由接收端适配器负责。
 - 调用方先从验证过的设备配对确定仓库和租户，再在单一写事务中执行用例。适配器在查回执之前锁住对应设备或回执键，即使该回执还不存在；库存登记沿用在线写入的并发控制。业务冲突先回滚整个批次，再在外层事务提交冲突回执；未知异常回滚外层事务。不要直接复制账本、覆盖余额或在提交前发送回执。
-- [`warehouseReceiverContract`](../tests/contracts/warehouse-receiver.mjs) 以 `openFixture(t)` 提供真实设备请求、库存登记和已提交账本查询。`node --test --test-name-pattern="warehouse receiver contract" tests/api.test.mjs` 启动隔离 SQLite 接收端。多租户接收端须在同一个隔离数据库中用不同租户验证同一契约，另验物理终端断网后的补传。SQLite 通过不等于托管或线上已验收。
+- 源码目录中的 `tests/contracts/warehouse-receiver.mjs` 导出 `warehouseReceiverContract`，以 `openFixture(t)` 提供真实设备请求、库存登记和已提交账本查询。从源码目录运行 `node --test --test-name-pattern="warehouse receiver contract" tests/api.test.mjs` 可启动隔离 SQLite 接收端；生产包不包含测试。多租户接收端须在同一个隔离数据库中用不同租户验证同一契约，另验物理终端断网后的补传。SQLite 通过不等于托管或线上已验收。
 
 ## 6. 托管版本提升门槛
 
