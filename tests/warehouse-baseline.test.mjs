@@ -134,33 +134,63 @@ test('terminal validates changes before committing and recovers from a bad patch
   assert.ok(payload.baseline);
 });
 
-test('a previously paired terminal requests the directory once even at the same snapshot revision', async (t) => {
+test('a previously paired terminal refreshes the directory and scope at the same revision', async (t) => {
   const server = pairing();
   const config = { ...pairing(), destination: 'http://127.0.0.1/' };
   const full = warehouseBaselineEnvelope(server, new URLSearchParams(), '', sample());
   let needsRefresh = true;
+  let inventoryUnitSync = false;
   let query;
   const view = { warehouseSync: {
     lastOperation: () => '', baselineRevision: () => full.revision, needsMemberDirectoryRefresh: () => needsRefresh,
   } };
   t.mock.method(globalThis, 'fetch', async (url) => {
     query = url.searchParams;
-    return Response.json(warehouseBaselineEnvelope(server, query, '', sample()));
+    return Response.json(warehouseBaselineEnvelope(server, query, '', sample(), { inventoryUnitSync }));
   });
-  assert.equal(await pullWarehouseBaseline(view, config, (cursor, revision, baseline, _review, expectedRevision) => {
+  assert.equal(await pullWarehouseBaseline(view, config, (_cursor, revision, baseline, _review, expectedRevision, _delta, _base, scope) => {
     assert.equal(expectedRevision, full.revision);
     assert.equal(revision, expectedRevision);
     assert.deepEqual(baseline, sample());
+    assert.equal(scope, false);
     needsRefresh = false;
     return true;
   }), 'online');
   assert.equal(query.has('revision'), false);
   assert.equal(query.has('initialize'), false);
-  assert.equal(await pullWarehouseBaseline(view, config, (_cursor, _revision, baseline) => {
+  inventoryUnitSync = true;
+  assert.equal(await pullWarehouseBaseline(view, config, (_cursor, _revision, baseline, _review, _expected, _delta, _base, scope) => {
     assert.equal(baseline, null);
+    assert.equal(scope, true);
     return true;
   }), 'online');
   assert.equal(query.get('revision'), full.revision);
+});
+
+test('inventory-unit support is explicit even when the snapshot has not changed', async (t) => {
+  const server = pairing();
+  const config = { ...pairing(), destination: 'http://127.0.0.1/' };
+  const initial = warehouseBaselineEnvelope(server, new URLSearchParams(), '', sample());
+  const view = { warehouseSync: {
+    lastOperation: () => '', baselineRevision: () => initial.revision, needsMemberDirectoryRefresh: () => false,
+  } };
+  let declared;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const payload = warehouseBaselineEnvelope(server, url.searchParams, '', sample(), { inventoryUnitSync: declared });
+    assert.equal(payload.revision, initial.revision);
+    assert.equal(payload.baseline, null);
+    assert.equal(payload.inventoryUnitSync, declared);
+    return Response.json(payload);
+  });
+  for (declared of [false, true, undefined]) {
+    let applied = false;
+    assert.equal(await pullWarehouseBaseline(view, config, (...args) => {
+      assert.equal(args[7], declared ?? null);
+      applied = true;
+      return true;
+    }), 'online');
+    assert.equal(applied, true);
+  }
 });
 
 for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessions and card bindings (${paired ? 'graphical pairing' : 'seeded warehouse'})`, async () => {

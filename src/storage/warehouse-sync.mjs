@@ -145,6 +145,10 @@ export function warehouseSyncReader(database) {
       FROM warehouse_sync_outbox WHERE state = 'applied' ORDER BY sequence DESC LIMIT 1`).get()?.id ?? '',
     lastSyncAt: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_last_success'").get()?.value ?? null,
     canReviewAdjustments: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value === '1',
+    inventoryUnitSync() {
+      const stored = database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_inventory_units'").get()?.value;
+      return stored === '1' ? true : stored === '0' ? false : null;
+    },
     baselineRevision: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_baseline'").get()?.value ?? '',
     needsMemberDirectoryRefresh: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_member_directory'").get()?.value !== '1',
     readBaseline: (deviceId, afterOperation, includeAccounts) => readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts),
@@ -183,6 +187,9 @@ export function warehouseSyncWriter(database, clearSnapshot) {
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(time),
     markReviewCapability: (version) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_review_version', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(version === 1 ? '1' : '0'),
+    saveInventoryUnitSync: (supported) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_inventory_units', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE metadata.value <> excluded.value`)
+      .run(supported === true ? '1' : supported === false ? '0' : ''),
     applyBaseline(afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline) {
       const reader = warehouseSyncReader(database);
       if (reader.head() || reader.lastOperation() !== afterOperation || reader.baselineRevision() !== expectedRevision) return false;

@@ -1,5 +1,5 @@
 import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
-import { warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 
 type Direction = 'in' | 'out';
 type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; positionCode: string; quantity: number };
@@ -496,6 +496,9 @@ function displaySync(status: SyncStatus) {
   indicator.hidden = false;
   indicator.toggleAttribute('data-attention', Boolean(status.conflict || (status.connection && !['online', 'checking'].includes(status.connection))));
   indicator.textContent = status.enabled ? warehouseSyncSummary(status) : '仅保存在这台电脑';
+  const scope = element('inventory-sync-scope');
+  scope.hidden = !status.enabled || status.inventoryUnitSync !== false;
+  scope.textContent = scope.hidden ? '' : warehouseInventoryScope(false);
 }
 
 async function refreshSync() {

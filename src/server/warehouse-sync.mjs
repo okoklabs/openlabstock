@@ -19,6 +19,7 @@ export const warehouseSyncBaselinePath = '/api/warehouse-sync/baseline';
 export const warehouseSyncSettingsPath = '/api/warehouse-sync/settings';
 const hash = (value) => createHash('sha256').update(value).digest();
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+export const readInventoryUnitSync = (value) => typeof value === 'boolean' ? value : null;
 
 export function readWarehouseSyncConfig(environment) {
   const mode = environment.WAREHOUSE_SYNC_MODE;
@@ -172,7 +173,8 @@ export function warehouseSyncOverview(view, config, progress) {
   if (config?.mode !== 'terminal') return { enabled: false };
   const counts = { pending: 0, applied: 0, conflict: 0, voided: 0 };
   for (const { state, count } of view.warehouseSync.counts()) counts[state] = count;
-  return { enabled: true, ...counts, ...progress, lastSyncAt: view.warehouseSync.lastSyncAt() };
+  return { enabled: true, ...counts, ...progress, lastSyncAt: view.warehouseSync.lastSyncAt(),
+    inventoryUnitSync: view.warehouseSync.inventoryUnitSync() };
 }
 
 export function warehouseSyncStatus(view, config, progress) {
@@ -285,7 +287,8 @@ export function authorizeWarehouseUpload(config, header) {
 export function getWarehouseBaseline(view, config, query) {
   const afterOperation = warehouseBaselineCursor(config, query);
   return warehouseBaselineEnvelope(config, query, afterOperation,
-    view.warehouseSync.readBaseline(config.deviceId, afterOperation, query.get('initialize') === '1'));
+    view.warehouseSync.readBaseline(config.deviceId, afterOperation, query.get('initialize') === '1'),
+    { inventoryUnitSync: true });
 }
 
 export function warehouseBaselineCursor(config, query) {
@@ -307,11 +310,12 @@ function cacheBaseline(config, revision, baseline, bytes) {
   else baselineCache.delete(config);
 }
 
-export function warehouseBaselineEnvelope(config, query, afterOperation, baseline) {
+export function warehouseBaselineEnvelope(config, query, afterOperation, baseline, { inventoryUnitSync } = {}) {
   if (!baseline) throw failure(409, '服务器找不到登记机最近一次的同步记录。');
   const encoded = JSON.stringify([1, afterOperation, baseline]);
   const revision = hash(encoded).toString('hex');
   const envelope = { version: 1, reviewVersion: 1, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
+  if (typeof inventoryUnitSync === 'boolean') envelope.inventoryUnitSync = inventoryUnitSync;
   if (query.get('initialize') === '1') return { ...envelope, baseline };
   const requested = query.get('revision');
   if (revision === requested) return { ...envelope, baseline: null };
@@ -353,6 +357,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
   }
   if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
     || payload.afterOperation !== afterOperation) return 'attention';
+  const inventoryUnitSync = readInventoryUnitSync(payload.inventoryUnitSync);
   let baseline = payload.baseline;
   if ('delta' in payload) {
     // A rejected patch must not be requested again on the next attempt.
@@ -363,14 +368,14 @@ export async function pullWarehouseBaseline(view, config, apply) {
     if (!baseline) return 'attention';
   }
   if (!refreshDirectory && baseline === null && revision && payload.revision === revision) {
-    await apply(afterOperation, revision, null, payload.reviewVersion, revision, null, null);
+    await apply(afterOperation, revision, null, payload.reviewVersion, revision, null, null, inventoryUnitSync);
     return 'online';
   }
   if (!isRegularBaseline(baseline)) return 'attention';
   const encoded = JSON.stringify([1, afterOperation, baseline]);
   if (payload.revision !== hash(encoded).toString('hex')) return 'attention';
   const committed = await apply(afterOperation, payload.revision, baseline, payload.reviewVersion, revision,
-    payload.delta?.changes ?? null, previous?.baseline ?? null);
+    payload.delta?.changes ?? null, previous?.baseline ?? null, inventoryUnitSync);
   if (committed) cacheBaseline(config, payload.revision, baseline, Buffer.byteLength(encoded));
   return 'online';
 }
