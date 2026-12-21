@@ -1,6 +1,6 @@
 import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
-import { loadZxing } from './qr-reader';
+import { createQrFrameRetry, loadZxing } from './qr-reader';
 
 type Direction = 'in' | 'out';
 type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; positionCode: string; quantity: number };
@@ -126,10 +126,11 @@ async function startCamera() {
     });
     video.srcObject = stream;
     const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 180, delayBetweenScanSuccess: 700 });
+    const retryFrame = createQrFrameRetry(reader, video);
     let lastCode = '';
     const controls = await reader.decodeFromVideoElement(video, (result) => {
-      if (!result || generation !== cameraGeneration || !identity || busy || pending || directionDialog.open) return;
-      const code = result.getText().trim();
+      if (generation !== cameraGeneration || !identity || busy || pending || directionDialog.open) return;
+      const code = (result?.getText() ?? retryFrame()).trim();
       const target = inventoryTargetFromQrText(code);
       const key = target ? `${target.type}:${target.id.toLowerCase()}` : code;
       if (!key || key === lastCode) return;

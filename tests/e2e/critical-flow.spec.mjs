@@ -626,8 +626,16 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   await expect.poll(lastTrack).toBeUndefined();
   await start.click();
   await expect(preview).toBeVisible();
-  await show('https://former.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d');
+  // This exact old label was missed by the default ZXing finder at its upright
+  // orientation. It must still decode and reach the local catalog's 404 path.
+  const difficultLabel = 'https://former.example.test/?material=031984fc-1eb6-408f-8dc6-2df01becc72d';
+  await show(difficultLabel);
   await expect(page.locator('#notice')).toContainText('本机找不到此标签');
+  await expect(rows).toHaveCount(0);
+  const scaleSensitiveLabel = 'https://another.example.test/?material=f8f3dfb4-40ff-48ee-b86d-d3bc473f6ac4';
+  const resolvedScaledLabel = page.waitForResponse((response) => new URL(response.url()).searchParams.get('code') === scaleSensitiveLabel);
+  await show(scaleSensitiveLabel);
+  expect((await resolvedScaledLabel).status()).toBe(404);
   await expect(rows).toHaveCount(0);
   await show(`https://former.example.test/?material=${material.id}`);
   await expect(rows).toHaveCount(1);
