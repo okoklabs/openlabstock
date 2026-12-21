@@ -84,7 +84,9 @@ Windows 可直接双击 `OpenLabStock-Developer.cmd`。入口会优先使用仓�
 corepack pnpm run release:prepare -- --next
 ```
 
-这条命令会在验证前临时递增版本；如果验证、打包或生产烟测失败，会自动恢复 `package.json` 的原版本，避免留下“版本已经升了但没有发布”的半成品状态。需要查看版本来源时运行：
+这条命令会在验证前临时递增版本；如果验证、打包或生产烟测失败，会自动恢复 `package.json` 的原版本，避免留下“版本已经升了但没有发布”的半成品状态。要实测 Windows 跨版本升级，可在 GitHub 的 **Publish Preview Release** 工作流手动选择候选分支，并把 `previous_windows_release` 填为已有安装器的上一公开标签。该运行只在干净的 Windows 环境中用合成库存验收，不创建公开 Release。不指定旧版本时，安装器默认测试首次安装和同版重装。
+
+需要查看版本来源时运行：
 
 ```powershell
 corepack pnpm run verify:status

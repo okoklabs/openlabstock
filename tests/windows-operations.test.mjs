@@ -67,6 +67,16 @@ test('Windows Setup EXE smoke covers install, upgrade, restart and preserved dat
   assert.match(workflow, /windows-installer/);
 });
 
+test('Windows upgrade workflow can test a published older installer without publishing the candidate', () => {
+  const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(workflow, /workflow_dispatch:\s+inputs:\s+previous_windows_release:/);
+  assert.match(workflow, /if: github\.event_name == 'workflow_dispatch' && inputs\.previous_windows_release != ''/);
+  assert.match(workflow, /gh release download \$previous --repo \$env:GITHUB_REPOSITORY[^\n]*--pattern "\$filename\.sha256"/);
+  assert.match(workflow, /PREVIOUS_WINDOWS_INSTALLER: \$\{\{ steps\.previous-windows\.outputs\.installer \}\}/);
+  assert.match(workflow, /\$smoke\.PreviousInstaller = \$env:PREVIOUS_WINDOWS_INSTALLER/);
+  assert.match(workflow, /publish:\s+if: github\.event_name == 'push'/);
+});
+
 test('Windows installer requires a completed graceful-shutdown acknowledgement', () => {
   const launcher = readFileSync(path.join(rootDir, 'deploy', 'windows', 'portable', 'launcher.mjs'), 'utf8');
   const stop = readFileSync(path.join(installerDirectory, 'Stop OpenLabStock.ps1'), 'utf8');
