@@ -132,7 +132,7 @@ sudo bash /opt/openlabstock/deploy/systemd/update-openlabstock.sh \
 
 备份、解包、切换或健康检查任一步失败时，脚本会自动恢复上一程序目录，重启服务，并将失败目录保留为 `*-failed-*` 供排查。失败不会删除数据库或旧版本。
 
-`OPENLABSTOCK_PUBLIC_HEALTH_URL` 可选。设置后本地检查通过还会额外检查公网 HTTPS 健康地址。
+`OPENLABSTOCK_PUBLIC_HEALTH_URL` 可选，指向本站的公网 HTTPS `/api/health`。设置后，本机和公网都必须返回 `ok: true` 与目标版本。如果程序包包含源码提交，两个端点还必须返回该提交。公网返回 200 但由旧应用响应（或返回了普通网页）时，不会误报更新成功；达到等待上限后将按上述流程回滚。`status` 也会区分本机和公网失败，并以非零退出。
 
 ## 独立备份
 

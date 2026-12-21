@@ -198,12 +198,33 @@ validate_release_tree() {
   done
 }
 
+verify_release_response() {
+  "$NODE_BIN" -e '
+    const fs = require("node:fs");
+    const [version, provenanceFile] = process.argv.slice(1);
+    try {
+      const body = JSON.parse(fs.readFileSync(0, "utf8"));
+      if (body?.ok !== true || body.version !== version) process.exit(1);
+      let sourceCommit;
+      try {
+        sourceCommit = JSON.parse(fs.readFileSync(provenanceFile, "utf8")).sourceCommit;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      if (sourceCommit && (body.build?.product !== "openlabstock" || body.build.appVersion !== version
+          || body.build.sourceCommit !== sourceCommit)) process.exit(1);
+    } catch {
+      process.exit(1);
+    }
+  ' "$1" "$APP_DIR/src/server/release-provenance.json"
+}
+
 verify_health() {
-  local expected_version="$1" body
-  body="$(curl --silent --fail --max-time 5 "$HEALTH_URL")" || return 1
-  "$NODE_BIN" -e 'const body=JSON.parse(process.argv[1]); const expected=process.argv[2]; if (body.ok !== true || body.version !== expected) process.exit(1);' "$body" "$expected_version" || return 1
+  local expected_version="$1"
+  curl --silent --fail --max-time 5 "$HEALTH_URL" 2>/dev/null | verify_release_response "$expected_version" || return 1
   if [[ -n "$PUBLIC_HEALTH_URL" ]]; then
-    curl --silent --fail --max-time 10 "$PUBLIC_HEALTH_URL" >/dev/null || return 1
+    curl --silent --fail --max-time 10 -H 'Cache-Control: no-cache' "$PUBLIC_HEALTH_URL" 2>/dev/null \
+      | verify_release_response "$expected_version" || return 2
   fi
 }
 
@@ -214,12 +235,15 @@ wait_for_health() {
     if verify_health "$expected_version"; then
       log "健康检查通过：$expected_version"
       return 0
-    fi
-    body="$(curl --silent --fail --max-time 3 "$HEALTH_URL" 2>/dev/null || true)"
-    if [[ -n "$body" ]]; then
-      log "等待服务就绪（${attempt}/${max_attempts}）：${body:0:240}"
+    elif [[ $? == 2 ]]; then
+      log "本机已就绪；等待公网 /api/health 返回当前版本和发布来源（${attempt}/${max_attempts}）：$expected_version"
     else
-      log "等待服务就绪（${attempt}/${max_attempts}）"
+      body="$(curl --silent --fail --max-time 3 "$HEALTH_URL" 2>/dev/null || true)"
+      if [[ -n "$body" ]]; then
+        log "等待服务就绪（${attempt}/${max_attempts}）：${body:0:240}"
+      else
+        log "等待服务就绪（${attempt}/${max_attempts}）"
+      fi
     fi
     sleep 1
   done
@@ -293,7 +317,6 @@ UPDATE_SERVICE_STOPPED=0
 UPDATE_PREVIOUS=''
 UPDATE_FAILED=''
 UPDATE_STAGING=''
-UPDATE_EXPECTED_VERSION=''
 
 restore_after_failure() {
   local status="$1" restored_version=''
@@ -367,8 +390,6 @@ update_install() {
   fi
   current_version="$(read_version "$APP_DIR" 2>/dev/null || true)"
   [[ "$candidate_version" != "$current_version" ]] || log "警告：候选版本与当前版本相同（$candidate_version）"
-  UPDATE_EXPECTED_VERSION="$candidate_version"
-
   # Install the failure trap before the backup as well, so a failed backup
   # removes only this run's staging directory and never touches the service.
   trap 'restore_after_failure $?' EXIT
@@ -434,22 +455,28 @@ rollback_install() {
 }
 
 status_install() {
+  local previous version
   require_service
   printf '程序目录：%s\n服务：%s.service\n数据目录：%s\n健康地址：%s\n' "$APP_DIR" "$SERVICE_NAME" "$DATA_DIR" "$HEALTH_URL"
   printf '当前版本：%s\n' "$(read_version "$APP_DIR" 2>/dev/null || printf '未知')"
-  if previous="$(latest_previous || true)"; then
+  if previous="$(latest_previous)"; then
     printf '可回滚版本：%s (%s)\n' "$previous" "$(read_version "$previous" 2>/dev/null || printf '未知')"
   else
     printf '可回滚版本：无\n'
   fi
   systemctl --no-pager --full status "$SERVICE_NAME" || true
-  if version="$(read_version "$APP_DIR" 2>/dev/null || true)" && [[ -n "$version" ]]; then
-    verify_health "$version" && log '健康检查：通过' || log '健康检查：失败'
+  version="$(read_version "$APP_DIR" 2>/dev/null)" || die '无法读取当前程序版本'
+  if verify_health "$version"; then
+    log '健康检查：通过'
+  elif [[ $? == 2 ]]; then
+    die "公网健康检查失败：没有返回当前版本 $version 或发布来源不匹配"
+  else
+    die "本机健康检查失败：没有返回当前版本 $version 或发布来源不匹配"
   fi
 }
 
 doctor_install() {
-  local failures=0 node_version current_user current_group db_path latest_manifest latest_backup_age
+  local failures=0 node_version db_path latest_manifest latest_backup_age
   printf 'OpenLabStock 部署检查\n\n'
 
   check_item() {
