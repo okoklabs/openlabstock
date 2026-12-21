@@ -336,6 +336,8 @@ Service Worker 仅在 HTTPS 或 localhost 等安全上下文注册，并通过 `
 
 二维码生成使用 `qrcode`，摄像头和图片识别使用 `@zxing/browser`。两者都通过动态 `import()` 按需加载：普通登录、刷新、查看库存时不会下载扫描核心；只有打开二维码标签或扫描器时才加载对应分块。摄像头响应头限制为同源，HTTP/IP 访问回退到图片识别或系统相机直达链接。完整流程、参考项目和验收清单见 [QR_CODE_WORKFLOW.md](./QR_CODE_WORKFLOW.md)，状态化库存模型见 [INVENTORY_TRACKING.md](./INVENTORY_TRACKING.md)。
 
+普通工作台与仓库终端共用 `src/scripts/qr-reader.ts` 按需加载解码器。仓库终端仅在已识别的成员主动开启后持有摄像头流；摄像头和扫码枪解析同一种 UUID，走同一个本机物品查询和待确认清单。提交仍走仓库事务入口，不增加摄像头 API 或兼容分支。
+
 ## Docker 可选部署架构
 
 Docker 路线仍是单机、单 Node、SQLite 本地磁盘架构，不把系统伪装成可水平扩展服务：

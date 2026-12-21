@@ -19,6 +19,7 @@ export const warehouseSyncBaselinePath = '/api/warehouse-sync/baseline';
 export const warehouseSyncSettingsPath = '/api/warehouse-sync/settings';
 const hash = (value) => createHash('sha256').update(value).digest();
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+export const readInventoryUnitSync = (value) => typeof value === 'boolean' ? value : null;
 
 export function readWarehouseSyncConfig(environment) {
   const mode = environment.WAREHOUSE_SYNC_MODE;
@@ -172,7 +173,8 @@ export function warehouseSyncOverview(view, config, progress) {
   if (config?.mode !== 'terminal') return { enabled: false };
   const counts = { pending: 0, applied: 0, conflict: 0, voided: 0 };
   for (const { state, count } of view.warehouseSync.counts()) counts[state] = count;
-  return { enabled: true, ...counts, ...progress, lastSyncAt: view.warehouseSync.lastSyncAt() };
+  return { enabled: true, ...counts, ...progress, lastSyncAt: view.warehouseSync.lastSyncAt(),
+    inventoryUnitSync: view.warehouseSync.inventoryUnitSync() };
 }
 
 export function warehouseSyncStatus(view, config, progress) {
@@ -269,8 +271,8 @@ function describeConflict(receipt, operation, store) {
   return { ...receipt, occurredAt: operation.occurredAt, direction, itemCount: lines.length, lines, ...reviewOptions(operation) };
 }
 
-function centerConflictBalances(view, operation) {
-  const ids = new Set(operationLines(operation).filter((line) => line.kind === 'material').map((line) => line.id));
+function centerConflictBalances(view, materialIds) {
+  const ids = new Set(materialIds);
   return view.readCurrentInventoryStore().materials.filter((item) => item.active && ids.has(item.id))
     .map(({ id, quantity }) => ({ id, quantity }));
 }
@@ -285,7 +287,8 @@ export function authorizeWarehouseUpload(config, header) {
 export function getWarehouseBaseline(view, config, query) {
   const afterOperation = warehouseBaselineCursor(config, query);
   return warehouseBaselineEnvelope(config, query, afterOperation,
-    view.warehouseSync.readBaseline(config.deviceId, afterOperation, query.get('initialize') === '1'));
+    view.warehouseSync.readBaseline(config.deviceId, afterOperation, query.get('initialize') === '1'),
+    { inventoryUnitSync: true });
 }
 
 export function warehouseBaselineCursor(config, query) {
@@ -307,11 +310,12 @@ function cacheBaseline(config, revision, baseline, bytes) {
   else baselineCache.delete(config);
 }
 
-export function warehouseBaselineEnvelope(config, query, afterOperation, baseline) {
+export function warehouseBaselineEnvelope(config, query, afterOperation, baseline, { inventoryUnitSync } = {}) {
   if (!baseline) throw failure(409, '服务器找不到登记机最近一次的同步记录。');
   const encoded = JSON.stringify([1, afterOperation, baseline]);
   const revision = hash(encoded).toString('hex');
   const envelope = { version: 1, reviewVersion: 1, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
+  if (typeof inventoryUnitSync === 'boolean') envelope.inventoryUnitSync = inventoryUnitSync;
   if (query.get('initialize') === '1') return { ...envelope, baseline };
   const requested = query.get('revision');
   if (revision === requested) return { ...envelope, baseline: null };
@@ -330,10 +334,14 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
 export async function pullWarehouseBaseline(view, config, apply) {
   const afterOperation = view.warehouseSync.lastOperation();
   const revision = view.warehouseSync.baselineRevision();
+  const refreshDirectory = view.warehouseSync.needsMemberDirectoryRefresh();
   const url = new URL(warehouseSyncBaselinePath, config.destination);
-  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision });
+  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation });
   const previous = baselineCache.get(config);
-  if (previous?.revision === revision) url.searchParams.set('delta', '1');
+  if (!refreshDirectory) {
+    url.searchParams.set('revision', revision);
+    if (previous?.revision === revision) url.searchParams.set('delta', '1');
+  }
   let payload;
   try {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -349,24 +357,25 @@ export async function pullWarehouseBaseline(view, config, apply) {
   }
   if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
     || payload.afterOperation !== afterOperation) return 'attention';
+  const inventoryUnitSync = readInventoryUnitSync(payload.inventoryUnitSync);
   let baseline = payload.baseline;
   if ('delta' in payload) {
     // A rejected patch must not be requested again on the next attempt.
     baselineCache.delete(config);
-    if ('baseline' in payload || !previous || previous.revision !== revision || payload.delta?.version !== 1
+    if (refreshDirectory || 'baseline' in payload || !previous || previous.revision !== revision || payload.delta?.version !== 1
       || payload.delta.baseRevision !== revision || payload.revision === revision) return 'attention';
     baseline = restoreBaseline(previous.baseline, payload.delta.changes);
     if (!baseline) return 'attention';
   }
-  if (baseline === null && revision && payload.revision === revision) {
-    await apply(afterOperation, revision, null, payload.reviewVersion, revision, null, null);
+  if (!refreshDirectory && baseline === null && revision && payload.revision === revision) {
+    await apply(afterOperation, revision, null, payload.reviewVersion, revision, null, null, inventoryUnitSync);
     return 'online';
   }
   if (!isRegularBaseline(baseline)) return 'attention';
   const encoded = JSON.stringify([1, afterOperation, baseline]);
   if (payload.revision !== hash(encoded).toString('hex')) return 'attention';
   const committed = await apply(afterOperation, payload.revision, baseline, payload.reviewVersion, revision,
-    payload.delta?.changes ?? null, previous?.baseline ?? null);
+    payload.delta?.changes ?? null, previous?.baseline ?? null, inventoryUnitSync);
   if (committed) cacheBaseline(config, payload.revision, baseline, Buffer.byteLength(encoded));
   return 'online';
 }
@@ -401,36 +410,53 @@ export function replayWarehouseReceipt({ identity: { attempt }, inputHash, revie
   return null;
 }
 
-export async function receiveWarehouseOperation(view, config, input, register, registerWorkbench, resolving = false) {
-  const operation = parseWarehouseOperation(config, input, resolving);
+// The caller authenticates the pairing and runs this entire use case inside the
+// warehouse/tenant write transaction. The adapter must serialize the same receipt
+// key, protect concurrent stock writes and roll back only the batch on conflict.
+export async function applyWarehouseOperation(repository, operation) {
   const { identity, actorId, actorGroupId, occurredAt, inputHash, review } = operation;
   const { batch, registration } = reviewedWarehouseContent(operation);
-  const receiptId = identity.operationId;
-  const previous = view.warehouseSync.findReceipt(config.deviceId, receiptId);
+  const { deviceId, operationId } = identity;
+  const previous = await repository.findReceipt(deviceId, operationId);
   const replay = replayWarehouseReceipt(operation, previous);
   if (replay) return replay;
   let receipt;
   try {
-    const recordIds = review?.action === 'void' ? [] : await view.warehouseSync.applyBatch(async () => {
-      const member = view.readActiveUser(actorId);
+    const recordIds = review?.action === 'void' ? [] : await repository.withBatchSavepoint(async () => {
+      const member = await repository.readActiveMember(actorId);
       if (!member || member.groupId !== actorGroupId) throw failure(403, '成员已停用或课题组已变更。');
       const actor = { ...member, role: 'member', isOwner: false };
-      if (registration) return [(await registerWorkbench(view, actor, registration, occurredAt)).recordId];
+      if (registration) return [await repository.registerWorkbench(actor, registration, occurredAt)];
       const results = [];
-      for (const line of batch.lines) results.push(await register(view, actor, batch, line, occurredAt));
+      for (const line of batch.lines) results.push(await repository.registerLine(actor, batch, line, occurredAt));
       return results;
     });
     const records = batch ? { transactionIds: recordIds } : { recordIds };
     receipt = { ...identity, state: 'applied', ...records, processedAt: new Date().toISOString() };
   } catch (error) {
     if (![400, 403, 404, 409].includes(error.statusCode)) throw error;
+    const materialIds = operationLines(operation).filter(({ kind }) => kind === 'material').map(({ id }) => id);
     receipt = { ...identity, state: 'conflict', reason: error.message, processedAt: new Date().toISOString(),
-      balances: centerConflictBalances(view, operation) };
+      balances: await repository.readConflictBalances(materialIds) };
   }
   if (review) receipt.review = review;
-  if (previous) view.warehouseSync.updateReceipt(config.deviceId, receiptId, receipt);
-  else view.warehouseSync.saveReceipt(config.deviceId, receiptId, inputHash, receipt);
+  if (previous) await repository.updateReceipt(deviceId, operationId, receipt);
+  else await repository.saveReceipt(deviceId, operationId, inputHash, receipt);
   return receipt;
+}
+
+export async function receiveWarehouseOperation(view, config, input, register, registerWorkbench, resolving = false) {
+  const operation = parseWarehouseOperation(config, input, resolving);
+  return applyWarehouseOperation({
+    findReceipt: (...args) => view.warehouseSync.findReceipt(...args),
+    saveReceipt: (...args) => view.warehouseSync.saveReceipt(...args),
+    updateReceipt: (...args) => view.warehouseSync.updateReceipt(...args),
+    withBatchSavepoint: (apply) => view.warehouseSync.applyBatch(apply),
+    readActiveMember: (actorId) => view.readActiveUser(actorId),
+    registerLine: (...args) => register(view, ...args),
+    registerWorkbench: async (...args) => (await registerWorkbench(view, ...args)).recordId,
+    readConflictBalances: (materialIds) => centerConflictBalances(view, materialIds),
+  }, operation);
 }
 
 export async function uploadWarehouseHead(view, config, acknowledge) {

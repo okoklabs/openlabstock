@@ -24,6 +24,7 @@ import { detectMobileKeyboard, measureMobileViewport } from '../src/scripts/mobi
 import { paginateRecords } from '../src/scripts/record-pagination.mjs';
 import { terminalStateConfirmation } from '../src/scripts/inventory-operation.mjs';
 import { inventoryExpiryInfo, normalizeExpiryDate, normalizeExpiryWarningDays } from '@openlabstock/core/domain/inventory/expiry';
+import { warehouseReceiverContract } from './contracts/warehouse-receiver.mjs';
 
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const packageMetadata = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
@@ -115,6 +116,51 @@ async function stopServer(processHandle) {
   processHandle.kill();
   await exited;
 }
+
+warehouseReceiverContract(test, async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-warehouse-contract-'));
+  let instance;
+  t.after(async () => {
+    await stopServer(instance);
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  instance = await startServer(origin, dir);
+  const session = await login('admin', 'admin123', origin);
+  const admin = (pathname, body) => request(pathname, { origin, session, method: body ? 'POST' : 'GET', body });
+  const settings = await admin('/api/warehouse-sync/settings', { action: 'pairing-code', origin });
+  assert.equal(settings.response.status, 200, JSON.stringify(settings.payload));
+  assert.match(settings.payload.code, /^OLS1\./);
+  const pairing = JSON.parse(Buffer.from(settings.payload.code.slice(5), 'base64url').toString());
+  const member = (await admin('/api/bootstrap')).payload.members.find(({ username }) => username === 'student');
+  assert.ok(member);
+  return {
+    pairing, member,
+    async deviceRequest(pathname, { method, body, token = pairing.token }) {
+      const { response, payload } = await request(pathname, { origin, method, body, requestHeaders: { Authorization: `Bearer ${token}` } });
+      return { status: response.status, body: payload };
+    },
+    async seedMaterial(quantity) {
+      const { response, payload } = await admin('/api/transactions', { type: 'in', materialName: `契约 ${randomUUID()}`, quantity });
+      assert.equal(response.status, 201, JSON.stringify(payload));
+      return payload.transaction.materialId;
+    },
+    async moveStock(materialId, type, quantity) {
+      const { response } = await admin('/api/transactions', { type, materialId, quantity });
+      return { status: response.status };
+    },
+    async readBalance(id) {
+      const { response, payload } = await admin('/api/bootstrap');
+      assert.equal(response.status, 200);
+      return payload.materials.find((item) => item.id === id)?.quantity;
+    },
+    async readLedger(id) {
+      const { response, payload } = await admin('/api/transactions?mode=export');
+      assert.equal(response.status, 200);
+      return payload.transactions.filter((entry) => entry.materialId === id);
+    },
+  };
+});
 
 test('团队工作台在登录前后使用同一托管配置，只为授权接收端显示配对', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-profile-'));
@@ -718,7 +764,9 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const invalidCode = `OLS1.${Buffer.from(JSON.stringify(invalidToken)).toString('base64url')}`;
     assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code: invalidCode })).response.status, 400);
     assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code }, { Origin: 'https://other.example' })).response.status, 403);
-    assert.ok((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code })).payload.materials > 0);
+    const preview = (await send(terminalOrigin, terminalOwner, settings, { action: 'test', code })).payload;
+    assert.ok(preview.materials > 0);
+    assert.equal(preview.inventoryUnitSync, true);
     assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.configured, false);
     const paired = await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code });
     assert.equal(paired.response.status, 200, JSON.stringify(paired.payload));
@@ -744,10 +792,13 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const status = (await send(terminalOrigin, terminalOwner, settings)).payload;
     assert.equal(status.pending, 1);
     assert.equal(status.origin, centerOrigin);
+    assert.equal(status.inventoryUnitSync, true);
     assert.ok(!JSON.stringify(status).includes(code) && !Object.hasOwn(status, 'token'));
     await stopServer(terminal);
     terminal = await startServer(terminalOrigin, terminalDir, env);
-    assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.pending, 1);
+    const restarted = (await send(terminalOrigin, terminalOwner, settings)).payload;
+    assert.equal(restarted.pending, 1);
+    assert.equal(restarted.inventoryUnitSync, true);
     center = await startServer(centerOrigin, centerDir);
     assert.equal((await send(centerOrigin, centerOwner, settings)).payload.configured, true);
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -758,6 +809,48 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const updated = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
     assert.equal(updated.materials.find(({ id }) => id === material.id).quantity, material.quantity - 1);
     assert.equal(updated.transactionTotal, centerData.transactionTotal + 1);
+
+    // Routine sync after pairing brings new server members down without
+    // cloning login credentials, admin roles, or terminal security bindings.
+    const created = await send(centerOrigin, centerOwner, '/api/users', {
+      username: 'late-server-account', name: '配对后加入的成员', password: 'central-password-only', role: 'admin',
+    });
+    assert.equal(created.response.status, 201, JSON.stringify(created.payload));
+    const newMember = created.payload.user;
+    const refresh = await send(terminalOrigin, terminalOwner, settings, { action: 'test' });
+    assert.equal(refresh.response.status, 200, JSON.stringify(refresh.payload));
+    let mirrored;
+    for (let attempt = 0; attempt < 45 && !mirrored; attempt++) {
+      const state = await send(terminalOrigin, terminalOwner, '/api/bootstrap');
+      mirrored = state.payload.members.find(({ id }) => id === newMember.id);
+      if (!mirrored) await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.ok(mirrored, 'The member added after pairing did not appear on the terminal.');
+    assert.equal(mirrored.name, newMember.name);
+    assert.equal(mirrored.groupId, newMember.groupId);
+    assert.equal(mirrored.role, 'member');
+    assert.notEqual(mirrored.username, newMember.username);
+    assert.equal((await send(terminalOrigin, {}, '/api/login', {
+      username: mirrored.username, password: 'central-password-only',
+    })).response.status, 401);
+    const options = await send(terminalOrigin, terminalOwner, '/api/warehouse/members');
+    assert.equal(options.payload.members.find(({ id }) => id === newMember.id)?.cardBound, false);
+    const badge = await send(terminalOrigin, terminalOwner, '/api/warehouse/badge', { userId: newMember.id, action: 'issue' });
+    assert.equal(badge.response.status, 200);
+    const identity = await send(terminalOrigin, {}, '/api/warehouse/identify', { code: badge.payload.code });
+    assert.equal(identity.response.status, 200, JSON.stringify(identity.payload));
+    assert.equal(identity.payload.name, newMember.name);
+    const localSetup = await send(terminalOrigin, terminalOwner, '/api/users/' + newMember.id + '/reset-password', {
+      newPassword: 'late-local-password',
+    });
+    assert.equal(localSetup.response.status, 200, JSON.stringify(localSetup.payload));
+    await stopServer(center);
+    const lateSession = await login(mirrored.username, 'late-local-password', terminalOrigin);
+    const lateMove = await send(terminalOrigin, lateSession, '/api/transactions', {
+      type: 'out', materialId: material.id, quantity: 1, counterparty: '新成员离线登记',
+    }, { 'X-Request-Id': randomUUID() });
+    assert.equal(lateMove.response.status, 201, JSON.stringify(lateMove.payload));
+    assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.pending, 1);
   } finally {
     await Promise.all([stopServer(center), stopServer(terminal)]);
     await Promise.all([centerDir, terminalDir].map((dir) => rm(dir, { recursive: true, force: true })));

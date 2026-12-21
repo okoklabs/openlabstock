@@ -4,7 +4,8 @@ import { terminalStateConfirmation } from './inventory-operation.mjs';
 import { effectiveManualOutboundTransactions, groupConsumptionRows } from './inventory-export.mjs';
 import { inventoryAnomalyEntryLabel, inventoryAnomalyResolutionBody } from './inventory-anomaly.mjs';
 import { serializeJsonRequestBody } from './api-request.mjs';
-import { warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { loadZxing } from './qr-reader';
+import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import {
   createInventoryUnitQrPayload,
   createMaterialQrPayload,
@@ -120,7 +121,6 @@ let pendingSharedImportRequest: { file: File; id: string } | null = null;
 let toastTimer = 0;
 let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
 let qrCodeModulePromise: Promise<typeof import('qrcode')> | null = null;
-let zxingModulePromise: Promise<typeof import('@zxing/browser')> | null = null;
 let transactionLoadPromise: Promise<boolean> | null = null;
 let transactionLoadController: AbortController | null = null;
 let transactionLoadSequence = 0;
@@ -135,11 +135,6 @@ const loadXlsx = () => {
 const loadQrCode = () => {
   qrCodeModulePromise ??= import('qrcode');
   return qrCodeModulePromise;
-};
-
-const loadZxing = () => {
-  zxingModulePromise ??= import('@zxing/browser');
-  return zxingModulePromise;
 };
 
 const toast = (message: string) => {
@@ -3878,6 +3873,12 @@ async function loadBootstrap() {
   document.body.classList.remove('auth-checking', 'auth-login');
   document.body.classList.add('auth-ready');
   finishWorkspaceLoading();
+  const url = new URL(window.location.href);
+  if (url.searchParams.get('view') === 'members') {
+    url.searchParams.delete('view');
+    window.history.replaceState(null, '', url);
+    switchView('members');
+  }
   consumeInventoryLink();
   if ($<HTMLElement>('[data-view="transactions"]')?.classList.contains('active')) void loadRecordPage();
   if ($<HTMLElement>('[data-view="audit"]')?.classList.contains('active')) void loadAuditPage();
@@ -5167,6 +5168,7 @@ function ensureWarehouseSyncModal() {
         <span class="field-hint" data-sync-code-hint></span>
       </div>
       <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
+      <p class="field-hint" data-sync-scope hidden></p>
       <div class="modal-footer" data-sync-actions></div>
     </details>`;
   const heading = $('[data-sync-heading]', panel)!;
@@ -5178,7 +5180,12 @@ function ensureWarehouseSyncModal() {
   const code = $<HTMLInputElement>('#warehouse-pairing-code', panel)!;
   const hint = $('[data-sync-code-hint]', panel)!;
   const status = $('[data-sync-status]', panel)!;
+  const scope = $('[data-sync-scope]', panel)!;
   const actions = $('[data-sync-actions]', panel)!;
+  const showScope = (supported?: boolean | null) => {
+    scope.textContent = warehouseInventoryScope(supported);
+    scope.hidden = false;
+  };
   const endpoint = '/api/warehouse-sync/settings';
   let generation = 0;
   let timer: number;
@@ -5188,6 +5195,7 @@ function ensureWarehouseSyncModal() {
     code.value = '';
     actions.replaceChildren();
   };
+  code.addEventListener('input', () => { scope.hidden = true; status.textContent = ''; });
 
   const addAction = (label: string, primary: boolean, run: () => Promise<void>) => {
     const button = document.createElement('button');
@@ -5216,6 +5224,7 @@ function ensureWarehouseSyncModal() {
     connection.open = true;
     code.value = '';
     codeField.hidden = true;
+    scope.hidden = true;
     $$('[data-sync-member-help]', panel).forEach((item) => item.remove());
     actions.replaceChildren();
     status.textContent = '正在载入同步设置…';
@@ -5228,6 +5237,7 @@ function ensureWarehouseSyncModal() {
         heading.textContent = '连接仓库登记机';
         intro.textContent = '复制配对码，在仓库电脑的「侧栏 → 仓库同步」中展开「连接库存服务器」，再粘贴配对码。';
         status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
+        showScope(config.inventoryUnitSync);
         addAction(config.configured ? '显示配对码' : '生成配对码', true, async () => {
           const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({ action: 'pairing-code', origin: window.location.origin }) });
           if (request !== generation) return;
@@ -5277,6 +5287,7 @@ function ensureWarehouseSyncModal() {
           const summary = warehouseSyncSummary(next, true);
           if (status.textContent !== summary) status.textContent = summary;
           intro.textContent = warehouseSyncAdvice(next);
+          showScope(next.inventoryUnitSync);
           review.className = next.conflict ? 'button primary' : 'button';
           review.textContent = next.conflict ? '核对未同步的登记' : '查看同步详情';
           instruction.replaceChildren(`服务器地址：${next.origin}`, document.createElement('br'),
@@ -5332,13 +5343,17 @@ function ensureWarehouseSyncModal() {
         codeField.hidden = false;
       }
       const command = async (action: 'test' | 'pair') => {
-        if (!code.value.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
+        const pairingCode = code.value;
+        if (!pairingCode.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
+        scope.hidden = true;
         status.textContent = action === 'test' ? '正在测试连接…' : '正在下载库存并初始化…';
-        const result = await api<{ origin: string; materials: number; members: number }>(endpoint,
-          { method: 'POST', body: JSON.stringify({ action, code: code.value }) });
+        const result = await api<{ origin: string; materials: number; members: number; inventoryUnitSync?: boolean | null }>(endpoint,
+          { method: 'POST', body: JSON.stringify({ action, code: pairingCode }) });
         if (request !== generation) return;
         if (action === 'test') {
+          if (code.value !== pairingCode) return;
           status.textContent = `测试通过，尚未初始化 · ${result.materials} 项耗材 · ${result.members} 位成员`;
+          showScope(result.inventoryUnitSync);
         } else {
           code.value = '';
           await loadBootstrap();
@@ -5672,6 +5687,7 @@ function syncSettingsPanels() {
   ensureMaintenanceStatusPanel();
   const mode = warehouseSettingsMode();
   $('[data-open-warehouse]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal;
+  $('[data-manage-warehouse-badges]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal || !state || !canManageMembers(state.user);
   $('[data-open-warehouse-sync]')!.hidden = !mode;
   if (mode) ensureWarehouseSyncModal();
   else if (warehouseSyncModal?.classList.contains('open')) closeModals();

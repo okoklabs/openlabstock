@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,6 +66,20 @@ test('Windows Setup EXE smoke covers install, upgrade, restart and preserved dat
   assert.match(workflow, /Install pinned NSIS compiler/);
   assert.match(workflow, /Test clean install, upgrade and data-safe uninstall/);
   assert.match(workflow, /windows-installer/);
+});
+
+test('Windows upgrade workflow can test a published older installer without publishing the candidate', () => {
+  const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(workflow, /workflow_dispatch:\s+inputs:\s+previous_windows_release:/);
+  const download = workflow.split('id: previous-windows')[1].split('- name: Test clean install')[0];
+  assert.doesNotMatch(download, /\bif:\s*github\.event_name/);
+  assert.match(download, /gh api --paginate --slurp/);
+  assert.match(download, /if \(\$LASTEXITCODE -ne 0\) \{ throw 'Could not list/);
+  assert.match(download, /node .\/scripts\/windows-upgrade-baseline\.mjs \$env:RELEASE_TAG/);
+  assert.match(workflow, /gh release download \$previous --repo \$env:GITHUB_REPOSITORY[^\n]*--pattern "\$filename\.sha256"/);
+  assert.match(workflow, /PREVIOUS_WINDOWS_INSTALLER: \$\{\{ steps\.previous-windows\.outputs\.installer \}\}/);
+  assert.match(workflow, /\$smoke\.PreviousInstaller = \$env:PREVIOUS_WINDOWS_INSTALLER/);
+  assert.match(workflow, /publish:\s+if: github\.event_name == 'push'/);
 });
 
 test('Windows installer requires a completed graceful-shutdown acknowledgement', () => {
@@ -174,6 +189,15 @@ test('Windows operations wizard reads every saved setting and preserves the remo
   assert.match(script, /"`\$NEXT_UPDATE_SCRIPT" update/);
   assert.match(script, /"`\$NEXT_UPDATE_SCRIPT" status/);
   assert.doesNotMatch(script, /Quote-Bash \$NEXT_UPDATE_SCRIPT/);
+});
+
+test('Windows updater rejects a bad local archive and checks both uploaded files before extraction', (t) => {
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File',
+    path.join(rootDir, 'tests', 'fixtures', 'windows-update-archive.ps1'), '-OperationsPath', operationsPath],
+  { encoding: 'utf8', timeout: 20_000 });
+  if (result.error?.code === 'ENOENT') return t.skip('PowerShell is not installed');
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
 test('Windows operations wizard stops on unreadable saved configuration instead of guessing defaults', () => {
