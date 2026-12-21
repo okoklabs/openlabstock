@@ -5,6 +5,11 @@ on:
     tags:
       - '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-r[1-9]*'
   workflow_dispatch:
+    inputs:
+      previous_windows_release:
+        description: 'Override the automatically selected older Windows release (optional)'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -176,9 +181,36 @@ jobs:
             -PortableArchive "release-input/OpenLabStock-windows-x64-portable-$env:RELEASE_TAG.zip" `
             -OutputDirectory release-output
 
+      - name: Download previous Windows installer for upgrade test
+        id: previous-windows
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_WINDOWS_RELEASE: ${{ inputs.previous_windows_release }}
+        run: |
+          $releases = gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list published OpenLabStock releases.' }
+          $previous = $releases | node ./scripts/windows-upgrade-baseline.mjs $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw 'Could not select the previous Windows installer.' }
+          if (!$previous) {
+            Write-Output 'No older published Windows installer; running clean-install and reinstall smoke only.'
+            exit 0
+          }
+          $directory = Join-Path $env:RUNNER_TEMP 'openlabstock-previous-installer'
+          $filename = "OpenLabStock-Setup-windows-x64-$previous.exe"
+          gh release download $previous --repo $env:GITHUB_REPOSITORY --dir $directory --pattern $filename --pattern "$filename.sha256"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the previous installer and its checksum.' }
+          Write-Output "Using published Windows installer $previous to test upgrade to $env:RELEASE_TAG."
+          "installer=$(Join-Path $directory $filename)" >> $env:GITHUB_OUTPUT
+
       - name: Test clean install, upgrade and data-safe uninstall
         shell: pwsh
-        run: ./deploy/windows/installer/smoke.ps1 -Installer "release-output/OpenLabStock-Setup-windows-x64-$env:RELEASE_TAG.exe"
+        env:
+          PREVIOUS_WINDOWS_INSTALLER: ${{ steps.previous-windows.outputs.installer }}
+        run: |
+          $smoke = @{ Installer = "release-output/OpenLabStock-Setup-windows-x64-$env:RELEASE_TAG.exe" }
+          if ($env:PREVIOUS_WINDOWS_INSTALLER) { $smoke.PreviousInstaller = $env:PREVIOUS_WINDOWS_INSTALLER }
+          ./deploy/windows/installer/smoke.ps1 @smoke
 
       - name: Transfer verified Windows installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -88,7 +88,9 @@ test('GitHub publishes the tested production, Windows portable and installer ass
   assert.match(workflow, /cp "\.\.\/openlabstock-releases\/\$base\.tar\.gz" "\.\.\/openlabstock-releases\/\$base\.manifest\.txt" release-output\//);
   assert.match(workflow, /name: production-archive\s+path: \|\s+release-output\/OpenLabStock-production-.*\.tar\.gz\s+release-output\/OpenLabStock-production-.*\.manifest\.txt/);
   assert.match(workflow, /name: Test extracted Windows ZIP\s+shell: pwsh\s+run: .*portable\/smoke\.ps1/);
-  assert.match(workflow, /name: Test clean install, upgrade and data-safe uninstall\s+shell: pwsh\s+run: .*installer\/smoke\.ps1/);
+  const installerSmoke = workflow.split('\n      - name: ')
+    .find((step) => step.startsWith('Test clean install, upgrade and data-safe uninstall\n')) ?? '';
+  assert.match(installerSmoke, /shell: pwsh[\s\S]*run: \|[\s\S]*installer\/smoke\.ps1 @smoke\b/);
   assert.match(workflow, /publish:\s*if: github\.event_name == 'push'\s*needs: \[build, windows-portable, windows-installer\]/);
   assert.match(workflow, /"release-assets\/production-archive\/\$archive" "release-assets\/production-archive\/\$manifest"/);
   assert.match(workflow, /"release-assets\/windows-portable\/\$portable" "release-assets\/windows-portable\/\$portable\.sha256"/);
