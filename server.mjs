@@ -76,11 +76,14 @@ const warehouseEnabled = process.env.WAREHOUSE_TERMINAL === '1' && host === '127
 const portableMode = process.env.OPENLABSTOCK_PORTABLE === '1' && host === '127.0.0.1' && !trustProxy;
 const environmentWarehouseSync = readWarehouseSyncConfig(process.env);
 let warehouseSyncConfig = environmentWarehouseSync;
-const buildInfo = createBuildInfo({
+const buildMetadata = {
   appVersion,
   sourceCommit: process.env.OPENLABSTOCK_SOURCE_COMMIT,
   coreVersion: coreMetadata.version,
   contractsVersion: contractsMetadata.version,
+};
+const buildInfo = createBuildInfo({
+  ...buildMetadata,
   deploymentMode: 'self-hosted',
   authMode: 'local',
   storageMode: 'sqlite',
@@ -89,7 +92,7 @@ const buildInfo = createBuildInfo({
     warehouseSync: Boolean(environmentWarehouseSync),
   },
 });
-const currentBuildInfo = () => withBuildCapabilities(buildInfo, {
+const currentBuildInfo = () => hostedBuild ?? withBuildCapabilities(buildInfo, {
   warehouseSync: Boolean(warehouseSyncConfig),
 });
 const inventoryUnitOperationPath = /^\/api\/inventory-units\/([^/]+)\/operation$/;
@@ -3218,6 +3221,13 @@ async function serveStatic(request, response, url) {
 storage = await openStorage({ dataDir, createDefaultStore, normalizeStore, busyTimeoutMs: sqliteBusyTimeoutMs });
 await readStore();
 sharedPostgresRuntime = await openHostedRuntime({ environment: process.env, checkFineSession });
+const hostedBuild = sharedPostgresRuntime ? createBuildInfo({
+  ...buildMetadata,
+  deploymentMode: 'hosted',
+  authMode: 'fine',
+  storageMode: 'postgres',
+  capabilities: { warehouseTerminal: false, backupRestore: false },
+}) : null;
 if (environmentWarehouseSync && (sharedPostgresRuntime || host !== '127.0.0.1'
   || (warehouseSyncConfig.mode === 'terminal' && trustProxy))) {
   throw new Error('Warehouse sync requires a dedicated loopback SQLite instance');
@@ -3473,6 +3483,10 @@ const server = createServer(async (request, response) => {
     if (hostTeamSlug && url.pathname === '/api/health' && request.method === 'GET') {
       return handleApi(request, response, url);
     }
+    if (hostedBuild && url.pathname === '/api/public-settings' && ['GET', 'HEAD'].includes(request.method)) {
+      // Do not read SQLite settings or tenant details before sign-in.
+      return sendJson(response, 200, { version: appVersion, settings: publicSettings(defaultSettings), build: hostedBuild });
+    }
     if (hostTeamSlug && [warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath].includes(url.pathname)) {
       if (!sharedPostgresRuntime?.handleWarehouseDevice) return sendJson(response, 404, { error: '仓库补传未启用。' });
       const method = url.pathname === warehouseSyncBaselinePath ? 'GET' : 'POST';
@@ -3508,6 +3522,10 @@ const server = createServer(async (request, response) => {
         result = await sharedPostgresRuntime.handle(routedRequest, {
           teamId: sharedPostgresRuntime.resolveTeamId(routedRequest, sharedUrl), body, trustProxy, authMode: bootstrapAuthMode,
         });
+      }
+      if (sharedUrl.pathname === '/api/shared/bootstrap' && result.status === 200 && request.method === 'GET') {
+        const build = withBuildCapabilities(hostedBuild, { warehouseSync: result.body.warehouseSettings === 'receiver' });
+        return sendJson(response, 200, { ...result.body, version: appVersion, build }, result.headers);
       }
       if (Buffer.isBuffer(result.body)) {
         return sendBytes(request, response, result.status, result.body, result.headers);
