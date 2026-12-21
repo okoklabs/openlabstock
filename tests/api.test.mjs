@@ -718,7 +718,9 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const invalidCode = `OLS1.${Buffer.from(JSON.stringify(invalidToken)).toString('base64url')}`;
     assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code: invalidCode })).response.status, 400);
     assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code }, { Origin: 'https://other.example' })).response.status, 403);
-    assert.ok((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code })).payload.materials > 0);
+    const preview = (await send(terminalOrigin, terminalOwner, settings, { action: 'test', code })).payload;
+    assert.ok(preview.materials > 0);
+    assert.equal(preview.inventoryUnitSync, true);
     assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.configured, false);
     const paired = await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code });
     assert.equal(paired.response.status, 200, JSON.stringify(paired.payload));
@@ -744,10 +746,13 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const status = (await send(terminalOrigin, terminalOwner, settings)).payload;
     assert.equal(status.pending, 1);
     assert.equal(status.origin, centerOrigin);
+    assert.equal(status.inventoryUnitSync, true);
     assert.ok(!JSON.stringify(status).includes(code) && !Object.hasOwn(status, 'token'));
     await stopServer(terminal);
     terminal = await startServer(terminalOrigin, terminalDir, env);
-    assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.pending, 1);
+    const restarted = (await send(terminalOrigin, terminalOwner, settings)).payload;
+    assert.equal(restarted.pending, 1);
+    assert.equal(restarted.inventoryUnitSync, true);
     center = await startServer(centerOrigin, centerDir);
     assert.equal((await send(centerOrigin, centerOwner, settings)).payload.configured, true);
     for (let attempt = 0; attempt < 60; attempt++) {

@@ -134,6 +134,30 @@ test('terminal validates changes before committing and recovers from a bad patch
   assert.ok(payload.baseline);
 });
 
+test('inventory-unit support is explicit even when the snapshot has not changed', async (t) => {
+  const server = pairing();
+  const config = { ...pairing(), destination: 'http://127.0.0.1/' };
+  const initial = warehouseBaselineEnvelope(server, new URLSearchParams(), '', sample());
+  const view = { warehouseSync: { lastOperation: () => '', baselineRevision: () => initial.revision } };
+  let declared;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const payload = warehouseBaselineEnvelope(server, url.searchParams, '', sample(), { inventoryUnitSync: declared });
+    assert.equal(payload.revision, initial.revision);
+    assert.equal(payload.baseline, null);
+    assert.equal(payload.inventoryUnitSync, declared);
+    return Response.json(payload);
+  });
+  for (declared of [false, true, undefined]) {
+    let applied = false;
+    assert.equal(await pullWarehouseBaseline(view, config, (...args) => {
+      assert.equal(args[7], declared ?? null);
+      applied = true;
+      return true;
+    }), 'online');
+    assert.equal(applied, true);
+  }
+});
+
 for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessions and card bindings (${paired ? 'graphical pairing' : 'seeded warehouse'})`, async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-baseline-delta-'));
   const makeStore = () => ({

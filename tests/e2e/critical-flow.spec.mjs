@@ -348,7 +348,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 1024, height: 600 });
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
   expect(owner.ok()).toBeTruthy();
-  const status = { enabled: true, connection: 'unreachable', pending: 2, conflict: 0, applied: 0, voided: 0 };
+  const status = { enabled: true, connection: 'unreachable', pending: 2, conflict: 0, applied: 0, voided: 0, inventoryUnitSync: false };
   const materialName = '超长耗材名称'.repeat(16);
   const reason = '成员的课题组已变更，请核对原登记。';
   const operationId = '17c8971b-caf2-4d27-a0a8-d9843e91477d';
@@ -362,6 +362,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await page.goto(`${baseUrl}/warehouse/`);
   const indicator = page.locator('#sync-indicator');
   await expect(indicator).toHaveText('暂时连不上服务器 · 待同步 2 笔');
+  await expect(page.locator('#inventory-sync-scope')).toContainText('按批次、单件或格位管理的物品，请在库存服务器上登记');
   Object.assign(status, { connection: 'online', pending: 1, conflict: 1, applied: 1 });
   await page.reload();
   await expect(indicator).toHaveText('服务器已连接 · 待同步 1 笔 · 需管理员核对 1 笔');
@@ -382,6 +383,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   const panel = await openWarehouseSync(page, testInfo);
   await expect(panel).toContainText('服务器拒绝连接，已暂停');
   await expect(panel).toContainText('核对登记机配对信息');
+  await expect(panel).toContainText('只同步按总数量登记的耗材');
   await panel.screenshot({ path: testInfo.outputPath('sync-paused.png') });
   await panel.getByRole('button', { name: '测试连接' }).click();
   await expect(panel).toContainText('约 18 秒后自动重试');
@@ -427,14 +429,21 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   const testConnection = warehouseSettings.getByRole('button', { name: '测试连接' });
   await expect(testConnection).toBeVisible();
   await expect(warehouseSettings.getByRole('button', { name: '连接并初始化' })).toHaveCount(0);
+  let inventoryUnitSync;
   await page.route('**/api/warehouse-sync/settings', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     expect(route.request().postDataJSON().action).toBe('test');
-    await route.fulfill({ json: { origin: 'https://inventory.example.org', materials: 4, members: 6 } });
+    await route.fulfill({ json: { origin: 'https://inventory.example.org', materials: 4, members: 6, inventoryUnitSync } });
   });
   await warehouseSettings.getByLabel('配对码').fill('OLS1.test-pairing-code');
   await testConnection.click();
   await expect(warehouseSettings.getByRole('status')).toContainText('测试通过，尚未初始化 · 4 项耗材 · 6 位成员');
+  await expect(warehouseSettings.locator('[data-sync-scope]')).toContainText('服务器未说明是否同步库存单元');
+  inventoryUnitSync = false;
+  await warehouseSettings.getByLabel('配对码').fill('OLS1.other-test-pairing-code');
+  await expect(warehouseSettings.locator('[data-sync-scope]')).toBeHidden();
+  await testConnection.click();
+  await expect(warehouseSettings.locator('[data-sync-scope]')).toContainText('只同步按总数量登记的耗材');
   if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
     const image = testInfo.outputPath('warehouse-standalone-settings.png');
     await page.screenshot({ path: image });
