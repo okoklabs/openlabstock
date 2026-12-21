@@ -109,10 +109,13 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
 #search-options { margin-top: .65rem; }
 .camera-tools { margin-top: .65rem; }
 .scan-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem .75rem; }
+.camera-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.camera-tools:has(#camera-preview:not([hidden])) #lookup-help { display: none; }
 #lookup-help, #camera-status { margin: 0; font-size: .875rem; }
-#camera-toggle { color: var(--accent); }
+#camera-toggle, #camera-review { color: var(--accent); }
 #camera-toggle:disabled { color: var(--muted); }
 #camera-tools-panel { margin-top: .55rem; }
+#camera-status { overflow-wrap: anywhere; }
 #camera-status[data-error] { color: #992b23; }
 .camera-preview { position: relative; height: 8rem; margin-top: .45rem; overflow: hidden; background: #17242f; border-radius: .5rem; }
 .camera-preview video { display: block; width: 100%; height: 100%; object-fit: contain; }
@@ -144,6 +147,7 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
   }
   main:has(#register:not([hidden])) .intro p { display: none; }
   main:has(#register:not([hidden])) .notice { min-height: 1.6rem; max-height: 4.7rem; overflow: auto; margin-block: .5rem; }
+  main:has(#register:not([hidden])) .notice:empty { min-height: 0; margin-block: .45rem; }
   #register {
     min-height: 0;
     display: grid;

@@ -609,6 +609,8 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   await page.goto(`${baseUrl}/warehouse/`);
   const start = page.getByRole('button', { name: '用摄像头扫码' });
   const stop = page.getByRole('button', { name: '关闭摄像头' });
+  const review = page.getByRole('button', { name: '核对清单' });
+  const cameraStatus = page.locator('#camera-status');
   const badge = page.getByLabel('个人码或卡号');
   const rows = page.locator('#cart li');
   const preview = page.locator('#camera-preview');
@@ -626,11 +628,12 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   await expect.poll(lastTrack).toBeUndefined();
   await start.click();
   await expect(preview).toBeVisible();
+  await expect(review).toBeHidden();
   // This exact old label was missed by the default ZXing finder at its upright
   // orientation. It must still decode and reach the local catalog's 404 path.
   const difficultLabel = 'https://former.example.test/?material=031984fc-1eb6-408f-8dc6-2df01becc72d';
   await show(difficultLabel);
-  await expect(page.locator('#notice')).toContainText('本机找不到此标签');
+  await expect(cameraStatus).toContainText('本机找不到此标签');
   await expect(rows).toHaveCount(0);
   const scaleSensitiveLabel = 'https://another.example.test/?material=f8f3dfb4-40ff-48ee-b86d-d3bc473f6ac4';
   const resolvedScaledLabel = page.waitForResponse((response) => new URL(response.url()).searchParams.get('code') === scaleSensitiveLabel);
@@ -639,15 +642,20 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   await expect(rows).toHaveCount(0);
   await show(`https://former.example.test/?material=${material.id}`);
   await expect(rows).toHaveCount(1);
+  await expect(cameraStatus).toContainText(`已添加 ${material.name}`);
+  await expect(review).toBeVisible();
   await show(`https://former.example.test/?unit=${unit.id}`);
   await expect(rows).toHaveCount(2);
   await expect(rows.last()).toContainText('摄像头测试批次');
   await show(`https://another.example.test/?material=${material.id}`);
-  await expect(page.locator('#notice')).toContainText('已在清单里');
+  await expect(cameraStatus).toContainText('已在清单里');
   await expect(page.getByLabel(`${material.name}数量`)).toHaveValue('1');
   await expect(stop).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-  if (testInfo.project.name === 'desktop') await expect(page.getByRole('button', { name: '确认出库' })).toBeInViewport();
+  if (testInfo.project.name === 'desktop') {
+    await expect(preview).toBeInViewport({ ratio: 0.99 });
+    await expect(page.getByRole('button', { name: '确认出库' })).toBeInViewport();
+  }
   if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
     const shot = testInfo.outputPath(`warehouse-camera-${width}x${height}.png`);
     await page.screenshot({ path: shot, fullPage: true });
@@ -655,9 +663,16 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   }
   const afterScan = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   expect(afterScan.transactionTotal).toBe(before.transactionTotal);
-  await page.getByLabel('去向', { exact: true }).fill('摄像头登记测试工位');
+  await review.press('Enter');
   await expect(preview).toBeHidden();
   await expect.poll(lastTrack).toBe('ended');
+  const cartTitle = page.getByRole('heading', { name: '登记清单' });
+  await expect(cartTitle).toBeFocused();
+  await expect(cartTitle).toBeInViewport();
+  await expect(rows).toHaveCount(2);
+  const afterReview = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(afterReview.transactionTotal).toBe(before.transactionTotal);
+  await page.getByLabel('去向', { exact: true }).fill('摄像头登记测试工位');
   await page.getByRole('button', { name: '确认出库' }).click();
   await expect(page.locator('#notice')).toHaveText('2 项出库登记已保存在这台电脑。');
   const after = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();

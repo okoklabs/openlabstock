@@ -1,5 +1,5 @@
 ---
-import { ArrowDownToLine, ArrowUpFromLine, Search, Video } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, ListChecks, Search, Video } from 'lucide-react';
 import '../styles/warehouse.css';
 ---
 <!doctype html>
@@ -66,7 +66,10 @@ import '../styles/warehouse.css';
         <div class="camera-tools">
           <div class="scan-options">
             <p id="lookup-help" class="hint">可用扫码枪，也可输入名称查找。</p>
-            <button id="camera-toggle" type="button" aria-controls="camera-tools-panel" aria-expanded="false"><Video size={20} aria-hidden="true" /><span id="camera-toggle-label">用摄像头扫码</span></button>
+            <div class="camera-actions">
+              <button id="camera-toggle" type="button" aria-controls="camera-tools-panel" aria-expanded="false"><Video size={20} aria-hidden="true" /><span id="camera-toggle-label">用摄像头扫码</span></button>
+              <button id="camera-review" type="button" hidden><ListChecks size={18} aria-hidden="true" /> 核对清单</button>
+            </div>
           </div>
           <div id="camera-tools-panel" hidden>
             <p id="camera-status" class="hint" role="status"></p>
@@ -82,7 +85,7 @@ import '../styles/warehouse.css';
         </div>
         </div>
         <form id="confirm-form">
-          <div class="cart-heading"><h2>登记清单</h2><span id="cart-count">0 项</span></div>
+          <div class="cart-heading"><h2 id="cart-title" tabindex="-1">登记清单</h2><span id="cart-count">0 项</span></div>
           <div class="cart-scroll">
             <p id="cart-empty" class="hint">扫标签或查找物品后，清单会显示在这里。确认后才更新库存。</p>
             <ol id="cart"></ol>

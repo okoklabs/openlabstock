@@ -80,6 +80,10 @@ function setCameraStatus(text: string, error = false) {
   status.toggleAttribute('data-error', error);
 }
 
+function updateCameraReview() {
+  button('camera-review').hidden = element('camera-preview').hidden || !rows.size;
+}
+
 function stopCamera(feedback = '') {
   cameraGeneration += 1;
   cameraOpening = false;
@@ -91,6 +95,7 @@ function stopCamera(feedback = '') {
   video.pause();
   video.srcObject = null;
   element('camera-preview').hidden = true;
+  updateCameraReview();
   element('camera-tools-panel').hidden = !feedback;
   button('camera-toggle').setAttribute('aria-expanded', String(Boolean(feedback)));
   element('camera-toggle-label').textContent = '用摄像头扫码';
@@ -128,6 +133,7 @@ async function startCamera() {
     const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 180, delayBetweenScanSuccess: 700 });
     const retryFrame = createQrFrameRetry(reader, video);
     let lastCode = '';
+    setCameraStatus('将物品二维码对准取景框。');
     const controls = await reader.decodeFromVideoElement(video, (result) => {
       if (generation !== cameraGeneration || !identity || busy || pending || directionDialog.open) return;
       const code = (result?.getText() ?? retryFrame()).trim();
@@ -136,13 +142,13 @@ async function startCamera() {
       if (!key || key === lastCode) return;
       lastCode = key;
       touchSession();
-      void run(() => lookupItem(code, true));
+      void run(() => lookupItem(code, true), undefined, setCameraStatus);
     });
     if (generation !== cameraGeneration) { controls.stop(); return; }
     cameraControls = controls;
     preview.hidden = false;
+    updateCameraReview();
     element('camera-toggle-label').textContent = '关闭摄像头';
-    setCameraStatus('依次出示物品二维码，扫到同一张不会重复加数量。');
   } catch (failure) {
     if (generation !== cameraGeneration) return;
     const name = (failure as { name?: string }).name;
@@ -158,6 +164,10 @@ async function startCamera() {
 button('camera-toggle').addEventListener('click', () => {
   if (cameraOpening || cameraControls) stopCamera();
   else void startCamera();
+});
+button('camera-review').addEventListener('click', () => {
+  stopCamera();
+  element('cart-title').focus();
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); });
 window.addEventListener('pagehide', () => stopCamera());
@@ -208,7 +218,7 @@ function trackExpiry(next: Identity) {
   }, next.expiresInMs);
 }
 
-async function run(work: () => Promise<void>, trigger?: HTMLButtonElement) {
+async function run(work: () => Promise<void>, trigger?: HTMLButtonElement, report = message) {
   if (busy) return;
   const restoreTrigger = trigger === document.activeElement;
   busy = true;
@@ -218,7 +228,7 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement) {
   } catch (error) {
     const text = error instanceof RequestError ? error.message : '未收到本机服务响应，请检查启动窗口后重试。';
     if (error instanceof RequestError && error.status === 401 && identity) waitForMember(text, true);
-    else message(text, true);
+    else report(text, true);
   } finally {
     busy = false;
     if (trigger) trigger.disabled = false;
@@ -230,11 +240,13 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement) {
 function updateControls() {
   const frozen = pending !== null;
   element('counterparty-label').textContent = direction === 'out' ? '去向' : '来源';
+  input('counterparty').placeholder = direction === 'out' ? '房间号、领用人或项目' : '供应商或物品来源';
   confirm.textContent = frozen ? '重试提交' : `确认${direction === 'out' ? '出库' : '入库'}${rows.size ? ` · ${rows.size} 项` : ''}`;
   for (const control of document.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
     '[name="direction"], #scan-form input, #scan-form button, #camera-toggle, #counterparty, #note, #search-results button',
   )) control.disabled = frozen;
   confirm.disabled = !rows.size || busy;
+  updateCameraReview();
 }
 
 function buildChoices(line: Line) {
@@ -309,18 +321,19 @@ function drawCart() {
 
 function addItem(item: Item, viaCamera = false) {
   if (pending) return;
+  const report = viaCamera ? setCameraStatus : message;
   for (const line of cart.children) line.removeAttribute('data-highlighted');
   if (rows.has(item.id)) {
     const line = [...cart.querySelectorAll<HTMLElement>('[data-item-id]')].find((entry) => entry.dataset.itemId === item.id);
     line?.setAttribute('data-highlighted', '');
     if (!viaCamera) line?.scrollIntoView({ block: 'nearest' });
-    message(`${item.name}已在清单里。需要更多时，请修改该行数量。`);
+    report(`${item.name}已在清单里。需要更多时，请修改该行数量。`);
   } else if (rows.size >= 50) {
-    message('一张清单最多 50 项，请先完成当前登记。', true);
+    report('一张清单最多 50 项，请先完成当前登记。', true);
   } else {
     rows.set(item.id, { item, quantity: 1, choice: '' });
     drawCart();
-    message(`已添加 ${item.name}。`);
+    report(`已添加 ${item.name}。`);
   }
   if (!viaCamera) {
     scan.value = '';
@@ -403,14 +416,15 @@ onSubmit('login-form', async () => {
 async function lookupItem(value: string, viaCamera = false) {
   if (pending) return;
   if (!value) return;
+  const report = viaCamera ? setCameraStatus : message;
   if (/^OLS1[A-F0-9]{32}$/i.test(value)) {
-    message('这是个人码。请先点击「结束 / 换人」，再为下一位成员识别。', true);
+    report('这是个人码。请先点击「结束 / 换人」，再为下一位成员识别。', true);
     if (!viaCamera) scan.select();
     return;
   }
   const label = Boolean(inventoryTargetFromQrText(value));
   if (value.length > 2048 || (!label && (viaCamera || value.length > 120 || /^https?:\/\//i.test(value)))) {
-    message('无法识别标签。请重新扫码，或输入物品名称查找。', true);
+    report('无法识别标签。请重新扫码，或输入物品名称查找。', true);
     if (!viaCamera) scan.select();
     return;
   }
