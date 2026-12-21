@@ -1,4 +1,6 @@
 // The wire schema carries current inventory and directory data only.
+import { randomBytes } from 'node:crypto';
+import { hashPassword } from '../../password.mjs';
 import { diffBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
 const inventoryTables = [
   ['materials', 'id,name,category,quantity,safety_stock,expiry_warning_days,unit,spec,tracking_mode,position_code_help,usage_context_help,active,updated_at', 'id'],
@@ -28,7 +30,7 @@ export function readWarehouseBaseline(database, deviceId, afterOperation, includ
   }
 }
 
-function applyWarehouseBaseline(database, baseline, initializingOwner) {
+function applyWarehouseBaseline(database, baseline, { initializingOwner, initialPassword } = {}) {
   const defaultGroup = baseline.groups.find((group) => group.is_default === 1);
   if (!defaultGroup || baseline.groups.filter((group) => group.is_default === 1).length !== 1) throw new Error('Invalid warehouse default group');
   const existingGroups = database.prepare('SELECT id FROM groups').all();
@@ -41,9 +43,11 @@ function applyWarehouseBaseline(database, baseline, initializingOwner) {
 
   const ownerId = database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get().value;
   const members = new Map(baseline.members.map((member) => [member.id, member]));
+  const localUsers = database.prepare('SELECT id, name, group_id FROM users').all();
+  const localIds = new Set(localUsers.map(({ id }) => id));
   const saveMember = database.prepare('UPDATE users SET name = ?, group_id = ?, active = ? WHERE id = ?');
   const removeSessions = database.prepare('DELETE FROM sessions WHERE user_id = ?');
-  for (const user of database.prepare('SELECT id, name, group_id, active FROM users').all()) {
+  for (const user of localUsers) {
     const member = members.get(user.id);
     const groupId = member?.group_id ?? defaultGroup.id;
     if (!centerGroups.has(groupId)) throw new Error('Invalid warehouse member group');
@@ -51,6 +55,7 @@ function applyWarehouseBaseline(database, baseline, initializingOwner) {
     if (user.id !== initializingOwner && (!active || groupId !== user.group_id)) removeSessions.run(user.id);
     saveMember.run(member?.name ?? user.name, groupId, active, user.id);
   }
+  insertBaselineMembers(database, baseline.members.filter(({ id }) => !localIds.has(id)), initialPassword);
   const removeGroup = database.prepare('DELETE FROM groups WHERE id = ?');
   for (const group of existingGroups) if (!centerGroups.has(group.id)) removeGroup.run(group.id);
 
@@ -141,6 +146,7 @@ export function warehouseSyncReader(database) {
     lastSyncAt: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_last_success'").get()?.value ?? null,
     canReviewAdjustments: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value === '1',
     baselineRevision: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_baseline'").get()?.value ?? '',
+    needsMemberDirectoryRefresh: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_member_directory'").get()?.value !== '1',
     readBaseline: (deviceId, afterOperation, includeAccounts) => readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts),
     binding: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_binding'").get()?.value,
     settings: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_settings'").get()?.value,
@@ -157,11 +163,11 @@ export function warehouseSyncWriter(database, clearSnapshot) {
     bind: (binding) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_binding', ?)").run(binding),
     saveSettings: (config) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_settings', ?)").run(JSON.stringify(config)),
     initialize(revision, baseline, localOwner, password) {
-      applyWarehouseBaseline(database, baseline, localOwner);
-      insertBaselineMembers(database, baseline.members, password);
+      applyWarehouseBaseline(database, baseline, { initializingOwner: localOwner, initialPassword: password });
       const save = database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
       save.run('warehouse_sync_baseline', revision);
       save.run('warehouse_sync_local_owner', localOwner);
+      save.run('warehouse_sync_member_directory', '1');
       clearSnapshot();
     },
     enqueue: (operation, localTransactionIds) => database.prepare(`INSERT INTO warehouse_sync_outbox
@@ -180,9 +186,10 @@ export function warehouseSyncWriter(database, clearSnapshot) {
     applyBaseline(afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline) {
       const reader = warehouseSyncReader(database);
       if (reader.head() || reader.lastOperation() !== afterOperation || reader.baselineRevision() !== expectedRevision) return false;
-      if (expectedRevision === revision) return true;
+      if (expectedRevision === revision && !reader.needsMemberDirectoryRefresh()) return true;
+      if (!baseline) return false;
       if (!applyMaterialQuantityDelta(database, baseline, baseBaseline, deltaChanges)) applyWarehouseBaseline(database, baseline);
-      database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_baseline', ?)
+      database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_baseline', ?), ('warehouse_sync_member_directory', '1')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(revision);
       clearSnapshot();
       return true;
@@ -210,14 +217,17 @@ export function warehouseSyncWriter(database, clearSnapshot) {
   };
 }
 
-function insertBaselineMembers(database, members, { salt, passwordHash }) {
+function insertBaselineMembers(database, members, initialPassword) {
+  if (!members.length) return;
+  // Fresh accounts receive no usable password or privileges from the server.
+  const { salt, passwordHash } = initialPassword ?? hashPassword(randomBytes(32).toString('hex'));
   const occupied = new Set(database.prepare('SELECT username FROM users').all().map(({ username }) => username.toLowerCase()));
-  const reserved = new Set(members.map(({ username }) => username.toLowerCase()));
+  const reserved = new Set(members.flatMap(({ username }) => username ? [username.toLowerCase()] : []));
   const insert = database.prepare(`INSERT INTO users (id, username, name, role, group_id, active, salt, password_hash)
     VALUES (?, ?, ?, 'member', ?, ?, ?, ?)`);
   for (const member of members) {
     let username = member.username;
-    if (occupied.has(username.toLowerCase())) {
+    if (!username || occupied.has(username.toLowerCase())) {
       const prefix = `member-${member.id.slice(0, 8)}`;
       username = prefix;
       let suffix = 2;

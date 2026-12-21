@@ -758,6 +758,48 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const updated = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
     assert.equal(updated.materials.find(({ id }) => id === material.id).quantity, material.quantity - 1);
     assert.equal(updated.transactionTotal, centerData.transactionTotal + 1);
+
+    // Routine sync after pairing brings new server members down without
+    // cloning login credentials, admin roles, or terminal security bindings.
+    const created = await send(centerOrigin, centerOwner, '/api/users', {
+      username: 'late-server-account', name: '配对后加入的成员', password: 'central-password-only', role: 'admin',
+    });
+    assert.equal(created.response.status, 201, JSON.stringify(created.payload));
+    const newMember = created.payload.user;
+    const refresh = await send(terminalOrigin, terminalOwner, settings, { action: 'test' });
+    assert.equal(refresh.response.status, 200, JSON.stringify(refresh.payload));
+    let mirrored;
+    for (let attempt = 0; attempt < 45 && !mirrored; attempt++) {
+      const state = await send(terminalOrigin, terminalOwner, '/api/bootstrap');
+      mirrored = state.payload.members.find(({ id }) => id === newMember.id);
+      if (!mirrored) await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.ok(mirrored, 'The member added after pairing did not appear on the terminal.');
+    assert.equal(mirrored.name, newMember.name);
+    assert.equal(mirrored.groupId, newMember.groupId);
+    assert.equal(mirrored.role, 'member');
+    assert.notEqual(mirrored.username, newMember.username);
+    assert.equal((await send(terminalOrigin, {}, '/api/login', {
+      username: mirrored.username, password: 'central-password-only',
+    })).response.status, 401);
+    const options = await send(terminalOrigin, terminalOwner, '/api/warehouse/members');
+    assert.equal(options.payload.members.find(({ id }) => id === newMember.id)?.cardBound, false);
+    const badge = await send(terminalOrigin, terminalOwner, '/api/warehouse/badge', { userId: newMember.id, action: 'issue' });
+    assert.equal(badge.response.status, 200);
+    const identity = await send(terminalOrigin, {}, '/api/warehouse/identify', { code: badge.payload.code });
+    assert.equal(identity.response.status, 200, JSON.stringify(identity.payload));
+    assert.equal(identity.payload.name, newMember.name);
+    const localSetup = await send(terminalOrigin, terminalOwner, '/api/users/' + newMember.id + '/reset-password', {
+      newPassword: 'late-local-password',
+    });
+    assert.equal(localSetup.response.status, 200, JSON.stringify(localSetup.payload));
+    await stopServer(center);
+    const lateSession = await login(mirrored.username, 'late-local-password', terminalOrigin);
+    const lateMove = await send(terminalOrigin, lateSession, '/api/transactions', {
+      type: 'out', materialId: material.id, quantity: 1, counterparty: '新成员离线登记',
+    }, { 'X-Request-Id': randomUUID() });
+    assert.equal(lateMove.response.status, 201, JSON.stringify(lateMove.payload));
+    assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.pending, 1);
   } finally {
     await Promise.all([stopServer(center), stopServer(terminal)]);
     await Promise.all([centerDir, terminalDir].map((dir) => rm(dir, { recursive: true, force: true })));
