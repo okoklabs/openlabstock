@@ -70,7 +70,11 @@ test('Windows Setup EXE smoke covers install, upgrade, restart and preserved dat
 test('Windows upgrade workflow can test a published older installer without publishing the candidate', () => {
   const workflow = readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
   assert.match(workflow, /workflow_dispatch:\s+inputs:\s+previous_windows_release:/);
-  assert.match(workflow, /if: github\.event_name == 'workflow_dispatch' && inputs\.previous_windows_release != ''/);
+  const download = workflow.split('id: previous-windows')[1].split('- name: Test clean install')[0];
+  assert.doesNotMatch(download, /\bif:\s*github\.event_name/);
+  assert.match(download, /gh api --paginate --slurp/);
+  assert.match(download, /if \(\$LASTEXITCODE -ne 0\) \{ throw 'Could not list/);
+  assert.match(download, /node .\/scripts\/windows-upgrade-baseline\.mjs \$env:RELEASE_TAG/);
   assert.match(workflow, /gh release download \$previous --repo \$env:GITHUB_REPOSITORY[^\n]*--pattern "\$filename\.sha256"/);
   assert.match(workflow, /PREVIOUS_WINDOWS_INSTALLER: \$\{\{ steps\.previous-windows\.outputs\.installer \}\}/);
   assert.match(workflow, /\$smoke\.PreviousInstaller = \$env:PREVIOUS_WINDOWS_INSTALLER/);

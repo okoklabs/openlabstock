@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       previous_windows_release:
-        description: 'Previous published tag for a Windows upgrade test (optional)'
+        description: 'Override the automatically selected older Windows release (optional)'
         type: string
         required: false
 
@@ -183,20 +183,24 @@ jobs:
 
       - name: Download previous Windows installer for upgrade test
         id: previous-windows
-        if: github.event_name == 'workflow_dispatch' && inputs.previous_windows_release != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_WINDOWS_RELEASE: ${{ inputs.previous_windows_release }}
         run: |
-          $previous = $env:PREVIOUS_WINDOWS_RELEASE
-          if ($previous -cnotmatch '^[0-9]{8}-r[1-9][0-9]*$' -or $previous -eq $env:RELEASE_TAG) {
-            throw 'Specify a different published OpenLabStock release tag (YYYYMMDD-rN).'
+          $releases = gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list published OpenLabStock releases.' }
+          $previous = $releases | node ./scripts/windows-upgrade-baseline.mjs $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw 'Could not select the previous Windows installer.' }
+          if (!$previous) {
+            Write-Output 'No older published Windows installer; running clean-install and reinstall smoke only.'
+            exit 0
           }
           $directory = Join-Path $env:RUNNER_TEMP 'openlabstock-previous-installer'
           $filename = "OpenLabStock-Setup-windows-x64-$previous.exe"
           gh release download $previous --repo $env:GITHUB_REPOSITORY --dir $directory --pattern $filename --pattern "$filename.sha256"
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the previous installer and its checksum.' }
+          Write-Output "Using published Windows installer $previous to test upgrade to $env:RELEASE_TAG."
           "installer=$(Join-Path $directory $filename)" >> $env:GITHUB_OUTPUT
 
       - name: Test clean install, upgrade and data-safe uninstall
