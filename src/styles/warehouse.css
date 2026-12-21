@@ -67,8 +67,10 @@ summary { color: var(--accent); cursor: pointer; padding-block: .5rem; width: fi
 .login-form, .confirm-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
 .login-form button { justify-self: start; }
 .member-bar, .cart-heading { display: flex; justify-content: space-between; align-items: center; gap: .8rem; }
-.member-bar div { display: grid; overflow-wrap: anywhere; }
-#member-group, #cart-count { color: var(--muted); }
+.member-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: .2rem .6rem; min-width: 0; overflow-wrap: anywhere; }
+.member-label { font-size: .875rem; }
+#end-session { flex-shrink: 0; }
+.member-label, #member-group, #cart-count { color: var(--muted); }
 .directions { min-inline-size: 0; padding: .5rem 0 0; margin: 1.2rem 0 .45rem; border: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
 .directions legend { padding: 0; font-weight: 600; }
 .directions label { position: relative; cursor: pointer; }
@@ -104,7 +106,17 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
 .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem 1.25rem; }
 .sync-indicator { color: var(--muted); font-size: .9rem; font-weight: 650; }
 .sync-indicator[data-attention] { color: #922d23; }
-#lookup-help, #search-options { margin-top: .65rem; }
+#search-options { margin-top: .65rem; }
+.camera-tools { margin-top: .65rem; }
+.scan-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem .75rem; }
+#lookup-help, #camera-status { margin: 0; font-size: .875rem; }
+#camera-toggle { color: var(--accent); }
+#camera-toggle:disabled { color: var(--muted); }
+#camera-tools-panel { margin-top: .55rem; }
+#camera-status[data-error] { color: #992b23; }
+.camera-preview { position: relative; height: 8rem; margin-top: .45rem; overflow: hidden; background: #17242f; border-radius: .5rem; }
+.camera-preview video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.camera-frame { position: absolute; width: 6.5rem; aspect-ratio: 1; inset: 50% auto auto 50%; transform: translate(-50%, -50%); border: 2px solid white; border-radius: .5rem; outline: 1px solid #17242f; pointer-events: none; }
 .cart-scroll, #search-options { min-height: 0; }
 .confirmation { padding-top: .8rem; border-top: 1px solid var(--line); }
 #direction-dialog { max-width: 29rem; border: 1px solid var(--line); border-radius: .85rem; padding: 1.35rem; color: inherit; }
