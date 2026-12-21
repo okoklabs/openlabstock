@@ -269,8 +269,8 @@ function describeConflict(receipt, operation, store) {
   return { ...receipt, occurredAt: operation.occurredAt, direction, itemCount: lines.length, lines, ...reviewOptions(operation) };
 }
 
-function centerConflictBalances(view, operation) {
-  const ids = new Set(operationLines(operation).filter((line) => line.kind === 'material').map((line) => line.id));
+function centerConflictBalances(view, materialIds) {
+  const ids = new Set(materialIds);
   return view.readCurrentInventoryStore().materials.filter((item) => item.active && ids.has(item.id))
     .map(({ id, quantity }) => ({ id, quantity }));
 }
@@ -401,36 +401,53 @@ export function replayWarehouseReceipt({ identity: { attempt }, inputHash, revie
   return null;
 }
 
-export async function receiveWarehouseOperation(view, config, input, register, registerWorkbench, resolving = false) {
-  const operation = parseWarehouseOperation(config, input, resolving);
+// The caller authenticates the pairing and runs this entire use case inside the
+// warehouse/tenant write transaction. The adapter must serialize the same receipt
+// key, protect concurrent stock writes and roll back only the batch on conflict.
+export async function applyWarehouseOperation(repository, operation) {
   const { identity, actorId, actorGroupId, occurredAt, inputHash, review } = operation;
   const { batch, registration } = reviewedWarehouseContent(operation);
-  const receiptId = identity.operationId;
-  const previous = view.warehouseSync.findReceipt(config.deviceId, receiptId);
+  const { deviceId, operationId } = identity;
+  const previous = await repository.findReceipt(deviceId, operationId);
   const replay = replayWarehouseReceipt(operation, previous);
   if (replay) return replay;
   let receipt;
   try {
-    const recordIds = review?.action === 'void' ? [] : await view.warehouseSync.applyBatch(async () => {
-      const member = view.readActiveUser(actorId);
+    const recordIds = review?.action === 'void' ? [] : await repository.withBatchSavepoint(async () => {
+      const member = await repository.readActiveMember(actorId);
       if (!member || member.groupId !== actorGroupId) throw failure(403, '成员已停用或课题组已变更。');
       const actor = { ...member, role: 'member', isOwner: false };
-      if (registration) return [(await registerWorkbench(view, actor, registration, occurredAt)).recordId];
+      if (registration) return [await repository.registerWorkbench(actor, registration, occurredAt)];
       const results = [];
-      for (const line of batch.lines) results.push(await register(view, actor, batch, line, occurredAt));
+      for (const line of batch.lines) results.push(await repository.registerLine(actor, batch, line, occurredAt));
       return results;
     });
     const records = batch ? { transactionIds: recordIds } : { recordIds };
     receipt = { ...identity, state: 'applied', ...records, processedAt: new Date().toISOString() };
   } catch (error) {
     if (![400, 403, 404, 409].includes(error.statusCode)) throw error;
+    const materialIds = operationLines(operation).filter(({ kind }) => kind === 'material').map(({ id }) => id);
     receipt = { ...identity, state: 'conflict', reason: error.message, processedAt: new Date().toISOString(),
-      balances: centerConflictBalances(view, operation) };
+      balances: await repository.readConflictBalances(materialIds) };
   }
   if (review) receipt.review = review;
-  if (previous) view.warehouseSync.updateReceipt(config.deviceId, receiptId, receipt);
-  else view.warehouseSync.saveReceipt(config.deviceId, receiptId, inputHash, receipt);
+  if (previous) await repository.updateReceipt(deviceId, operationId, receipt);
+  else await repository.saveReceipt(deviceId, operationId, inputHash, receipt);
   return receipt;
+}
+
+export async function receiveWarehouseOperation(view, config, input, register, registerWorkbench, resolving = false) {
+  const operation = parseWarehouseOperation(config, input, resolving);
+  return applyWarehouseOperation({
+    findReceipt: (...args) => view.warehouseSync.findReceipt(...args),
+    saveReceipt: (...args) => view.warehouseSync.saveReceipt(...args),
+    updateReceipt: (...args) => view.warehouseSync.updateReceipt(...args),
+    withBatchSavepoint: (apply) => view.warehouseSync.applyBatch(apply),
+    readActiveMember: (actorId) => view.readActiveUser(actorId),
+    registerLine: (...args) => register(view, ...args),
+    registerWorkbench: async (...args) => (await registerWorkbench(view, ...args)).recordId,
+    readConflictBalances: (materialIds) => centerConflictBalances(view, materialIds),
+  }, operation);
 }
 
 export async function uploadWarehouseHead(view, config, acknowledge) {

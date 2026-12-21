@@ -24,6 +24,7 @@ import { detectMobileKeyboard, measureMobileViewport } from '../src/scripts/mobi
 import { paginateRecords } from '../src/scripts/record-pagination.mjs';
 import { terminalStateConfirmation } from '../src/scripts/inventory-operation.mjs';
 import { inventoryExpiryInfo, normalizeExpiryDate, normalizeExpiryWarningDays } from '@openlabstock/core/domain/inventory/expiry';
+import { warehouseReceiverContract } from './contracts/warehouse-receiver.mjs';
 
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const packageMetadata = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
@@ -115,6 +116,51 @@ async function stopServer(processHandle) {
   processHandle.kill();
   await exited;
 }
+
+warehouseReceiverContract(test, async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-warehouse-contract-'));
+  let instance;
+  t.after(async () => {
+    await stopServer(instance);
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  instance = await startServer(origin, dir);
+  const session = await login('admin', 'admin123', origin);
+  const admin = (pathname, body) => request(pathname, { origin, session, method: body ? 'POST' : 'GET', body });
+  const settings = await admin('/api/warehouse-sync/settings', { action: 'pairing-code', origin });
+  assert.equal(settings.response.status, 200, JSON.stringify(settings.payload));
+  assert.match(settings.payload.code, /^OLS1\./);
+  const pairing = JSON.parse(Buffer.from(settings.payload.code.slice(5), 'base64url').toString());
+  const member = (await admin('/api/bootstrap')).payload.members.find(({ username }) => username === 'student');
+  assert.ok(member);
+  return {
+    pairing, member,
+    async deviceRequest(pathname, { method, body, token = pairing.token }) {
+      const { response, payload } = await request(pathname, { origin, method, body, requestHeaders: { Authorization: `Bearer ${token}` } });
+      return { status: response.status, body: payload };
+    },
+    async seedMaterial(quantity) {
+      const { response, payload } = await admin('/api/transactions', { type: 'in', materialName: `契约 ${randomUUID()}`, quantity });
+      assert.equal(response.status, 201, JSON.stringify(payload));
+      return payload.transaction.materialId;
+    },
+    async moveStock(materialId, type, quantity) {
+      const { response } = await admin('/api/transactions', { type, materialId, quantity });
+      return { status: response.status };
+    },
+    async readBalance(id) {
+      const { response, payload } = await admin('/api/bootstrap');
+      assert.equal(response.status, 200);
+      return payload.materials.find((item) => item.id === id)?.quantity;
+    },
+    async readLedger(id) {
+      const { response, payload } = await admin('/api/transactions?mode=export');
+      assert.equal(response.status, 200);
+      return payload.transactions.filter((entry) => entry.materialId === id);
+    },
+  };
+});
 
 test('团队工作台在登录前后使用同一托管配置，只为授权接收端显示配对', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-profile-'));
