@@ -62,7 +62,10 @@ test('one worker, capped exponential cooldown, immediate pull after upload and r
 
 test('HTTP failures do not acknowledge rows; pairing rejection pauses both directions until resume', async (t) => {
   const config = terminal();
-  const view = { warehouseSync: { head: () => ({ state: 'pending', payload: '{}' }), lastOperation: () => '', baselineRevision: () => '' } };
+  const view = { warehouseSync: {
+    head: () => ({ state: 'pending', payload: '{}' }), lastOperation: () => '', baselineRevision: () => '',
+    needsMemberDirectoryRefresh: () => false,
+  } };
   let status;
   const http = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status }));
   for (const [code, expected] of [[200, 'attention'], [408, 'unreachable'], [429, 'serverBusy'], [503, 'serverBusy'], [409, 'attention'],

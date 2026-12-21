@@ -79,7 +79,7 @@ test('terminal validates changes before committing and recovers from a bad patch
   let mutate;
   let payload;
   let negotiated;
-  const view = { warehouseSync: { lastOperation: () => '', baselineRevision: () => revision } };
+  const view = { warehouseSync: { lastOperation: () => '', baselineRevision: () => revision, needsMemberDirectoryRefresh: () => false } };
   t.mock.method(globalThis, 'fetch', async (url) => {
     negotiated = url.searchParams.get('delta');
     payload = structuredClone(warehouseBaselineEnvelope(server, url.searchParams, '', sample(quantity)));
@@ -132,6 +132,35 @@ test('terminal validates changes before committing and recovers from a bad patch
   await pull();
   assert.equal(negotiated, null);
   assert.ok(payload.baseline);
+});
+
+test('a previously paired terminal requests the directory once even at the same snapshot revision', async (t) => {
+  const server = pairing();
+  const config = { ...pairing(), destination: 'http://127.0.0.1/' };
+  const full = warehouseBaselineEnvelope(server, new URLSearchParams(), '', sample());
+  let needsRefresh = true;
+  let query;
+  const view = { warehouseSync: {
+    lastOperation: () => '', baselineRevision: () => full.revision, needsMemberDirectoryRefresh: () => needsRefresh,
+  } };
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    query = url.searchParams;
+    return Response.json(warehouseBaselineEnvelope(server, query, '', sample()));
+  });
+  assert.equal(await pullWarehouseBaseline(view, config, (cursor, revision, baseline, _review, expectedRevision) => {
+    assert.equal(expectedRevision, full.revision);
+    assert.equal(revision, expectedRevision);
+    assert.deepEqual(baseline, sample());
+    needsRefresh = false;
+    return true;
+  }), 'online');
+  assert.equal(query.has('revision'), false);
+  assert.equal(query.has('initialize'), false);
+  assert.equal(await pullWarehouseBaseline(view, config, (_cursor, _revision, baseline) => {
+    assert.equal(baseline, null);
+    return true;
+  }), 'online');
+  assert.equal(query.get('revision'), full.revision);
 });
 
 for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessions and card bindings (${paired ? 'graphical pairing' : 'seeded warehouse'})`, async () => {
@@ -208,6 +237,22 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     storage.commitWrite();
     assert.equal(observer.prepare('SELECT active FROM users WHERE id = ?').get('member-1').active, 0);
     assert.equal(observer.prepare('SELECT count(*) AS count FROM sessions WHERE token_hash = ?').get('local-session').count, 0);
+
+    // Simulate updating a terminal that already cached the server revision but
+    // did not create accounts for members added after pairing.
+    const newId = '12345678-0000-4000-8000-000000000001';
+    const legacy = structuredClone(disabled);
+    legacy.members.push({ id: newId, name: 'New member', group_id: 'group-1', active: 1 });
+    observer.exec("DELETE FROM metadata WHERE key = 'warehouse_sync_member_directory'");
+    assert.equal(storage.readView.warehouseSync.needsMemberDirectoryRefresh(), true);
+    storage.beginWrite();
+    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-4', legacy, 'revision-4'), true);
+    storage.commitWrite();
+    assert.equal(storage.readView.warehouseSync.needsMemberDirectoryRefresh(), false);
+    const newcomer = observer.prepare('SELECT username, role, active, length(password_hash) AS hash_length FROM users WHERE id = ?').get(newId);
+    assert.deepEqual({ ...newcomer }, { username: 'member-12345678', role: 'member', active: 1, hash_length: 128 });
+    assert.equal(observer.prepare('SELECT count(*) AS count FROM warehouse_badges WHERE user_id = ?').get('member-1').count, 1);
+    assert.equal(observer.prepare('SELECT active FROM users WHERE id = ?').get('owner-1').active, 1);
   } finally {
     observer?.close();
     storage?.close();

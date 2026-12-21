@@ -330,10 +330,14 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
 export async function pullWarehouseBaseline(view, config, apply) {
   const afterOperation = view.warehouseSync.lastOperation();
   const revision = view.warehouseSync.baselineRevision();
+  const refreshDirectory = view.warehouseSync.needsMemberDirectoryRefresh();
   const url = new URL(warehouseSyncBaselinePath, config.destination);
-  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision });
+  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation });
   const previous = baselineCache.get(config);
-  if (previous?.revision === revision) url.searchParams.set('delta', '1');
+  if (!refreshDirectory) {
+    url.searchParams.set('revision', revision);
+    if (previous?.revision === revision) url.searchParams.set('delta', '1');
+  }
   let payload;
   try {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -353,12 +357,12 @@ export async function pullWarehouseBaseline(view, config, apply) {
   if ('delta' in payload) {
     // A rejected patch must not be requested again on the next attempt.
     baselineCache.delete(config);
-    if ('baseline' in payload || !previous || previous.revision !== revision || payload.delta?.version !== 1
+    if (refreshDirectory || 'baseline' in payload || !previous || previous.revision !== revision || payload.delta?.version !== 1
       || payload.delta.baseRevision !== revision || payload.revision === revision) return 'attention';
     baseline = restoreBaseline(previous.baseline, payload.delta.changes);
     if (!baseline) return 'attention';
   }
-  if (baseline === null && revision && payload.revision === revision) {
+  if (!refreshDirectory && baseline === null && revision && payload.revision === revision) {
     await apply(afterOperation, revision, null, payload.reviewVersion, revision, null, null);
     return 'online';
   }
