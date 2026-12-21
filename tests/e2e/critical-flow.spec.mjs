@@ -5,6 +5,7 @@ import { freePort } from '../../scripts/test-http-port.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import QRCode from 'qrcode';
 
 const rootDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 let baseUrl;
@@ -412,6 +413,11 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
 
 test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', async ({ page }, testInfo) => {
   await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      value: () => Promise.reject(new DOMException('camera permission denied in test', 'NotAllowedError')),
+    });
+  });
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
   expect(owner.ok()).toBeTruthy();
   await page.goto(baseUrl);
@@ -471,6 +477,10 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await expect(page.locator('#member-name')).toHaveText(member.name);
   await expect(purpose).toBeHidden();
   const scanner = page.getByLabel('扫码或查找物品');
+  await expect(page.getByRole('button', { name: '用摄像头扫码' })).toBeVisible();
+  await page.getByRole('button', { name: '用摄像头扫码' }).click();
+  await expect(page.locator('#camera-tools-panel')).toBeVisible();
+  await expect(page.locator('#camera-status')).toContainText('没有摄像头权限');
   await scanner.fill('https://previous.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d');
   await scanner.press('Enter');
   await expect(page.getByRole('status')).toContainText('本机找不到此标签');
@@ -531,6 +541,185 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await expect(page.locator('#cart li')).toHaveCount(0);
   const afterIdle = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   expect(afterIdle.transactionTotal).toBe(afterIn.transactionTotal);
+});
+
+test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 1366, height: 768 });
+  const { width, height } = page.viewportSize();
+  const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
+  expect(owner.ok()).toBeTruthy();
+  const trackedResult = await page.request.post(`${baseUrl}/api/materials`, {
+    data: { name: '摄像头测试耗材', category: '验收', unit: '盒', trackingMode: 'tracked' },
+  });
+  expect(trackedResult.ok()).toBeTruthy();
+  const { material: tracked } = await trackedResult.json();
+  const { statuses } = await (await page.request.get(`${baseUrl}/api/inventory-units?materialId=${tracked.id}`)).json();
+  const unitResult = await page.request.post(`${baseUrl}/api/inventory-units`, {
+    data: { materialId: tracked.id, unitType: 'lot', label: '摄像头测试批次', capacity: 3, counterparty: '验收用合成入库',
+      balances: [{ statusId: statuses.find((status) => status.usable).id, accessScope: 'shared', quantity: 3 }] },
+  });
+  expect(unitResult.ok()).toBeTruthy();
+  const { unit } = await unitResult.json();
+  const before = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  const cameraMember = await page.request.post(`${baseUrl}/api/users`, {
+    data: { name: '摄像头验收成员', username: 'camera-fixture', password: 'test-camera-fixture', role: 'member', groupId: before.groups[0].id },
+  });
+  expect(cameraMember.ok()).toBeTruthy();
+  const { user: member } = await cameraMember.json();
+  const memberCard = '00007136';
+  const material = before.materials.find((item) => item.trackingMode === 'quantity' && item.quantity >= 2);
+  expect(material).toBeTruthy();
+  await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
+  // Real decoder and browser video pipeline, with a canvas standing in for the physical camera.
+  await page.addInitScript(() => {
+    const camera = {
+      tracks: [], defer: false,
+      async show(url) {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        camera.image = image;
+      },
+    };
+    window.warehouseTestCamera = camera;
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async ({ audio }) => {
+      if (audio !== false) throw new Error('Camera should not request microphone');
+      camera.canvas = document.createElement('canvas');
+      camera.canvas.width = camera.canvas.height = 480;
+      camera.image = null;
+      const stream = camera.canvas.captureStream(15);
+      camera.tracks.push(...stream.getTracks());
+      const ctx = camera.canvas.getContext('2d');
+      const track = stream.getVideoTracks()[0];
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, 480, 480);
+      const frames = setInterval(() => {
+        if (track.readyState === 'ended') clearInterval(frames);
+        else if (camera.image) ctx.drawImage(camera.image, 0, 0, 480, 480);
+      }, 70);
+      if (camera.defer) await new Promise((resolve) => { camera.grant = resolve; });
+      return stream;
+    } });
+  });
+  await page.goto(`${baseUrl}/warehouse/?setup=1`);
+  await page.getByLabel('成员', { exact: true }).selectOption(member.id);
+  await page.getByLabel('读取卡号').fill(memberCard);
+  await page.getByRole('button', { name: '保存绑定' }).click();
+  await expect(page.locator('#card-status')).toContainText('已绑定一张卡');
+  await page.goto(`${baseUrl}/warehouse/`);
+  const start = page.getByRole('button', { name: '用摄像头扫码' });
+  const stop = page.getByRole('button', { name: '关闭摄像头' });
+  const review = page.getByRole('button', { name: '核对清单' });
+  const cameraStatus = page.locator('#camera-status');
+  const badge = page.getByLabel('个人码或卡号');
+  const rows = page.locator('#cart li');
+  const preview = page.locator('#camera-preview');
+  const lastTrack = () => page.evaluate(() => window.warehouseTestCamera.tracks.at(-1)?.readyState);
+  const show = async (value) => page.evaluate((url) => window.warehouseTestCamera.show(url), await QRCode.toDataURL(value, { width: 480 }));
+  const authenticate = async () => {
+    await badge.fill(memberCard);
+    await badge.press('Enter');
+    await expect(page.locator('#member-name')).toHaveText(member.name);
+    await expect(page.locator('#member-group')).not.toBeEmpty();
+  };
+
+  await expect(start).toBeHidden();
+  await authenticate();
+  await expect.poll(lastTrack).toBeUndefined();
+  await start.click();
+  await expect(preview).toBeVisible();
+  await expect(review).toBeHidden();
+  // This exact old label was missed by the default ZXing finder at its upright
+  // orientation. It must still decode and reach the local catalog's 404 path.
+  const difficultLabel = 'https://former.example.test/?material=031984fc-1eb6-408f-8dc6-2df01becc72d';
+  await show(difficultLabel);
+  await expect(cameraStatus).toContainText('本机找不到此标签');
+  await expect(rows).toHaveCount(0);
+  const scaleSensitiveLabel = 'https://another.example.test/?material=f8f3dfb4-40ff-48ee-b86d-d3bc473f6ac4';
+  const resolvedScaledLabel = page.waitForResponse((response) => new URL(response.url()).searchParams.get('code') === scaleSensitiveLabel);
+  await show(scaleSensitiveLabel);
+  expect((await resolvedScaledLabel).status()).toBe(404);
+  await expect(rows).toHaveCount(0);
+  await show(`https://former.example.test/?material=${material.id}`);
+  await expect(rows).toHaveCount(1);
+  await expect(cameraStatus).toContainText(`已添加 ${material.name}`);
+  await expect(review).toBeVisible();
+  await show(`https://former.example.test/?unit=${unit.id}`);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.last()).toContainText('摄像头测试批次');
+  await show(`https://another.example.test/?material=${material.id}`);
+  await expect(cameraStatus).toContainText('已在清单里');
+  await expect(page.getByLabel(`${material.name}数量`)).toHaveValue('1');
+  await expect(stop).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  if (testInfo.project.name === 'desktop') {
+    await expect(preview).toBeInViewport({ ratio: 0.99 });
+    await expect(page.getByRole('button', { name: '确认出库' })).toBeInViewport();
+  }
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+    const shot = testInfo.outputPath(`warehouse-camera-${width}x${height}.png`);
+    await page.screenshot({ path: shot, fullPage: true });
+    await testInfo.attach('warehouse-camera', { path: shot, contentType: 'image/png' });
+  }
+  const afterScan = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(afterScan.transactionTotal).toBe(before.transactionTotal);
+  await review.press('Enter');
+  await expect(preview).toBeHidden();
+  await expect.poll(lastTrack).toBe('ended');
+  const cartTitle = page.getByRole('heading', { name: '登记清单' });
+  await expect(cartTitle).toBeFocused();
+  await expect(cartTitle).toBeInViewport();
+  await expect(rows).toHaveCount(2);
+  const afterReview = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(afterReview.transactionTotal).toBe(before.transactionTotal);
+  await page.getByLabel('去向', { exact: true }).fill('摄像头登记测试工位');
+  await page.getByRole('button', { name: '确认出库' }).click();
+  await expect(page.locator('#notice')).toHaveText('2 项出库登记已保存在这台电脑。');
+  const after = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(after.transactionTotal).toBe(before.transactionTotal + 2);
+  expect(after.materials.find((item) => item.id === material.id).quantity).toBe(material.quantity - 1);
+  const afterUnit = await (await page.request.get(`${baseUrl}/api/inventory-units?unitId=${unit.id}`)).json();
+  expect(afterUnit.units[0].quantity).toBe(2);
+  expect(after.transactions.slice(0, 2).map((record) => record.userId)).toEqual([member.id, member.id]);
+
+  await authenticate();
+  await start.click();
+  await expect(preview).toBeVisible();
+  await page.getByRole('button', { name: '结束 / 换人' }).click();
+  await expect(badge).toBeVisible();
+  await expect.poll(lastTrack).toBe('ended');
+  await expect(rows).toHaveCount(0);
+
+  await authenticate();
+  await page.evaluate(() => { window.warehouseTestCamera.defer = true; });
+  await start.click();
+  await expect.poll(lastTrack).toBe('live');
+  await page.getByRole('button', { name: '取消打开摄像头' }).click();
+  await page.evaluate(() => window.warehouseTestCamera.grant());
+  await expect.poll(lastTrack).toBe('ended');
+  await expect(preview).toBeHidden();
+  await expect(start).toBeVisible();
+
+  await page.evaluate(() => { window.warehouseTestCamera.defer = false; });
+  await start.click();
+  await expect(preview).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Reflect.deleteProperty(document, 'hidden');
+  });
+  await expect(preview).toBeHidden();
+  await expect.poll(lastTrack).toBe('ended');
+
+  await page.clock.install();
+  await page.getByRole('button', { name: '结束 / 换人' }).click();
+  await authenticate();
+  await start.click();
+  await expect(preview).toBeVisible();
+  await page.clock.fastForward(125_000);
+  await expect(badge).toBeVisible();
+  await expect.poll(lastTrack).toBe('ended');
+  await expect(rows).toHaveCount(0);
 });
 
 test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交库存', async ({ page }, testInfo) => {
@@ -605,6 +794,8 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await page.keyboard.press('Tab');
   const quantity = page.locator('#cart input[type=number]');
   await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: '用摄像头扫码' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(quantity).toBeFocused();
   await page.keyboard.press('ArrowUp');
@@ -693,6 +884,8 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   const manualQuantity = page.getByLabel(`${query}数量`);
   await expect(manualQuantity).toHaveValue('1');
   await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: '用摄像头扫码' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(manualQuantity).toBeFocused();
   await page.keyboard.press('Enter');

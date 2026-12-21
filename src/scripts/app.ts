@@ -4,6 +4,7 @@ import { terminalStateConfirmation } from './inventory-operation.mjs';
 import { effectiveManualOutboundTransactions, groupConsumptionRows } from './inventory-export.mjs';
 import { inventoryAnomalyEntryLabel, inventoryAnomalyResolutionBody } from './inventory-anomaly.mjs';
 import { serializeJsonRequestBody } from './api-request.mjs';
+import { loadZxing } from './qr-reader';
 import { warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import {
   createInventoryUnitQrPayload,
@@ -120,7 +121,6 @@ let pendingSharedImportRequest: { file: File; id: string } | null = null;
 let toastTimer = 0;
 let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
 let qrCodeModulePromise: Promise<typeof import('qrcode')> | null = null;
-let zxingModulePromise: Promise<typeof import('@zxing/browser')> | null = null;
 let transactionLoadPromise: Promise<boolean> | null = null;
 let transactionLoadController: AbortController | null = null;
 let transactionLoadSequence = 0;
@@ -135,11 +135,6 @@ const loadXlsx = () => {
 const loadQrCode = () => {
   qrCodeModulePromise ??= import('qrcode');
   return qrCodeModulePromise;
-};
-
-const loadZxing = () => {
-  zxingModulePromise ??= import('@zxing/browser');
-  return zxingModulePromise;
 };
 
 const toast = (message: string) => {
