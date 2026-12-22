@@ -380,6 +380,46 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
   }
 });
 
+test('小数出入库保留微量库存并拒绝零数量', async ({ page }, testInfo) => {
+  const app = await startApp();
+  try {
+    const login = await page.request.post(`${app.url}/api/login`, { data: { username: 'admin', password: 'admin123' } });
+    expect(login.ok()).toBe(true);
+    await page.goto(app.url);
+    const before = await readBootstrap(page);
+    await page.locator('[data-view="dashboard"] [data-open-modal="in"]').click();
+    await page.locator('#material-name').fill('定量试剂');
+    await page.locator('#material-category').fill('试剂');
+    await page.locator('#material-safety-stock').fill('0.0001');
+    await page.locator('#material-unit').fill('升');
+    const quantity = page.locator('#material-quantity');
+    const submit = page.locator('[data-transaction-form] button[type="submit"]');
+    await quantity.fill('0');
+    await submit.click();
+    expect((await readBootstrap(page)).transactionTotal).toBe(before.transactionTotal);
+    await quantity.fill('0.0003');
+    await submit.click();
+    await expect(quantity).toBeHidden();
+    const material = (await readBootstrap(page)).materials.find((item) => item.name === '定量试剂');
+    expect(material.quantity).toBe(0.0003);
+    await page.goto(`${app.url}/?material=${material.id}`);
+    await expect(page.locator('[data-material-hint]')).toHaveText('当前库存 0.0003 升 · 安全库存 0.0001 升');
+    await quantity.fill('0.0002');
+    await page.locator('#material-person').fill('实验室');
+    await expect(quantity).toHaveAttribute('inputmode', 'decimal');
+    await expect(page.locator('[data-toast]')).not.toHaveClass(/show/);
+    await expect(submit).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath('decimal.png') });
+    await submit.click();
+    await expect(quantity).toBeHidden();
+    const after = await readBootstrap(page);
+    expect(after.transactionTotal).toBe(before.transactionTotal + 2);
+    expect(after.materials.find((item) => item.id === material.id).quantity).toBe(0.0001);
+  } finally {
+    await app.stop();
+  }
+});
+
 test('登录、二维码定位与确认登记只产生一次库存写入', { tag: '@flow-login' }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
