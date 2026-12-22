@@ -10,7 +10,8 @@ const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const metadata = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 const argv = process.argv.slice(2);
 const force = argv.includes('--force');
-const requireFull = argv.includes('--full');
+const refreshAudit = argv.includes('--refresh-audit');
+const requireFull = refreshAudit || argv.includes('--full');
 
 function gitList(args) {
   try { return execFileSync('git', [...args, '-z'], { cwd: rootDir, encoding: 'utf8' }).split('\0').filter(Boolean); } catch { return []; }
@@ -47,7 +48,8 @@ console.log(`Changed paths: ${paths.length || 'unknown'}`);
 console.log(`Selected gate: ${gate}`);
 if (requireFull) console.log('Full gate requested; reusable verification evidence will still be honored.');
 if (gate === 'check:docs' && metadata.scripts?.['check:public']) run('check:public', ['run', 'check:public']);
-run(gate, ['run', gate, ...(force && gate === 'verify' ? ['--', '--force'] : [])]);
+const verifyArgs = force ? ['--', '--force'] : refreshAudit ? ['--', '--refresh-audit'] : [];
+run(gate, ['run', gate, ...verifyArgs]);
 if (paths.some((entry) => entry.endsWith('.md')) && !['check:docs', 'verify'].includes(gate)) run('check:docs', ['run', 'check:docs']);
 const after = repositoryState(rootDir);
 writeFileSync(path.join(rootDir, AUTO_VERIFICATION_RECEIPT), `${JSON.stringify({ format: 1, version: metadata.version, fingerprint: after.fingerprint, files: after.files.length, entries: after.entries, verifiedAt: new Date().toISOString(), node: process.version, gate, gitHead: gitHead(rootDir) }, null, 2)}\n`, 'utf8');
