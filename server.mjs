@@ -35,7 +35,7 @@ import {
   inventoryUnitPayload,
   statusesForMaterial,
 } from './packages/core/src/domain/inventory/detail.mjs';
-import { normalizeInstanceId, readLatestBackupStatus } from './src/server/instance-health.mjs';
+import { latestUsableBackup, normalizeInstanceId, readLatestBackupStatus } from './src/server/instance-health.mjs';
 import { createBuildInfo, withBuildCapabilities } from './src/server/build-info.mjs';
 import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejectOversizedBody, responseCanWrite } from './src/server/http-input.mjs';
 import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
@@ -184,8 +184,7 @@ async function backupStatus() {
   const manual = await readLatestBackupStatus(backupDir);
   if (!automaticBackup) return { backup: manual };
   const automatic = await automaticBackup.status();
-  const latest = automatic.status === 'ok' && (manual.status !== 'ok' || automatic.createdAt > manual.createdAt)
-    ? automatic : manual;
+  const latest = latestUsableBackup(manual, automatic);
   return { backup: latest, automaticBackup: automatic };
 }
 let sharedPostgresRuntime;

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { backupDigest, latestUsableBackup, readLatestBackupStatus } from '../src/server/instance-health.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPackageReleaseVersion } from './release-version.mjs';
@@ -18,7 +19,12 @@ const sha256Pattern = /^[A-Fa-f0-9]{64}$/;
 const artifactPattern = /^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$/;
 const taskIdPattern = /^task-[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$/;
 const instanceIdPattern = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-const manifestPattern = /^(?:openlabstock-database|labstock)-\d{8}T\d{9}Z\.sqlite\.json$/;
+const backupIssues = {
+  invalid_manifest: ['BACKUP_INVALID_MANIFEST', '备份清单无效'],
+  missing_file: ['BACKUP_MISSING_FILE', '备份文件不存在'],
+  size_mismatch: ['BACKUP_MISMATCH', '备份大小与清单不一致'],
+  unreadable: ['BACKUP_UNREADABLE', '无法读取备份'],
+};
 export const TASK_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const AGENT_FORMAT = 1;
@@ -327,32 +333,34 @@ async function fetchHealth(config) {
 }
 
 async function latestBackupManifest(backupDir) {
-  if (!existsSync(backupDir)) return null;
-  const candidates = [];
-  for (const entry of await readdir(backupDir, { withFileTypes: true })) {
-    if (!entry.isFile() || !manifestPattern.test(entry.name)) continue;
-    const filePath = path.join(backupDir, entry.name);
-    candidates.push({ filePath, modifiedAt: (await stat(filePath)).mtimeMs });
+  const status = await readLatestBackupStatus(backupDir, Date.now(), { includeManifest: true });
+  if (status.status === 'missing') return null;
+  if (status.status !== 'ok') throw new AgentError(...backupIssues[status.status]);
+  const sha256 = await backupDigest(path.join(backupDir, status.manifest.database));
+  return validateBackupManifest(status.manifest, { size: status.bytes, sha256 });
+}
+
+export async function diagnoseBackups(backupDir, addCheck) {
+  async function inspect(directory, key, label) {
+    try {
+      const receipt = await latestBackupManifest(directory);
+      if (receipt) return { status: 'ok', createdAt: receipt.createdAt, receipt };
+    } catch (error) {
+      const message = error instanceof AgentError ? error.message : '无法读取备份';
+      addCheck(key, 'degraded', label + '：' + message);
+    }
+    return { status: 'missing' };
   }
-  candidates.sort((left, right) => right.modifiedAt - left.modifiedAt);
-  if (!candidates[0]) return null;
-  let manifest;
-  try {
-    manifest = JSON.parse(await readFile(candidates[0].filePath, 'utf8'));
-  } catch {
-    throw new AgentError('BACKUP_INVALID_MANIFEST', '最新备份清单无法读取');
+  const manual = await inspect(backupDir, 'backup.manual', '手动备份');
+  const automatic = await inspect(path.join(backupDir, 'automatic'), 'backup.automatic', '自动备份');
+  const latest = latestUsableBackup(manual, automatic);
+  if (!latest.receipt) {
+    addCheck('backup.latest', 'degraded', '尚未找到通过校验的一致性备份');
+    return null;
   }
-  if (!manifest || typeof manifest.database !== 'string' || path.basename(manifest.database) !== manifest.database || !manifest.database.endsWith('.sqlite')) {
-    throw new AgentError('BACKUP_INVALID_MANIFEST', '备份清单数据库字段无效');
-  }
-  const databasePath = path.join(backupDir, manifest.database);
-  if (path.dirname(databasePath) !== path.resolve(backupDir)) {
-    throw new AgentError('BACKUP_INVALID_MANIFEST', '备份清单数据库路径无效');
-  }
-  if (!existsSync(databasePath)) throw new AgentError('BACKUP_MISSING_FILE', '最新备份清单对应的 SQLite 文件不存在');
-  const databaseBytes = await readFile(databasePath);
-  const databaseStats = { size: databaseBytes.byteLength, sha256: createHash('sha256').update(databaseBytes).digest('hex') };
-  return validateBackupManifest(manifest, databaseStats);
+  const label = latest === automatic ? '自动备份' : '手动备份';
+  addCheck('backup.latest', 'ok', label + '：' + latest.receipt.database + '；' + latest.receipt.bytes + ' bytes');
+  return latest.receipt;
 }
 
 async function readPackageVersion(appDir) {
@@ -392,14 +400,7 @@ async function runDoctor(config, base) {
     addCheck('runtime.health', 'blocked', error instanceof AgentError ? error.message : '健康检查失败');
   }
 
-  let backup = null;
-  try {
-    backup = await latestBackupManifest(config.backupDir);
-    if (backup) addCheck('backup.latest', 'ok', `${backup.database}；${backup.bytes} bytes`);
-    else addCheck('backup.latest', 'degraded', '尚未找到一致性备份');
-  } catch (error) {
-    addCheck('backup.latest', 'degraded', error instanceof AgentError ? error.message : '最近备份无法读取');
-  }
+  const backup = await diagnoseBackups(config.backupDir, addCheck);
 
   return {
     ...base,
