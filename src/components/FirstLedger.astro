@@ -1,0 +1,39 @@
+---
+import { ArrowDownToLine, ChevronRight, FileSpreadsheet, RefreshCw, RotateCcw } from 'lucide-react';
+---
+<div data-first-ledger hidden>
+  <h1>开始使用库存工作台</h1>
+  <p data-ledger-intro>这台电脑上的账本还是空的。选择库存数据的来源。</p>
+  <div class="ledger-options">
+    <button type="button" class="quick-action" data-first-inbound>
+      <span class="quick-action-icon"><ArrowDownToLine size={19} /></span>
+      <span><strong>在本机登记第一笔入库</strong>输入耗材和数量，断网也能使用。</span><ChevronRight size={18} />
+    </button>
+    <button type="button" class="quick-action" data-first-pair>
+      <span class="quick-action-icon"><RefreshCw size={18} /></span>
+      <span><strong>连接实验室的库存服务器</strong>录入前先用配对码获取库存和成员。</span><ChevronRight size={18} />
+    </button>
+    <button type="button" class="quick-action" data-first-restore>
+      <span class="quick-action-icon"><RotateCcw size={19} /></span>
+      <span><strong>从备份恢复</strong>换电脑时使用。恢复会替换当前账本，不合并数据。</span><ChevronRight size={18} />
+    </button>
+  </div>
+  <div class="ledger-footer">
+    <button type="button" class="text-button" data-first-import><FileSpreadsheet size={16} />从 Excel 导入库存</button>
+    <button type="button" class="text-button" data-first-skip>先看库存总览</button>
+  </div>
+</div>
+
+<style>
+  [data-first-ledger] { max-width: 660px; margin: clamp(8px, 6vh, 68px) auto 24px; }
+  h1 { font-size: 24px; margin: 0; line-height: 1.4; }
+  p { margin: 6px 0 20px; color: var(--muted); font-size: 14px; line-height: 1.6; }
+  .ledger-options { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .ledger-options .quick-action { background: transparent; border-radius: 0; padding: 18px 14px; }
+  .quick-action + .quick-action { border-top: 1px solid var(--line); }
+  .quick-action-icon { flex: none; }
+  .ledger-options .quick-action > span:not(.quick-action-icon) { font-size: 14px; line-height: 1.5; }
+  .ledger-options strong { color: var(--ink); font-size: 16px; margin-bottom: 3px; }
+  .ledger-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  [data-first-skip] { color: var(--muted); margin-left: auto; }
+</style>

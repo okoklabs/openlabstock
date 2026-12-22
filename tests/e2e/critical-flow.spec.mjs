@@ -207,6 +207,46 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
   }
 });
 
+test('空账本引导直达入库、配对和恢复，浏览各入口不会写入库存', { tag: '@flow-first-ledger' }, async ({ page }, testInfo) => {
+  const password = 'local-first-ledger';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
+    INITIAL_ADMIN_PASSWORD: password });
+  try {
+    const post = (route, data) => page.request.post(app.url + route, { data, headers: { Origin: app.url } });
+    expect((await post('/api/login', { username: 'warehouse-admin', password })).ok()).toBe(true);
+    await page.goto(app.url);
+    const guide = page.locator('[data-first-ledger]');
+    await expect(guide).toBeVisible();
+    await expect(page.locator('.dashboard-heading')).toBeHidden();
+    expect(await guide.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await guide.screenshot({ path: testInfo.outputPath('first-ledger.png') });
+    const close = async (name) => {
+      const dialog = page.locator('[data-modal="' + name + '"]');
+      await dialog.locator('[data-close-modal]').first().click();
+      await expect(dialog).toBeHidden();
+    };
+    await guide.locator('[data-first-inbound]').click();
+    await expect(page.getByRole('heading', { name: '登记入库' })).toBeVisible();
+    await close('transaction');
+    await guide.locator('[data-first-pair]').click();
+    await expect(page.locator('#warehouse-pairing-code')).toBeVisible();
+    await close('warehouse-sync');
+    await guide.locator('[data-first-restore]').click();
+    await expect(page.locator('#database-restore-file')).toBeVisible();
+    await expect(page.locator('[data-restore-database]')).toBeDisabled();
+    await close('settings');
+    await guide.locator('[data-first-import]').click();
+    await close('import');
+    expect((await readBootstrap(page)).transactionTotal).toBe(0);
+    await guide.locator('[data-first-skip]').click();
+    await expect(page.locator('.dashboard-heading')).toBeVisible();
+    expect((await post('/api/materials', { name: '首次登记', category: '验收', unit: '瓶' })).status()).toBe(201);
+    await page.reload();
+    await expect(page.locator('body')).toHaveClass(/auth-ready/);
+    await expect(guide).toBeHidden();
+  } finally { await app.stop(); }
+});
+
 test('已有本机账本可安排联网工作区并取消，不覆盖已有登记', { tag: '@flow-workspace' }, async ({ page }, testInfo) => {
   const password = 'local-workspace-test';
   const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
@@ -677,6 +717,12 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   const resolvedScaledLabel = page.waitForResponse((response) => new URL(response.url()).searchParams.get('code') === scaleSensitiveLabel);
   await show(scaleSensitiveLabel);
   expect((await resolvedScaledLabel).status()).toBe(404);
+  // All four axis-aligned orientations miss this unit at full and half size.
+  const obliqueLabel = 'https://former.example.test/?unit=baf4209f-dc6d-4a62-9b5c-aa7a990baefb';
+  const resolvedUnit = page.waitForResponse((response) => new URL(response.url()).searchParams.get('code') === obliqueLabel,
+    { timeout: 10000 });
+  await show(obliqueLabel);
+  expect((await resolvedUnit).status()).toBe(404);
   await expect(rows).toHaveCount(0);
   await show(`https://former.example.test/?material=${material.id}`);
   await expect(rows).toHaveCount(1);

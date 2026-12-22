@@ -166,6 +166,7 @@ const required = [
   '.dockerignore', '.env.docker.example', 'Dockerfile', 'compose.yaml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
   'dist/index.html', 'server.mjs', 'storage.mjs', 'password.mjs', 'scripts/backup.mjs',
   'dist/warehouse/index.html', 'src/server/warehouse-terminal.mjs',
+  'src/server/portable-workspace.mjs', 'src/server/portable-backup.mjs', 'src/components/FirstLedger.astro',
   'src/server/warehouse-sync.mjs', 'src/storage/warehouse-sync.mjs',
   'scripts/instance-agent.mjs', 'scripts/instance-registry.mjs', 'scripts/reset-owner-password.mjs', 'package.json', 'packages/contracts/package.json', 'packages/core/package.json', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
   'README.md', 'DEPLOYMENT.md', 'AGENTS.md',

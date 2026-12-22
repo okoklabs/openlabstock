@@ -2251,7 +2251,14 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/bootstrap' && request.method === 'GET') {
-    return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs), warehouseSettings: warehouseSettingsMode(request, user),
+    const warehouseSettings = warehouseSettingsMode(request, user);
+    const emptyLedger = workspace && warehouseSettings === 'terminal' && !warehouseSyncConfig
+      && (requestStorage.getStore() ?? storage.readView).warehouseSync.canInitialize();
+    const selection = emptyLedger ? workspace.status() : null;
+    const firstLedger = selection && !selection.next && selection.active === workspaceSlot
+      && !(workspaceSlot === 'local' && selection.hasSecondary) ? workspaceSlot : null;
+    return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs), warehouseSettings,
+      ...(firstLedger ? { firstLedger } : {}),
       warehouseCredentials: warehouseEnabled && warehouseLocalRequest(request) });
   }
 
