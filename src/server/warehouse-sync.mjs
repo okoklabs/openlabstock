@@ -348,6 +348,16 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
   return { ...envelope, baseline };
 }
 
+// Run inside the same write transaction as the revision check. A local movement
+// can invalidate a response while the request is in flight.
+export function commitWarehouseBaseline(sync, update) {
+  if (!sync.applyBaseline(update)) return false;
+  sync.markReviewCapability(update.reviewVersion);
+  sync.saveInventoryUnitSync(update.inventoryUnitSync);
+  sync.markSyncSuccess(new Date().toISOString());
+  return true;
+}
+
 export async function pullWarehouseBaseline(view, config, apply) {
   const afterOperation = view.warehouseSync.lastOperation();
   const revision = view.warehouseSync.baselineRevision();
@@ -381,15 +391,19 @@ export async function pullWarehouseBaseline(view, config, apply) {
     baseline = restoreBaseline(previous.baseline, payload.delta.changes);
     if (!baseline) return 'attention';
   }
+  const update = {
+    afterOperation, expectedRevision: revision, revision: payload.revision, baseline,
+    reviewVersion: payload.reviewVersion, inventoryUnitSync,
+    deltaChanges: payload.delta?.changes ?? null, baseBaseline: payload.delta ? previous.baseline : null,
+  };
   if (!refreshDirectory && baseline === null && revision && payload.revision === revision) {
-    await apply(afterOperation, revision, null, payload.reviewVersion, revision, null, null, inventoryUnitSync);
+    await apply(update);
     return 'online';
   }
   if (!isRegularBaseline(baseline)) return 'attention';
   const encoded = JSON.stringify([1, afterOperation, baseline]);
   if (payload.revision !== hash(encoded).toString('hex')) return 'attention';
-  const committed = await apply(afterOperation, payload.revision, baseline, payload.reviewVersion, revision,
-    payload.delta?.changes ?? null, previous?.baseline ?? null, inventoryUnitSync);
+  const committed = await apply(update);
   if (committed) cacheBaseline(config, payload.revision, baseline, Buffer.byteLength(encoded));
   return 'online';
 }
