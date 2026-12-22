@@ -358,6 +358,12 @@ export function commitWarehouseBaseline(sync, update) {
   return true;
 }
 
+export function createWarehousePull(withStorageMutation) {
+  return (view, config, isCurrent) => pullWarehouseBaseline(view, config, (update) =>
+    // A successful connection test can supersede this pull even while it waits for the writer.
+    withStorageMutation((write) => isCurrent() && commitWarehouseBaseline(write.warehouseSync, update)));
+}
+
 export async function pullWarehouseBaseline(view, config, apply) {
   const afterOperation = view.warehouseSync.lastOperation();
   const revision = view.warehouseSync.baselineRevision();

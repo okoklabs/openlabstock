@@ -44,8 +44,8 @@ import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejec
 import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
 import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import {
-  authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, commitWarehouseBaseline, getWarehouseBaseline, newWarehouseReceiver,
-  normalizeWarehouseRegistration, pullWarehouseBaseline, queueWarehouseOperation, readWarehousePairingCode,
+  authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, createWarehousePull, getWarehouseBaseline, newWarehouseReceiver,
+  normalizeWarehouseRegistration, queueWarehouseOperation, readWarehousePairingCode,
   queueWarehouseRegistration, readWarehouseSyncConfig, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead, warehouseSyncOverview,
   readInventoryUnitSync, warehousePairingCode, warehouseRegistrationRequestId, warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath, warehouseSyncSettingsPath, warehouseSyncStatus,
 } from './src/server/warehouse-sync.mjs';
@@ -1909,8 +1909,7 @@ async function handleWarehouseSettings(request, response) {
       await withStorageMutation((write) => {
         requireCurrentOwner(write);
         write.warehouseSync.markReviewCapability(reviewVersion);
-      });
-      warehouseScheduler.resume();
+      }, warehouseScheduler.resume);
     }
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
       materials: baseline.inventory.materials.length, members: baseline.members.length, inventoryUnitSync: supported }, headers);
@@ -3557,8 +3556,7 @@ const warehouseScheduler = createWarehouseScheduler({
   canRun: () => !maintenanceMode,
   upload: (view, config) => uploadWarehouseHead(view, config,
     (...args) => withStorageMutation((write) => acknowledgeWarehouse(write, ...args))),
-  pull: (view, config) => pullWarehouseBaseline(view, config,
-    (update) => withStorageMutation((write) => commitWarehouseBaseline(write.warehouseSync, update))),
+  pull: createWarehousePull(withStorageMutation),
 });
 const warehouseSyncTimer = setInterval(() => {
   warehouseScheduler.tick(storage.readView, warehouseSyncConfig);
