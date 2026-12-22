@@ -144,7 +144,8 @@ export function warehouseSyncReader(database) {
     lastOperation: () => database.prepare(`SELECT operation_id AS id
       FROM warehouse_sync_outbox WHERE state = 'applied' ORDER BY sequence DESC LIMIT 1`).get()?.id ?? '',
     lastSyncAt: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_last_success'").get()?.value ?? null,
-    canReviewAdjustments: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value === '1',
+    canReviewAdjustments: () => ['1', '2'].includes(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value),
+    canReviewDecimals: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value === '2',
     inventoryUnitSync() {
       const stored = database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_inventory_units'").get()?.value;
       return stored === '1' ? true : stored === '0' ? false : null;
@@ -186,7 +187,7 @@ export function warehouseSyncWriter(database, clearSnapshot) {
     markSyncSuccess: (time) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_last_success', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(time),
     markReviewCapability: (version) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_review_version', ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(version === 1 ? '1' : '0'),
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(version === 2 ? '2' : version === 1 ? '1' : '0'),
     saveInventoryUnitSync: (supported) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_inventory_units', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE metadata.value <> excluded.value`)
       .run(supported === true ? '1' : supported === false ? '0' : ''),

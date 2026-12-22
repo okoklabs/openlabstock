@@ -1,5 +1,5 @@
 import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
-import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { createQrFrameRetry, loadZxing } from './qr-reader';
 
@@ -16,7 +16,7 @@ type Credentials = { name: string; badgeStatus: BadgeStatus; cardBound: boolean 
 type SyncStatus = WarehouseSyncProgress & { enabled: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
 type SyncReview = SyncStatus & { warehouseId?: string; deviceId?: string; awaitingReview?: boolean; blocked?: {
   reason: string; operationId: string; attempt?: number; occurredAt: string; direction: string; itemCount: number;
-  canReduce: boolean; canVoid: boolean;
+  canReduce: boolean; canVoid: boolean; decimalReview?: boolean;
   lines: { name: string; quantity: number; unit: string; balance?: number }[];
 } };
 
@@ -854,7 +854,11 @@ function displaySyncReview(review: SyncReview) {
   conflict.hidden = !review.blocked;
   if (!review.blocked) return;
   if (changed) form('sync-retry-form').reset();
-  const canReduce = review.blocked.canReduce && review.blocked.lines[0]?.quantity > 0.001;
+  const decimalReview = review.blocked.decimalReview === true;
+  const amount = input('sync-review-quantity');
+  amount.min = decimalReview ? '0' : '0.001';
+  amount.step = decimalReview ? 'any' : '0.001';
+  const canReduce = review.blocked.canReduce && review.blocked.lines[0]?.quantity > (decimalReview ? Number.MIN_VALUE : 0.001);
   reviewAction.options[1].hidden = reviewAction.options[1].disabled = !canReduce;
   reviewAction.options[2].hidden = reviewAction.options[2].disabled = !review.blocked.canVoid;
   if (reviewAction.selectedOptions[0]?.disabled) reviewAction.value = 'retry';
@@ -898,13 +902,15 @@ function updateReviewAction() {
   let text = '';
   if (line && activeConflict && action !== 'retry') {
     const actual = reducing ? quantity.valueAsNumber : 0;
-    const difference = addQuantity(line.quantity, -actual);
+    const difference = reducing ? reductionDifference(line.quantity, actual) : line.quantity;
     const outgoing = activeConflict.direction === 'out';
     const amount = (value: number) => String(value) + (line.unit ? ' ' + line.unit : '');
     if (activeConflict.itemCount > 1) {
       text = `服务器确认后，本机将撤回全部 ${activeConflict.itemCount} 项登记，保留原单。`;
-    } else if (reducing && (!Number.isFinite(actual) || actual <= 0 || actual >= line.quantity || quantity.validity.stepMismatch || difference === null)) {
-      text = `实际数量须大于 0、小于 ${amount(line.quantity)}，最多 3 位小数。`;
+    } else if (reducing && (difference === null || quantity.validity.stepMismatch)) {
+      text = `实际数量须大于 0、小于 ${amount(line.quantity)}。`;
+      if (quantity.validity.stepMismatch) text += '此服务器最多支持 3 位小数。';
+      else if (actual > 0 && actual < line.quantity) text += '差额无法精确记录，请检查小数位数。';
       if (quantity.value) quantity.setCustomValidity(text);
     } else if (difference !== null) {
       const change = reducing ? `改为 ${amount(actual)}` : '整笔作废';

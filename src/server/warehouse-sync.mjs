@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
+import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { normalizeInstanceId } from './instance-health.mjs';
 import { normalizeBatch } from './warehouse-terminal.mjs';
 import {
@@ -98,7 +99,7 @@ export function readWarehousePairingCode(input) {
 
 export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '' } = {}) {
   const url = new URL(warehouseSyncBaselinePath, config.destination);
-  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation });
+  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
   if (initialize) url.searchParams.set('initialize', '1');
   let response;
   try {
@@ -203,6 +204,7 @@ export function warehouseSyncStatus(view, config, progress) {
   const blocked = head?.state === 'conflict'
     ? describeConflict(JSON.parse(head.result), JSON.parse(head.payload), view.readCurrentInventoryStore())
     : null;
+  if (blocked) blocked.decimalReview = view.warehouseSync.canReviewDecimals();
   if (blocked && !view.warehouseSync.canReviewAdjustments()) {
     blocked.canReduce = false;
     blocked.canVoid = false;
@@ -229,6 +231,9 @@ export function retryWarehouseConflict(view, config, input, actor, validateCorre
     const operation = JSON.parse(head.payload);
     review = normalizeWarehouseReview({ action, quantity: input.quantity, note, reviewerId: actor.id,
       reviewerName: actor.name, reviewedAt: new Date().toISOString() }, operation);
+    if (action === 'reduce' && !view.warehouseSync.canReviewDecimals() && Number(review.quantity.toFixed(3)) !== review.quantity) {
+      throw failure(400, '此服务器仅支持三位小数。请升级服务器后点击“测试连接”，再核对原单。');
+    }
     validateCorrection(head, operation, review);
     const group = view.readGroup(actor.groupId);
     view.warehouseSync.saveReview(head.operationId, attempt, {
@@ -250,9 +255,8 @@ function normalizeWarehouseReview(input, operation) {
   const options = reviewOptions(operation);
   if ((action !== 'void' && action !== 'reduce') || (action === 'void' && !options.canVoid)
     || (action === 'reduce' && !options.canReduce)) throw failure(400, '此登记类型不支持所选复核操作。');
-  if (action === 'reduce' && (typeof quantity !== 'number' || !Number.isFinite(quantity)
-    || !(quantity > 0) || quantity >= operationLines(operation)[0].quantity || Number(quantity.toFixed(3)) !== quantity)) {
-    throw failure(400, '复核数量须大于 0、小于原登记数量，最多保留 3 位小数。');
+  if (action === 'reduce' && reductionDifference(operationLines(operation)[0].quantity, quantity) === null) {
+    throw failure(400, '复核数量须大于 0、小于原登记数量，且差额能精确记录。');
   }
   if (typeof note !== 'string' || !note.trim() || note.length > 200 || !materialIdPattern.test(reviewerId ?? '')
     || typeof reviewerName !== 'string' || !reviewerName.trim() || reviewerName.length > 200
@@ -326,7 +330,8 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
   if (!baseline) throw failure(409, '服务器找不到登记机最近一次的同步记录。');
   const encoded = JSON.stringify([1, afterOperation, baseline]);
   const revision = hash(encoded).toString('hex');
-  const envelope = { version: 1, reviewVersion: 1, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
+  const reviewVersion = query.get('reviewVersion') === '2' ? 2 : 1;
+  const envelope = { version: 1, reviewVersion, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
   if (typeof inventoryUnitSync === 'boolean') envelope.inventoryUnitSync = inventoryUnitSync;
   if (query.get('initialize') === '1') return { ...envelope, baseline };
   const requested = query.get('revision');
@@ -348,7 +353,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
   const revision = view.warehouseSync.baselineRevision();
   const refreshDirectory = view.warehouseSync.needsMemberDirectoryRefresh();
   const url = new URL(warehouseSyncBaselinePath, config.destination);
-  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation });
+  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
   const previous = baselineCache.get(config);
   if (!refreshDirectory) {
     url.searchParams.set('revision', revision);

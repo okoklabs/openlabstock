@@ -1905,7 +1905,13 @@ async function handleWarehouseSettings(request, response) {
   const { baseline, revision, reviewVersion, inventoryUnitSync } = await checkWarehouseConnection(config, { initialize: !current, afterOperation });
   const supported = readInventoryUnitSync(inventoryUnitSync);
   if (action === 'test') {
-    if (current) warehouseScheduler.resume();
+    if (current) {
+      await withStorageMutation((write) => {
+        requireCurrentOwner(write);
+        write.warehouseSync.markReviewCapability(reviewVersion);
+      });
+      warehouseScheduler.resume();
+    }
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
       materials: baseline.inventory.materials.length, members: baseline.members.length, inventoryUnitSync: supported }, headers);
   }

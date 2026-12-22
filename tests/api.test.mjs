@@ -1080,6 +1080,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     let droppedReceipt;
     const delivered = [];
     let allowBaseline = false;
+    let legacyReceiver = true;
     let pauseUploads = true;
     const failuresAt = [0, 0, 21];
     let holdBaseline;
@@ -1098,7 +1099,9 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
         const chunks = [];
         for await (const chunk of incoming) chunks.push(chunk);
         if (incoming.url === '/api/warehouse-sync/resolve') transmittedReviews.push(JSON.parse(Buffer.concat(chunks)).review);
-        const upstream = await fetchForTest(`${receiverA}${incoming.url}`, {
+        const destination = new URL(incoming.url, receiverA);
+        if (!upload && legacyReceiver) destination.searchParams.delete('reviewVersion');
+        const upstream = await fetchForTest(destination.href, {
           method: incoming.method, body: upload ? Buffer.concat(chunks) : undefined,
           headers: { 'Content-Type': 'application/json', Authorization: incoming.headers.authorization },
         });
@@ -1354,17 +1357,29 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal(reduceOriginal.response.status, 201);
     await poll(() => status(terminalA, ownerA), (value) => value.blocked?.canReduce && value.blocked.lines[0].balance === 1);
     const reduceConflict = (await status(terminalA, ownerA)).blocked;
+    assert.equal(reduceConflict.decimalReview, false);
     const reduceInput = { operationId: reduceConflict.operationId, attempt: reduceConflict.attempt,
-      action: 'reduce', quantity: 0.9, note: '按实物数量调减' };
+      action: 'reduce', quantity: 0.9001, note: '按实物数量调减' };
+    assert.equal((await retry(ownerA, reduceInput)).response.status, 400);
+    legacyReceiver = false;
+    allowBaseline = true;
+    const refreshed = await direct(terminalA, ownerA, '/api/warehouse-sync/settings', { action: 'test' });
+    allowBaseline = false;
+    assert.equal(refreshed.response.status, 200, JSON.stringify(refreshed.payload));
+    const updatedConflict = (await status(terminalA, ownerA)).blocked;
+    assert.equal(updatedConflict.operationId, reduceConflict.operationId);
+    assert.equal(updatedConflict.decimalReview, true);
+    assert.equal(await read(terminalA, ownerA, second), 1.7);
+    assert.equal(await read(receiverA, centerA, second), 1);
     dropReviewReceipt = true;
     assert.equal((await retry(ownerA, reduceInput)).response.status, 200);
     await poll(() => status(terminalA, ownerA), (value) => value.applied === queued + 4 && !value.pending);
     assert.equal(droppedReviewReceipts, 1);
-    assert.equal(await read(receiverA, centerA, second), 0.1);
-    assert.equal(await read(terminalA, ownerA, second), 3.1);
-    await assertCorrection(reduceOriginal.payload.transactionIds[0], 2.3, 1.4, '调减仓库登记');
+    assert.equal(await read(receiverA, centerA, second), 0.0999);
+    assert.equal(await read(terminalA, ownerA, second), 3.0999);
+    await assertCorrection(reduceOriginal.payload.transactionIds[0], 2.3, 1.3999, '调减仓库登记');
     assert.deepEqual((await movements(receiverA, centerA)).filter((record) => record.note === reduceBatch.note)
-      .map((record) => [record.materialId, record.type, record.quantity]), [[second.id, 'out', 0.9]]);
+      .map((record) => [record.materialId, record.type, record.quantity]), [[second.id, 'out', 0.9001]]);
 
     const voidBatch = { ...batch(material(second, 2)), note: '作废补传原单' };
     const voidOriginal = await putA(voidBatch);
@@ -1384,14 +1399,14 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     const knownCenterRecords = new Set(centerBeforeVoid.map((record) => record.id));
     assert.deepEqual((await movements(receiverA, centerA)).filter((record) => !knownCenterRecords.has(record.id))
       .map((record) => [record.note, record.materialId, record.quantity]), [[nextBatch.note, first.id, 1]]);
-    assert.equal(await read(terminalA, ownerA, second), 3.1);
-    assert.equal(await read(receiverA, centerA, second), 0.1);
+    assert.equal(await read(terminalA, ownerA, second), 3.0999);
+    assert.equal(await read(receiverA, centerA, second), 0.0999);
     assert.equal(await read(receiverB, centerB, first), first.quantity - 2);
     await assertCorrection(voidOriginal.payload.transactionIds[0], 2, 2, '作废仓库登记');
 
     allowBaseline = true;
-    await poll(() => read(terminalA, ownerA, second), (quantity) => quantity === 0.1);
-    await assertCorrection(reduceOriginal.payload.transactionIds[0], 2.3, 1.4, '调减仓库登记');
+    await poll(() => read(terminalA, ownerA, second), (quantity) => quantity === 0.0999);
+    await assertCorrection(reduceOriginal.payload.transactionIds[0], 2.3, 1.3999, '调减仓库登记');
     await assertCorrection(voidOriginal.payload.transactionIds[0], 2, 2, '作废仓库登记');
   } finally {
     await Promise.all(children.map(stopServer));

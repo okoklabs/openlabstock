@@ -122,8 +122,10 @@ export function warehouseReceiverContract(test, openFixture) {
     const review = { action: 'reduce', quantity: 0.75, note: '现场核对', reviewerId: randomUUID(),
       reviewerName: '登记机管理员', reviewedAt: new Date().toISOString() };
     const reduced = { ...operation, attempt: 1, review };
+    const invalidQuantity = 1e-20;
     assert.equal((await send(warehouse, reduced)).status, 409);
     assert.equal((await send(warehouse, operation)).body.state, 'conflict');
+    assert.equal((await send(warehouse, { ...reduced, review: { ...review, quantity: invalidQuantity } })).status, 400);
     assert.equal((await send(warehouse, { ...reduced, attempt: 2 })).status, 409);
     const applied = await send(warehouse, reduced);
     assert.equal(applied.status, 200);
