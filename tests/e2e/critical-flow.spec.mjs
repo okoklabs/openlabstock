@@ -93,6 +93,20 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     await page.goto(source.url);
     await expect(page.locator('#login-username')).toHaveValue(username);
     await expect(page.locator('[data-login-username-hint]')).toContainText(username);
+    await page.locator('#login-password').fill('invalid-fixture-password');
+    await page.locator('[data-login-form] button[type="submit"]').click();
+    await expect(page.locator('[data-login-error]')).toContainText('账号或密码不正确');
+    const recovery = page.getByText('忘记密码？', { exact: true });
+    await recovery.press('Enter');
+    await expect(recovery).toBeFocused();
+    await expect(page.locator('[data-local-password-recovery]')).toContainText('Reset Password.cmd');
+    await expect(page.locator('[data-local-password-recovery]')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+    if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+      await page.screenshot({ path: testInfo.outputPath('password-recovery-help.png'), fullPage: true });
+    }
+    await recovery.press('Enter');
+    await expect(page.locator('[data-local-password-recovery]')).toBeHidden();
     await page.locator('#login-password').fill(oldPassword);
     await page.locator('[data-login-form] button[type="submit"]').click();
     await expect(page.locator('body')).toHaveClass(/auth-ready/);
@@ -249,6 +263,11 @@ test('登录、二维码定位与确认登记只产生一次库存写入', async
 
   await page.goto(baseUrl);
   await expect(page.locator('[data-login-form]')).toBeVisible();
+  const recovery = page.getByText('忘记密码？', { exact: true });
+  await recovery.click();
+  await expect(page.getByText('组内账号忘记密码，请联系实验室管理员重置。')).toBeVisible();
+  await expect(page.locator('[data-local-password-recovery]')).toBeHidden();
+  await recovery.click();
   await page.locator('#login-username').fill('student');
   await page.locator('#login-password').fill('demo123');
   await page.locator('[data-login-form] button[type="submit"]').click();

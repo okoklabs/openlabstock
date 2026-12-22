@@ -66,6 +66,7 @@ $shortcutPaths = @(
     (Join-Path $programsPath 'OpenLabStock\OpenLabStock.lnk'),
     (Join-Path $programsPath 'OpenLabStock\Stop OpenLabStock.lnk'),
     (Join-Path $programsPath 'OpenLabStock\Backup OpenLabStock.lnk'),
+    (Join-Path $programsPath 'OpenLabStock\重置本机管理员密码.lnk'),
     (Join-Path $desktopPath 'OpenLabStock.lnk')
 )
 $shortcutBackupDirectory = New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'original-shortcuts')
@@ -280,6 +281,12 @@ try {
 
     Write-Output '[smoke] candidate reinstall while retaining SQLite data'
     Install-OpenLabStock -Setup $candidate -Upgrade
+    $recoveryShortcut = Join-Path $shortcuts '重置本机管理员密码.lnk'
+    if (!(Test-Path -LiteralPath $recoveryShortcut -PathType Leaf)) { throw 'Missing owner recovery Start menu shortcut.' }
+    $recoveryCommand = (New-Object -ComObject WScript.Shell).CreateShortcut($recoveryShortcut).TargetPath
+    if ($recoveryCommand -ne (Join-Path $installPath 'Reset Password.cmd') -or !(Test-Path -LiteralPath $recoveryCommand -PathType Leaf)) {
+        throw 'The Start menu recovery shortcut does not target the installed recovery command.'
+    }
     Start-OpenLabStock -ExpectedSetup $candidate
     $launcherPidPath = Join-Path $profile 'OpenLabStock\Warehouse\launcher.pid'
     $firstLauncherPid = (Get-Content -LiteralPath $launcherPidPath -Raw).Trim()
@@ -306,6 +313,25 @@ try {
         throw 'Expected local database and backup files before uninstall.'
     }
 
+    Write-Output '[smoke] recover the local owner through the installed recovery command'
+    $priorSession = $session
+    $reset = ('Y' | & $recoveryCommand 2>&1) -join [Environment]::NewLine
+    $resetExit = $LASTEXITCODE
+    $temporaryPassword = [regex]::Match($reset, '临时密码：([A-Za-z0-9]+)').Groups[1].Value
+    if ($resetExit -ne 0 -or !$temporaryPassword) { throw 'Installed recovery did not produce a temporary password.' }
+    if (@(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File).Count -lt 2) { throw 'Installed recovery did not preserve the previous backup and create a fresh one.' }
+    Start-OpenLabStock -ExpectedSetup $candidate
+    $stale = Invoke-WebRequest -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $priorSession -SkipHttpErrorCheck
+    $oldLogin = Invoke-WebRequest -Uri "$baseUrl/api/login" -NoProxy -Method Post -ContentType 'application/json' -Headers @{ Origin = $baseUrl } -Body (@{username = 'warehouse-admin'; password = $password} | ConvertTo-Json) -SkipHttpErrorCheck
+    if ($stale.StatusCode -ne 401 -or $oldLogin.StatusCode -ne 401) { throw 'Installed recovery left the old password or session usable.' }
+    $password = $temporaryPassword
+    Invoke-AdminLogin
+    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
+    if ($snapshot.transactionTotal -ne 1 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 9) {
+        throw 'Installed recovery changed inventory or history.'
+    }
+    Stop-OpenLabStock
+
     Write-Output '[smoke] verify silent uninstall refuses to stop an unrelated process'
     if (Test-Path -LiteralPath $launcherPidPath) { throw 'Expected the launcher to be stopped before testing refusal.' }
     Set-Content -LiteralPath $launcherPidPath -Value $PID
@@ -321,6 +347,7 @@ try {
 
     Write-Output '[smoke] uninstall without deleting database or backup'
     Assert-Uninstalled
+    if (Test-Path -LiteralPath (Join-Path $shortcuts '重置本机管理员密码.lnk')) { throw 'Uninstall left the owner recovery shortcut behind.' }
     if (!(Test-Path -LiteralPath $database -PathType Leaf) -or !(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File)) {
         throw 'Uninstall removed local data or backups.'
     }
@@ -383,4 +410,4 @@ try {
         Write-Output "Installer smoke files retained for investigation: $resolved"
     }
 }
-Write-Output 'Verified Windows Setup.exe: silent install and test startup without an Edge profile, Start menu shortcuts, service lifecycle, administrator login, inventory persistence, candidate reinstall and optional cross-version upgrade, backup, data-safe uninstall, and cleanup.'
+Write-Output 'Verified Windows Setup.exe: silent install and test startup without an Edge profile, Start menu shortcuts, service lifecycle, administrator login, inventory persistence, candidate reinstall and optional cross-version upgrade, backup, data-safe password recovery and uninstall, and cleanup.'

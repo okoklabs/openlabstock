@@ -73,12 +73,15 @@ try {
 
 const cutoff = Date.now() - retentionDays * 86_400_000;
 let removed = 0;
-for (const entry of await readdir(backupDir, { withFileTypes: true })) {
-  if (!entry.isFile() || !managedBackupPattern.test(entry.name)) continue;
-  const candidate = path.join(backupDir, entry.name);
-  if ((await stat(candidate)).mtimeMs < cutoff) {
-    await unlink(candidate);
-    removed += 1;
+const keepExisting = process.argv.includes('--keep-existing');
+if (!keepExisting) {
+  for (const entry of await readdir(backupDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !managedBackupPattern.test(entry.name)) continue;
+    const candidate = path.join(backupDir, entry.name);
+    if ((await stat(candidate)).mtimeMs < cutoff) {
+      await unlink(candidate);
+      removed += 1;
+    }
   }
 }
 
@@ -86,4 +89,4 @@ console.log(`备份完成：${backupPath}`);
 console.log(`SQLite integrity_check：ok`);
 console.log(`SHA-256：${manifest.sha256}`);
 console.log(`备份清单：${manifestPath}`);
-console.log(`保留策略：${retentionDays} 天，本次清理 ${removed} 个旧备份`);
+console.log(keepExisting ? '本次保留所有旧备份。' : `保留策略：${retentionDays} 天，本次清理 ${removed} 个旧备份`);

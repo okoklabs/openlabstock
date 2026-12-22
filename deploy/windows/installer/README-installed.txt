@@ -8,6 +8,11 @@ The first start asks you to create the local warehouse-admin password. Internet
 access is not required. Inventory data and backups stay in:
 %LOCALAPPDATA%\OpenLabStock\Warehouse\
 
+If you forget the local owner password, use Stop OpenLabStock, then open
+「重置本机管理员密码」 from the OpenLabStock Start menu folder. The tool backs
+up local data before issuing a temporary password. This requires access to the
+Windows account that normally runs OpenLabStock; it is not a browser action.
+
 Uninstalling OpenLabStock removes the installed program but intentionally keeps
 the database and backups. Copy a verified backup to another device regularly.
 The Windows x64 portable ZIP remains available if you prefer not to install.

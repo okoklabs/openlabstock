@@ -10,6 +10,7 @@ const operationsPath = path.join(rootDir, 'deploy', 'windows', 'OpenLabStock-Ope
 const launcherPaths = [
   path.join(rootDir, 'OpenLabStock-Operations.cmd'),
   path.join(rootDir, 'deploy', 'windows', 'OpenLabStock-Operations.cmd'),
+  path.join(rootDir, 'deploy', 'windows', 'portable', 'Reset Password.cmd'),
 ];
 const installerDirectory = path.join(rootDir, 'deploy', 'windows', 'installer');
 

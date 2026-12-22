@@ -49,7 +49,7 @@ try {
     $extract = New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'portable')
     Expand-Archive -LiteralPath $archive.FullName -DestinationPath $extract.FullName
     $payload = Get-Item -LiteralPath (Join-Path $extract.FullName $archive.BaseName)
-    foreach ($required in @('app\LICENSE', 'runtime\node.exe', 'launcher.mjs', 'Backup OpenLabStock.cmd', 'BUILD.txt')) {
+    foreach ($required in @('app\LICENSE', 'runtime\node.exe', 'launcher.mjs', 'Backup OpenLabStock.cmd', 'Reset Password.cmd', 'BUILD.txt')) {
         if (!(Test-Path -LiteralPath (Join-Path $payload.FullName $required) -PathType Leaf)) { throw "Portable payload is missing $required." }
     }
 
@@ -88,6 +88,7 @@ try {
 
     $nsi = Join-Path $PSScriptRoot 'OpenLabStock.nsi'
     $arguments = @(
+        '/INPUTCHARSET', 'UTF8',
         "/DReleaseTag=$releaseTag",
         "/DArtifactSuffix=$artifactSuffix",
         "/DInstallerVersion=$installerVersion",
