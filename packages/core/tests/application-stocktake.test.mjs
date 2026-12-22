@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planStocktakeCompletion } from '@openlabstock/core/application/inventory/stocktake';
+import { planStocktakeCompletion, stocktakeQuantitiesEqual } from '@openlabstock/core/application/inventory/stocktake';
+
+test('ordinary stocktakes compare exactly; tracked balances tolerate summation noise only', () => {
+  assert.equal(stocktakeQuantitiesEqual('material', 1, 1.0000000001), false);
+  assert.equal(stocktakeQuantitiesEqual('inventory_unit', 0.1 + 0.2, 0.3), true);
+  assert.equal(stocktakeQuantitiesEqual('inventory_unit', 1, 1.000001), false);
+  assert.equal(stocktakeQuantitiesEqual('material', null, null), false);
+  assert.equal(stocktakeQuantitiesEqual('inventory_unit', null, 0), false);
+});
 
 function fixture() {
   const material = Object.freeze({ id: 'm', name: '试剂', active: true, trackingMode: 'quantity', quantity: 0.3, unit: '克' });

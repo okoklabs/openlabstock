@@ -1,3 +1,5 @@
+import { stocktakeQuantitiesEqual } from '../../packages/core/src/application/inventory/stocktake.mjs';
+import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { detectMobileKeyboard, measureMobileViewport } from './mobile-viewport.mjs';
 import { buildRecordPageUrl, createRecordPageState, DEFAULT_RECORD_PAGE_SIZE, recordRangeStart } from './record-page.mjs';
 import { terminalStateConfirmation } from './inventory-operation.mjs';
@@ -1448,7 +1450,7 @@ async function closeInventoryDetail() {
     if (item && stocktakeDetail?.status === 'open') {
       stocktakeCountTarget = item;
       const current = $('[data-stocktake-count-current]');
-      if (current) current.textContent = item.currentQuantity === null ? '不可用' : `${formatNumber(item.currentQuantity)} ${item.materialUnit}`;
+      if (current) current.textContent = item.currentQuantity === null ? '不可用' : `${formatStocktakeNumber(item.currentQuantity)} ${item.materialUnit}`;
       stocktakeCountModal?.classList.add('open');
       syncStocktakeCountDifference();
     }
@@ -2919,7 +2921,9 @@ function openAuditDetail(item: AuditLog) {
 
 const stocktakeStatusLabel: Record<StocktakeStatus, string> = { open: '未完成', completed: '已完成', cancelled: '已取消' };
 const stocktakeStatusClass: Record<StocktakeStatus, string> = { open: 'ok', completed: 'ok', cancelled: 'archived' };
-const stocktakeQuantitiesEqual = (left: number | null, right: number | null) => left !== null && right !== null && Math.abs(left - right) <= 1e-9;
+const stocktakeNumber = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 17 });
+const formatStocktakeNumber = (value: number) => Math.abs(value) > 0 && Math.abs(value) < 1e-12
+  ? String(value) : stocktakeNumber.format(value);
 
 function updateStocktakeSummary(detail: StocktakeDetail) {
   const summary: Stocktake = { ...detail };
@@ -2975,9 +2979,9 @@ function renderStocktakeList() {
 function stocktakeDetailBlockers(detail: StocktakeDetail) {
   if (detail.status !== 'open') return [];
   const uncounted = detail.items.filter((item) => item.countedQuantity === null);
-  const trackedUnresolved = detail.items.filter((item) => item.scopeType === 'inventory_unit' && item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.currentQuantity, item.countedQuantity));
-  const staleOrdinary = detail.items.filter((item) => item.scopeType === 'material' && !stocktakeQuantitiesEqual(item.currentQuantity, item.expectedQuantity));
-  const missingTrackedNotes = detail.items.filter((item) => item.scopeType === 'inventory_unit' && item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.countedQuantity, item.expectedQuantity) && !item.resolutionNote);
+  const trackedUnresolved = detail.items.filter((item) => item.scopeType === 'inventory_unit' && item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.scopeType, item.currentQuantity, item.countedQuantity));
+  const staleOrdinary = detail.items.filter((item) => item.scopeType === 'material' && !stocktakeQuantitiesEqual(item.scopeType, item.currentQuantity, item.expectedQuantity));
+  const missingTrackedNotes = detail.items.filter((item) => item.scopeType === 'inventory_unit' && item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.scopeType, item.countedQuantity, item.expectedQuantity) && !item.resolutionNote);
   const blockers = [];
   if (uncounted.length) blockers.push(`还有 ${uncounted.length} 项未登记实盘数量`);
   if (trackedUnresolved.length) blockers.push(`还有 ${trackedUnresolved.length} 个库存单元需先在库存明细中修正`);
@@ -3006,7 +3010,7 @@ function renderStocktakeDetail() {
   const search = $<HTMLInputElement>('[data-stocktake-item-search]')?.value.trim().toLowerCase() ?? '';
   const filter = $<HTMLSelectElement>('[data-stocktake-item-filter]')?.value ?? 'all';
   const items = detail.items.filter((item) => {
-    const difference = item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.countedQuantity, item.expectedQuantity);
+    const difference = item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.scopeType, item.countedQuantity, item.expectedQuantity);
     if (filter === 'pending' && item.countedQuantity !== null) return false;
     if (filter === 'difference' && !difference) return false;
     if (filter === 'tracked' && item.scopeType !== 'inventory_unit') return false;
@@ -3017,15 +3021,15 @@ function renderStocktakeDetail() {
   const inventoryIcon = document.querySelector('[data-inventory-register-icon-template]')?.innerHTML ?? '';
   if (itemList) itemList.innerHTML = items.length ? items.map((item) => {
     const counted = item.countedQuantity;
-    const difference = counted !== null && !stocktakeQuantitiesEqual(counted, item.expectedQuantity);
-    const variance = counted === null ? null : counted - item.expectedQuantity;
+    const difference = counted !== null && !stocktakeQuantitiesEqual(item.scopeType, counted, item.expectedQuantity);
+    const variance = counted === null ? null : difference ? addQuantity(counted, -item.expectedQuantity) ?? counted - item.expectedQuantity : 0;
     const unitName = item.inventoryUnitLabel || (item.scopeType === 'material' ? '普通数量库存' : '库存单元');
     const notes = [];
     if (counted === null) notes.push('尚未登记实盘数量');
     if (item.reason) notes.push(`原因：${item.reason}`);
     if (item.resolutionNote) notes.push(`处理：${item.resolutionNote}`);
-    if (item.scopeType === 'inventory_unit' && counted !== null && !stocktakeQuantitiesEqual(item.currentQuantity, counted)) {
-      notes.push(item.currentQuantity === null ? '库存单元已不可用，需核对明细' : `当前可用 ${formatNumber(item.currentQuantity)} ${item.materialUnit}，需核对明细`);
+    if (item.scopeType === 'inventory_unit' && counted !== null && !stocktakeQuantitiesEqual(item.scopeType, item.currentQuantity, counted)) {
+      notes.push(item.currentQuantity === null ? '库存单元已不可用，需核对明细' : `当前可用 ${formatStocktakeNumber(item.currentQuantity)} ${item.materialUnit}，需核对明细`);
     }
     if (item.adjustmentTransactionId) notes.push(`已生成库存调整流水 ${item.adjustmentTransactionId.slice(0, 8)}`);
     const action = detail.status === 'open'
@@ -3033,15 +3037,15 @@ function renderStocktakeDetail() {
       : '<span class="stocktake-item-action"></span>';
     return `<div class="stocktake-item-row${counted === null ? ' is-pending' : difference ? ' is-difference' : ''}">
       <div class="stocktake-item-identity"><strong>${escapeHtml(item.materialName)}</strong><small>${escapeHtml(unitName)}</small></div>
-      <div class="stocktake-item-metric expected"><span>账面</span><strong>${formatNumber(item.expectedQuantity)} ${escapeHtml(item.materialUnit)}</strong></div>
-      <div class="stocktake-item-metric counted"><span>实盘</span><strong>${counted === null ? '未盘' : `${formatNumber(counted)} ${escapeHtml(item.materialUnit)}`}</strong></div>
-      <div class="stocktake-item-metric variance"><span>差异</span><strong class="${difference ? 'difference' : ''}">${variance === null ? '-' : variance === 0 ? '一致' : `${variance > 0 ? '+' : ''}${formatNumber(variance)}`}</strong></div>
+      <div class="stocktake-item-metric expected"><span>账面</span><strong>${formatStocktakeNumber(item.expectedQuantity)} ${escapeHtml(item.materialUnit)}</strong></div>
+      <div class="stocktake-item-metric counted"><span>实盘</span><strong>${counted === null ? '未盘' : `${formatStocktakeNumber(counted)} ${escapeHtml(item.materialUnit)}`}</strong></div>
+      <div class="stocktake-item-metric variance"><span>差异</span><strong class="${difference ? 'difference' : ''}">${variance === null ? '-' : variance === 0 ? '一致' : `${variance > 0 ? '+' : ''}${formatStocktakeNumber(variance)}`}</strong></div>
       ${action}<div class="stocktake-item-note">${escapeHtml(notes.join('；') || '账实一致')}</div>
     </div>`;
   }).join('') : '<p class="stocktake-empty">没有符合筛选条件的盘点明细</p>';
 
   const blockers = stocktakeDetailBlockers(detail);
-  const differences = detail.items.filter((item) => item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.countedQuantity, item.expectedQuantity));
+  const differences = detail.items.filter((item) => item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.scopeType, item.countedQuantity, item.expectedQuantity));
   const ordinaryDifferenceCount = differences.filter((item) => item.scopeType === 'material').length;
   const trackedDifferenceCount = differences.filter((item) => item.scopeType === 'inventory_unit').length;
   const readyMessage = ordinaryDifferenceCount && trackedDifferenceCount
@@ -3195,11 +3199,11 @@ function syncStocktakeCountDifference() {
   const inventoryButton = $<HTMLButtonElement>('[data-stocktake-open-inventory-detail]');
   const value = input?.value.trim() ?? '';
   const counted = value === '' ? null : Number(value);
-  const difference = counted !== null && Number.isFinite(counted) && !stocktakeQuantitiesEqual(counted, stocktakeCountTarget.expectedQuantity);
+  const difference = counted !== null && Number.isFinite(counted) && !stocktakeQuantitiesEqual(stocktakeCountTarget.scopeType, counted, stocktakeCountTarget.expectedQuantity);
   const tracked = stocktakeCountTarget.scopeType === 'inventory_unit';
   const trackedDifference = tracked && difference;
   const systemMismatch = tracked && counted !== null && Number.isFinite(counted)
-    && !stocktakeQuantitiesEqual(counted, stocktakeCountTarget.currentQuantity);
+    && !stocktakeQuantitiesEqual(stocktakeCountTarget.scopeType, counted, stocktakeCountTarget.currentQuantity);
   const requiresResolution = trackedDifference && (!isTeamWorkspace || !systemMismatch);
   if (reasonField) reasonField.hidden = !difference;
   if (reason) reason.required = difference;
@@ -3220,8 +3224,8 @@ function openStocktakeCount(itemId: string) {
   setText('[data-stocktake-count-subtitle]', item.inventoryUnitLabel || '登记普通数量库存实盘结果');
   setText('[data-stocktake-current-label]', item.scopeType === 'inventory_unit' ? '当前可用' : '当前系统');
   setText('[data-stocktake-count-label]', item.scopeType === 'inventory_unit' ? '实盘可用数量' : '实盘数量');
-  setText('[data-stocktake-count-expected]', `${formatNumber(item.expectedQuantity)} ${item.materialUnit}`);
-  setText('[data-stocktake-count-current]', item.currentQuantity === null ? '不可用' : `${formatNumber(item.currentQuantity)} ${item.materialUnit}`);
+  setText('[data-stocktake-count-expected]', `${formatStocktakeNumber(item.expectedQuantity)} ${item.materialUnit}`);
+  setText('[data-stocktake-count-current]', item.currentQuantity === null ? '不可用' : `${formatStocktakeNumber(item.currentQuantity)} ${item.materialUnit}`);
   setText('[data-stocktake-count-scope]', item.scopeType === 'inventory_unit' ? '库存单元 / 盒' : '普通数量');
   const counted = $<HTMLInputElement>('#stocktake-counted-quantity');
   const reason = $<HTMLTextAreaElement>('#stocktake-difference-reason');
@@ -4212,7 +4216,7 @@ $<HTMLButtonElement>('[data-stocktake-complete]')?.addEventListener('click', asy
     toast(blockers[0]);
     return;
   }
-  const ordinaryDifferences = stocktakeDetail.items.filter((item) => item.scopeType === 'material' && item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.countedQuantity, item.expectedQuantity)).length;
+  const ordinaryDifferences = stocktakeDetail.items.filter((item) => item.scopeType === 'material' && item.countedQuantity !== null && !stocktakeQuantitiesEqual(item.scopeType, item.countedQuantity, item.expectedQuantity)).length;
   const confirmed = await askConfirmation({
     title: '完成本次盘点？',
     message: ordinaryDifferences
