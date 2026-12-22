@@ -126,6 +126,7 @@ import '../styles/warehouse.css';
         <div class="cart-heading"><h2 id="sync-review-title">登记同步</h2><a href="/warehouse/">返回登记终端</a></div>
         <p id="sync-review-summary" role="status"></p>
         <p id="sync-last-success" class="hint"></p>
+        <p id="sync-review-advice" class="hint" hidden></p>
         <div id="sync-conflict" class="credential-section" hidden>
           <h3>需要管理员核对的登记</h3>
           <p>这笔登记未同步，没有改动服务器库存。</p>
@@ -137,6 +138,7 @@ import '../styles/warehouse.css';
               <label class="input-label">处理方式<select id="sync-review-action" aria-describedby="sync-retry-help"><option value="retry">重试原单</option><option value="reduce">减少登记数量</option><option value="void">作废整笔登记</option></select></label>
               <label class="input-label" id="sync-quantity-field" hidden>实际出入库数量<input type="number" id="sync-review-quantity" min="0.001" step="0.001" inputmode="decimal" /></label>
             </div>
+            <p id="sync-effect" role="status" hidden></p>
             <label class="input-label">核对说明<input id="sync-retry-note" maxlength="200" required aria-describedby="sync-retry-help" /></label>
             <p id="sync-retry-help" class="hint">先核对实物并处理上方原因，再按原数量提交。服务器会重新检查这笔登记。</p>
             <div class="actions"><button id="sync-review-submit" class="primary" type="submit">重试原单</button></div>

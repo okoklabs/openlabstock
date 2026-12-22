@@ -1,5 +1,6 @@
 import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
-import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { createQrFrameRetry, loadZxing } from './qr-reader';
 
 type Direction = 'in' | 'out';
@@ -654,7 +655,7 @@ function updateBadgeControls() {
   revokeBadge.disabled = busy;
 }
 
-function confirmCredential(title: string, description: string, label: string) {
+function confirmWarehouseAction(title: string, description: string, label: string) {
   element('credential-dialog-title').textContent = title;
   element('credential-dialog-description').textContent = description;
   button('confirm-credential').textContent = label;
@@ -770,8 +771,8 @@ onSubmit('card-form', async (event) => {
   const member = membersById.get(selectedMemberId);
   if (!member) return;
   const selection = memberSelectionVersion;
-  if (action === 'unbind' && !await confirmCredential('解绑卡片？', `${member.name} 将无法再用这张卡登记，个人码和账号密码不受影响。`, '确认解绑')) return;
-  if (action === 'bind' && member.cardBound && !await confirmCredential('更换绑定的卡片？', `${member.name} 此前绑定的卡将不能再在这台电脑登记。`, '确认更换')) return;
+  if (action === 'unbind' && !await confirmWarehouseAction('解绑卡片？', `${member.name} 将无法再用这张卡登记，个人码和账号密码不受影响。`, '确认解绑')) return;
+  if (action === 'bind' && member.cardBound && !await confirmWarehouseAction('更换绑定的卡片？', `${member.name} 此前绑定的卡将不能再在这台电脑登记。`, '确认更换')) return;
   const { cardBound } = await api<{ cardBound: boolean }>('card', { action, userId: member.id, card: card.value });
   member.cardBound = cardBound;
   if (selection === memberSelectionVersion) {
@@ -794,7 +795,7 @@ onSubmit('personal-code-form', async (event) => {
     const title = action === 'revoke' ? '停用个人码' : badgeStatus === 'revoked' ? '重新启用个人码' : '更换个人码';
     const description = action === 'revoke' ? `${member?.name} 的旧码将立即失效。仍可使用已绑定的卡或账号密码登记。`
       : `将为 ${member?.name} 生成新码。此前保存的二维码不能再用。`;
-    if (!await confirmCredential(title + '？', description, title)) return;
+    if (!await confirmWarehouseAction(title + '？', description, title)) return;
   }
   const result = await api<BadgeResult>('badge', { action, ...(member ? { userId: member.id } : {}) });
   if (selection !== memberSelectionVersion) return;
@@ -837,6 +838,9 @@ function displaySyncReview(review: SyncReview) {
   const counts = [warehouseSyncSummary(review, true), `已同步到服务器 ${review.applied ?? 0} 笔`];
   if (review.voided) counts.push(`已作废 ${review.voided} 笔`);
   summary.textContent = review.enabled ? counts.join(' · ') : '登记仅保存在这台电脑，未配置服务器同步。';
+  const advice = element('sync-review-advice');
+  advice.hidden = !review.enabled || !review.connection || ['online', 'checking'].includes(review.connection);
+  advice.textContent = advice.hidden ? '' : warehouseSyncAdvice(review);
   const lastSuccess = element('sync-last-success');
   lastSuccess.textContent = !review.enabled ? '' : `最近成功同步：${review.lastSyncAt ? new Date(review.lastSyncAt).toLocaleString('zh-CN') : '暂无'}`;
   if (review.awaitingReview) lastSuccess.textContent += ' · 核对结果正等待服务器确认，仍可登记其他耗材。';
@@ -849,7 +853,8 @@ function displaySyncReview(review: SyncReview) {
   conflict.hidden = !review.blocked;
   if (!review.blocked) return;
   if (changed) form('sync-retry-form').reset();
-  reviewAction.options[1].hidden = reviewAction.options[1].disabled = !review.blocked.canReduce;
+  const canReduce = review.blocked.canReduce && review.blocked.lines[0]?.quantity > 0.001;
+  reviewAction.options[1].hidden = reviewAction.options[1].disabled = !canReduce;
   reviewAction.options[2].hidden = reviewAction.options[2].disabled = !review.blocked.canVoid;
   if (reviewAction.selectedOptions[0]?.disabled) reviewAction.value = 'retry';
   updateReviewAction();
@@ -863,8 +868,9 @@ function displaySyncReview(review: SyncReview) {
     ...lines.map(({ name, quantity, unit, balance }) => [name,
       `原登记：${quantity}${unit ? ` ${unit}` : ''}${balance === undefined ? '' : ` · 同步失败时服务器库存：${balance}${unit ? ` ${unit}` : ''}`}`]),
   ];
-  for (const [label, value] of entries) {
+  for (const [index, [label, value]] of entries.entries()) {
     const term = document.createElement('dt');
+    if (index >= entries.length - lines.length) term.className = 'review-material';
     term.textContent = label;
     const detail = document.createElement('dd');
     detail.textContent = value;
@@ -883,11 +889,35 @@ function updateReviewAction() {
   const quantity = input('sync-review-quantity');
   const reducing = action === 'reduce';
   element('sync-quantity-field').hidden = !reducing;
+  quantity.disabled = !reducing;
   quantity.required = reducing;
+  quantity.setCustomValidity('');
+  const effect = element('sync-effect');
+  const line = activeConflict?.lines[0];
+  let text = '';
+  if (line && activeConflict && action !== 'retry') {
+    const actual = reducing ? quantity.valueAsNumber : 0;
+    const difference = addQuantity(line.quantity, -actual);
+    const outgoing = activeConflict.direction === 'out';
+    const amount = (value: number) => String(value) + (line.unit ? ' ' + line.unit : '');
+    if (activeConflict.itemCount > 1) {
+      text = `服务器确认后，本机将撤回全部 ${activeConflict.itemCount} 项登记，保留原单。`;
+    } else if (reducing && (!Number.isFinite(actual) || actual <= 0 || actual >= line.quantity || quantity.validity.stepMismatch || difference === null)) {
+      text = `实际数量须大于 0、小于 ${amount(line.quantity)}，最多 3 位小数。`;
+      if (quantity.value) quantity.setCustomValidity(text);
+    } else if (difference !== null) {
+      const change = reducing ? `改为 ${amount(actual)}` : '整笔作废';
+      text = `${outgoing ? '出库' : '入库'} ${amount(line.quantity)}，${change}。服务器确认后，本机库存${outgoing ? '加回' : '扣减'} ${amount(difference)}。`;
+    }
+  }
+  effect.hidden = !text;
+  effect.toggleAttribute('data-invalid', Boolean(quantity.validationMessage && quantity.value));
+  if (effect.textContent !== text) effect.textContent = text;
   button('sync-review-submit').textContent = reviewActions[action][0];
   element('sync-retry-help').textContent = reviewActions[action][1];
 }
 reviewAction.addEventListener('change', updateReviewAction);
+input('sync-review-quantity').addEventListener('input', updateReviewAction);
 
 async function refreshSyncReview() {
   const request = ++syncReviewRequest;
@@ -902,8 +932,18 @@ onSubmit('sync-retry-form', async () => {
   const { operationId, attempt = 0 } = activeConflict;
   ++syncReviewRequest;
   const action = reviewAction.value;
-  const review = await api<SyncReview>('sync-retry', { operationId, attempt, action, note: input('sync-retry-note').value,
-    ...(action === 'reduce' ? { quantity: input('sync-review-quantity').valueAsNumber } : {}) });
+  const note = input('sync-retry-note').value.trim();
+  if (!note) {
+    input('sync-retry-note').focus();
+    return message('请填写核对说明。', true);
+  }
+  const correction = action === 'reduce' ? { quantity: input('sync-review-quantity').valueAsNumber } : {};
+  if (action !== 'retry') {
+    const label = action === 'reduce' ? '确认调减' : '确认作废';
+    const subject = activeConflict.itemCount === 1 ? activeConflict.lines[0].name : '整笔登记';
+    if (!await confirmWarehouseAction(label + '？', subject + '：' + element('sync-effect').textContent, label)) return;
+  }
+  const review = await api<SyncReview>('sync-retry', { operationId, attempt, action, note, ...correction });
   form('sync-retry-form').reset();
   displaySync(review);
   displaySyncReview(review);
