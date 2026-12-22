@@ -1400,6 +1400,57 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
   }
 });
 
+test('批次小数入库达到容量时触发安全库存提醒，并保留微量余量', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'labstock-decimal-unit-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  const child = await startServer(origin, dir);
+  t.after(async () => {
+    await stopServer(child);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const session = await login('admin', 'admin123', origin);
+  const post = (url, body) => request(url, { method: 'POST', origin, session, body });
+  const material = await post('/api/materials', {
+    name: '小数批次', category: '试剂', unit: '升', trackingMode: 'tracked', safetyStock: 0.3,
+  });
+  const materialId = material.payload.material.id;
+  const details = await request(`/api/inventory-units?materialId=${materialId}`, { origin, session });
+  const statusId = details.payload.statuses.find((item) => item.code === 'new').id;
+  const created = await post('/api/inventory-units', {
+    materialId, label: '样品', capacity: 0.3, balances: [0.1, 0.2].map((quantity) => ({ statusId, quantity })),
+  });
+  assert.equal(created.response.status, 201, JSON.stringify(created.payload));
+  assert.equal(created.payload.summary.sharedUsable, 0.3);
+  const before = (await request('/api/bootstrap', { origin, session })).payload;
+  assert.equal(before.materials.find((item) => item.id === materialId).availableQuantity, 0.3);
+  assert.equal(before.stats.lowStock, before.materials.filter((m) => m.active && m.availableQuantity <= m.safetyStock).length);
+  const pathToUnit = `/api/inventory-units/${created.payload.unit.id}/operation`;
+  const move = (operation, quantity) => post(pathToUnit, { operation, quantity, fromStatusId: statusId, toStatusId: statusId });
+  assert.equal((await move('in', 1e-10)).response.status, 409);
+  assert.equal((await move('out', 0.2999999999)).response.status, 200);
+  const exported = (await request('/api/transactions?mode=export', { origin, session })).payload;
+  assert.equal(exported.inventoryUnits.find((item) => item.id === created.payload.unit.id).quantity, 1e-10);
+  const { payload: { stocktake } } = await post('/api/stocktakes', { title: '追踪微量盘点', materialId });
+  const count = await request(`/api/stocktakes/${stocktake.id}/items/${stocktake.items[0].id}`, {
+    origin, session, method: 'PATCH', body: { countedQuantity: 0, reason: '盘点微量差额', resolutionNote: '核对中' },
+  });
+  assert.equal(count.response.status, 200, JSON.stringify(count.payload));
+  assert.equal(count.payload.stocktake.differenceCount, 1);
+  assert.equal((await post(`/api/stocktakes/${stocktake.id}/complete`, {})).response.status, 409);
+  assert.equal((await move('out', 1e-10)).response.status, 200);
+  const snapshot = (await request('/api/bootstrap', { origin, session })).payload;
+  assert.equal(snapshot.materialStats.find((item) => item.materialId === materialId).currentUnit.totalOut, 0.3);
+  const positioned = await post('/api/inventory-units', {
+    materialId, label: '单件', balances: [{ statusId, quantity: 1, positionCode: 'A1' }],
+  });
+  assert.equal(positioned.response.status, 201);
+  const ledger = (await request('/api/transactions', { origin, session })).payload.transactions;
+  const entry = ledger.find((row) => row.inventoryUnitId === positioned.payload.unit.id);
+  const correct = (quantity) => post(`/api/transactions/${entry.id}/correction`, { quantity, reason: '单件误入库' });
+  assert.equal((await correct(0.5)).response.status, 409);
+  assert.equal((await correct(1)).response.status, 201);
+});
+
 test('批次有效期会提醒、排除可用量并阻止过期出库', async () => {
   const expiryDataDir = await mkdtemp(path.join(os.tmpdir(), 'labstock-expiry-'));
   const origin = `http://127.0.0.1:${await freePort()}`;

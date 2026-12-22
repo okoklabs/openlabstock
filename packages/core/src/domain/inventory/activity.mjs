@@ -14,7 +14,7 @@ export function* effectiveMovements(transactions) {
     const quantity = Number(record.quantity);
     const corrected = corrections.get(record.id);
     const remaining = corrected ? addQuantity(quantity, -corrected) ?? quantity - corrected : quantity;
-    if (remaining > 1e-9) yield { record, remaining };
+    if (remaining > 0) yield { record, remaining };
   }
 }
 

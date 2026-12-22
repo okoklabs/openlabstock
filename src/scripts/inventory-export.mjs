@@ -1,4 +1,5 @@
 import { effectiveMovements } from '../../packages/core/src/domain/inventory/activity.mjs';
+import { addReportedQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 
 export function effectiveManualOutboundTransactions(transactions) {
   const outbound = [];
@@ -28,7 +29,7 @@ export function groupConsumptionRows(transactions, materials) {
       members: new Set(),
       lastOutAt: record.occurredAt,
     };
-    item.quantity += quantity;
+    item.quantity = addReportedQuantity(item.quantity, quantity);
     item.records += 1;
     item.members.add(record.userName);
     if (record.occurredAt > item.lastOutAt) item.lastOutAt = record.occurredAt;

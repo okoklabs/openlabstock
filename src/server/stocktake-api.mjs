@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { addReportedQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { inventoryUnitDisplayLabel } from '../../packages/core/src/domain/inventory/detail.mjs';
 import { planStocktakeCompletion, stocktakeDiffers } from '../../packages/core/src/application/inventory/stocktake.mjs';
 import { decodePathSegment } from './http-input.mjs';
@@ -50,7 +51,7 @@ export async function stocktakeResponse({
       for (const unit of store.inventoryUnits.filter((candidate) => candidate.materialId === material.id && candidate.active)) {
         const expectedQuantity = store.inventoryUnitBalances
           .filter((balance) => balance.inventoryUnitId === unit.id)
-          .reduce((total, balance) => total + balance.quantity, 0);
+          .reduce((total, balance) => addReportedQuantity(total, balance.quantity), 0);
         items.push({
           id: randomUUID(), scopeType: 'inventory_unit', materialId: material.id, materialName: material.name,
           materialUnit: material.unit, trackingMode: material.trackingMode, inventoryUnitId: unit.id,

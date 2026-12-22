@@ -1,4 +1,5 @@
 import { inventoryExpiryInfo, normalizeExpiryWarningDays } from './expiry.mjs';
+import { addReportedQuantity } from './quantity.mjs';
 
 export function inventoryUnitDisplayLabel(unit, positionCode = '') {
   if (unit.unitType === 'aggregate') return '总库存';
@@ -38,24 +39,24 @@ export function inventorySummary(store, materialId, nowMs = Date.now()) {
     nonemptyUnitIds.add(balance.inventoryUnitId);
     const expiryStatus = inventoryExpiryInfo(unitById.get(balance.inventoryUnitId)?.expiryDate, nowMs, expiryWarningDays).status;
     const expiryUsable = expiryStatus !== 'expired';
-    if (expiryStatus === 'expired') expired += balance.quantity;
-    if (expiryStatus === 'expiring') expiring += balance.quantity;
-    total += balance.quantity;
-    if (status?.usable && expiryUsable) usable += balance.quantity;
+    if (expiryStatus === 'expired') expired = addReportedQuantity(expired, balance.quantity);
+    if (expiryStatus === 'expiring') expiring = addReportedQuantity(expiring, balance.quantity);
+    total = addReportedQuantity(total, balance.quantity);
+    if (status?.usable && expiryUsable) usable = addReportedQuantity(usable, balance.quantity);
     if (balance.accessScope === 'shared') {
-      shared += balance.quantity;
-      if (status?.usable && expiryUsable) sharedUsable += balance.quantity;
+      shared = addReportedQuantity(shared, balance.quantity);
+      if (status?.usable && expiryUsable) sharedUsable = addReportedQuantity(sharedUsable, balance.quantity);
     } else {
-      reserved += balance.quantity;
-      if (status?.usable && expiryUsable) reservedUsable += balance.quantity;
+      reserved = addReportedQuantity(reserved, balance.quantity);
+      if (status?.usable && expiryUsable) reservedUsable = addReportedQuantity(reservedUsable, balance.quantity);
     }
-    byStatus.set(balance.statusId, (byStatus.get(balance.statusId) ?? 0) + balance.quantity);
+    byStatus.set(balance.statusId, addReportedQuantity(byStatus.get(balance.statusId) ?? 0, balance.quantity));
   }
   return {
     materialId,
     total,
     usable,
-    unavailable: Math.max(0, total - usable),
+    unavailable: Math.max(0, addReportedQuantity(total, -usable)),
     shared,
     reserved,
     sharedUsable,
@@ -88,7 +89,7 @@ export function inventoryOverview(store, materials, nowMs = Date.now()) {
     const group = byUnit.get(id);
     if (!group) continue;
     group.inventoryUnitBalances.push(balance);
-    totals.set(id, (totals.get(id) ?? 0) + balance.quantity);
+    totals.set(id, addReportedQuantity(totals.get(id) ?? 0, balance.quantity));
   }
   const summaries = new Map();
   for (const [id, group] of byMaterial) summaries.set(id, inventorySummary(group, id, nowMs));
@@ -153,7 +154,7 @@ function unitPayload(unit, expiry, rows, { statusById, userById }) {
     ...unit,
     expiry,
     displayLabel: inventoryUnitDisplayLabel(unit),
-    quantity: balances.reduce((sum, balance) => sum + balance.quantity, 0),
+    quantity: balances.reduce((sum, balance) => addReportedQuantity(sum, balance.quantity), 0),
     balances,
   };
 }

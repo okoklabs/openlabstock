@@ -4,6 +4,15 @@ import { effectiveManualOutboundTransactions, groupConsumptionRows } from '../sr
 
 const material = { id: 'material-1', name: '探针', category: '测试耗材', spec: 'A 型' };
 
+test('分组导出保留微量领用并按十进制合计', () => {
+  const rows = [0.1, 0.2, 1e-10].map((quantity, id) => ({
+    id: String(id), materialId: material.id, quantity, type: 'out', sourceType: 'manual', unit: '升',
+  }));
+  const [group] = groupConsumptionRows(rows, [material]);
+  assert.equal(group.quantity, 0.3000000001);
+  assert.equal(group.records, 3);
+});
+
 test('分组消耗使用流水发生时组织快照并扣除全部冲销数量', () => {
   const transactions = [
     {

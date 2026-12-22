@@ -23,6 +23,12 @@ export function addQuantity(current, delta) {
   return align(stored, scale) === align({ coefficient: sum, exponent }, scale) ? result : null;
 }
 
+// Read-only totals can exceed exact Number precision. Never use this fallback to commit a movement.
+export function addReportedQuantity(total, quantity) {
+  if (total === 0 || quantity === 0 || (Number.isSafeInteger(total) && Number.isSafeInteger(quantity))) return total + quantity;
+  return addQuantity(total, quantity) ?? total + quantity;
+}
+
 export function planQuantityMovement(material, type, quantity, unit = material.unit) {
   if (unit !== material.unit) return { ok: false, reason: 'unit' };
   if (!['in', 'out'].includes(type) || !Number.isFinite(quantity) || quantity <= 0) {
