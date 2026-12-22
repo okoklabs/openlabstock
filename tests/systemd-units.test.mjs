@@ -77,6 +77,11 @@ test('production package contract includes the opt-in systemd backup units', () 
   }
 });
 
+test('first install uses the shared release-health check before reporting success', () => {
+  const install = readFileSync(installPath, 'utf8');
+  assert.match(install, /if ! OPENLABSTOCK_HEALTH_URL="\$HEALTH_URL" OPENLABSTOCK_PUBLIC_HEALTH_URL="\$PUBLIC_HEALTH_URL"[^]*?bash "\$UPDATE_SCRIPT" check-health; then[^]*?fi\s+log "安装完成/);
+});
+
 test('generic Linux entrypoint can discover a non-standard systemd instance', () => {
   const entrypoint = readFileSync(entrypointPath, 'utf8');
   assert.match(entrypoint, /discover_systemd_layout\(\)/);

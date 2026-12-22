@@ -4,7 +4,8 @@ import { terminalStateConfirmation } from './inventory-operation.mjs';
 import { effectiveManualOutboundTransactions, groupConsumptionRows } from './inventory-export.mjs';
 import { inventoryAnomalyEntryLabel, inventoryAnomalyResolutionBody } from './inventory-anomaly.mjs';
 import { serializeJsonRequestBody } from './api-request.mjs';
-import { warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { loadZxing } from './qr-reader';
 import {
   createInventoryUnitQrPayload,
   createMaterialQrPayload,
@@ -77,7 +78,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { build: unknown; warehouseSettings?: WarehouseSettingsMode; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = { build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -120,7 +121,6 @@ let pendingSharedImportRequest: { file: File; id: string } | null = null;
 let toastTimer = 0;
 let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
 let qrCodeModulePromise: Promise<typeof import('qrcode')> | null = null;
-let zxingModulePromise: Promise<typeof import('@zxing/browser')> | null = null;
 let transactionLoadPromise: Promise<boolean> | null = null;
 let transactionLoadController: AbortController | null = null;
 let transactionLoadSequence = 0;
@@ -135,11 +135,6 @@ const loadXlsx = () => {
 const loadQrCode = () => {
   qrCodeModulePromise ??= import('qrcode');
   return qrCodeModulePromise;
-};
-
-const loadZxing = () => {
-  zxingModulePromise ??= import('@zxing/browser');
-  return zxingModulePromise;
 };
 
 const toast = (message: string) => {
@@ -3555,6 +3550,23 @@ function openMemberAction(memberId: string) {
     refreshM3Select(groupSelect);
   }
   renderTagPicker('member-action', member.tagIds);
+  const credentials = $('[data-member-warehouse-credentials]')!;
+  credentials.hidden = !state.warehouseCredentials || !member.active;
+  if (!credentials.hidden) {
+    const status = $('[data-member-warehouse-status]', credentials)!;
+    const editor = $<HTMLAnchorElement>('[data-edit-member-warehouse]', credentials)!;
+    const memberQuery = new URLSearchParams({ userId: member.id });
+    editor.href = '/warehouse/?' + new URLSearchParams({ setup: '1', member: member.id });
+    status.textContent = '正在读取登记凭证…';
+    void api<{ badgeStatus: 'ready' | 'active' | 'legacy' | 'revoked'; cardBound: boolean }>('/api/warehouse/credentials?' + memberQuery)
+      .then(({ badgeStatus, cardBound }) => {
+        if (memberActionTargetId !== member.id) return;
+        const badgeLabel = { ready: '首次查看自动生成', active: '可用', legacy: '旧码可用，无法重新显示', revoked: '已停用' }[badgeStatus];
+        status.textContent = `个人码：${badgeLabel} · 卡片：${cardBound ? '已绑定' : '未绑定'}`;
+      }).catch(() => {
+        if (memberActionTargetId === member.id) status.textContent = '暂时无法读取凭证状态。';
+      });
+  }
   const transferSection = $<HTMLElement>('[data-owner-transfer-section]');
   if (transferSection) transferSection.hidden = isTeamWorkspace || !state.user.isOwner || member.role !== 'admin' || member.isOwner;
   $<HTMLFormElement>('[data-owner-transfer-form]')?.reset();
@@ -3853,6 +3865,7 @@ async function loadBootstrap() {
   const nextState = await api<Bootstrap>('/api/bootstrap');
   if (generation !== bootstrapGeneration) return;
   applyWorkspaceProfile(nextState.build);
+  $('[data-local-password-recovery]')?.toggleAttribute('hidden', isTeamWorkspace || !nextState.settings.loginUsername);
   if (isTeamWorkspace && nextState.user.accountManagedBy === 'fine') {
     ownerSessionNotice = requestedNotice;
     if (ownerSessionNotice !== readOwnerSessionNotice()) {
@@ -3878,6 +3891,12 @@ async function loadBootstrap() {
   document.body.classList.remove('auth-checking', 'auth-login');
   document.body.classList.add('auth-ready');
   finishWorkspaceLoading();
+  const url = new URL(window.location.href);
+  if (url.searchParams.get('view') === 'members') {
+    url.searchParams.delete('view');
+    window.history.replaceState(null, '', url);
+    switchView('members');
+  }
   consumeInventoryLink();
   if ($<HTMLElement>('[data-view="transactions"]')?.classList.contains('active')) void loadRecordPage();
   if ($<HTMLElement>('[data-view="audit"]')?.classList.contains('active')) void loadAuditPage();
@@ -3893,6 +3912,7 @@ async function initialize() {
     }
     const result = await api<{ build: unknown; settings: LabSettings; version: string }>('/api/public-settings');
     applyWorkspaceProfile(result.build);
+    $('[data-local-password-recovery]')?.toggleAttribute('hidden', isTeamWorkspace || !result.settings.loginUsername);
     if (!isTeamWorkspace) {
       renderBranding(result.settings);
       renderVersion(result.version);
@@ -5167,6 +5187,7 @@ function ensureWarehouseSyncModal() {
         <span class="field-hint" data-sync-code-hint></span>
       </div>
       <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
+      <p class="field-hint" data-sync-scope hidden></p>
       <div class="modal-footer" data-sync-actions></div>
     </details>`;
   const heading = $('[data-sync-heading]', panel)!;
@@ -5178,7 +5199,12 @@ function ensureWarehouseSyncModal() {
   const code = $<HTMLInputElement>('#warehouse-pairing-code', panel)!;
   const hint = $('[data-sync-code-hint]', panel)!;
   const status = $('[data-sync-status]', panel)!;
+  const scope = $('[data-sync-scope]', panel)!;
   const actions = $('[data-sync-actions]', panel)!;
+  const showScope = (supported?: boolean | null) => {
+    scope.textContent = warehouseInventoryScope(supported);
+    scope.hidden = false;
+  };
   const endpoint = '/api/warehouse-sync/settings';
   let generation = 0;
   let timer: number;
@@ -5188,6 +5214,7 @@ function ensureWarehouseSyncModal() {
     code.value = '';
     actions.replaceChildren();
   };
+  code.addEventListener('input', () => { scope.hidden = true; status.textContent = ''; });
 
   const addAction = (label: string, primary: boolean, run: () => Promise<void>) => {
     const button = document.createElement('button');
@@ -5216,6 +5243,7 @@ function ensureWarehouseSyncModal() {
     connection.open = true;
     code.value = '';
     codeField.hidden = true;
+    scope.hidden = true;
     $$('[data-sync-member-help]', panel).forEach((item) => item.remove());
     actions.replaceChildren();
     status.textContent = '正在载入同步设置…';
@@ -5228,6 +5256,7 @@ function ensureWarehouseSyncModal() {
         heading.textContent = '连接仓库登记机';
         intro.textContent = '复制配对码，在仓库电脑的「侧栏 → 仓库同步」中展开「连接库存服务器」，再粘贴配对码。';
         status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
+        showScope(config.inventoryUnitSync);
         addAction(config.configured ? '显示配对码' : '生成配对码', true, async () => {
           const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({ action: 'pairing-code', origin: window.location.origin }) });
           if (request !== generation) return;
@@ -5277,6 +5306,7 @@ function ensureWarehouseSyncModal() {
           const summary = warehouseSyncSummary(next, true);
           if (status.textContent !== summary) status.textContent = summary;
           intro.textContent = warehouseSyncAdvice(next);
+          showScope(next.inventoryUnitSync);
           review.className = next.conflict ? 'button primary' : 'button';
           review.textContent = next.conflict ? '核对未同步的登记' : '查看同步详情';
           instruction.replaceChildren(`服务器地址：${next.origin}`, document.createElement('br'),
@@ -5332,13 +5362,17 @@ function ensureWarehouseSyncModal() {
         codeField.hidden = false;
       }
       const command = async (action: 'test' | 'pair') => {
-        if (!code.value.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
+        const pairingCode = code.value;
+        if (!pairingCode.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
+        scope.hidden = true;
         status.textContent = action === 'test' ? '正在测试连接…' : '正在下载库存并初始化…';
-        const result = await api<{ origin: string; materials: number; members: number }>(endpoint,
-          { method: 'POST', body: JSON.stringify({ action, code: code.value }) });
+        const result = await api<{ origin: string; materials: number; members: number; inventoryUnitSync?: boolean | null }>(endpoint,
+          { method: 'POST', body: JSON.stringify({ action, code: pairingCode }) });
         if (request !== generation) return;
         if (action === 'test') {
+          if (code.value !== pairingCode) return;
           status.textContent = `测试通过，尚未初始化 · ${result.materials} 项耗材 · ${result.members} 位成员`;
+          showScope(result.inventoryUnitSync);
         } else {
           code.value = '';
           await loadBootstrap();
@@ -5672,6 +5706,8 @@ function syncSettingsPanels() {
   ensureMaintenanceStatusPanel();
   const mode = warehouseSettingsMode();
   $('[data-open-warehouse]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal;
+  $('[data-manage-warehouse-badges]')!.hidden = !state?.warehouseCredentials || !canManageMembers(state.user);
+  $('[data-my-warehouse-credentials]')!.hidden = !state?.warehouseCredentials;
   $('[data-open-warehouse-sync]')!.hidden = !mode;
   if (mode) ensureWarehouseSyncModal();
   else if (warehouseSyncModal?.classList.contains('open')) closeModals();
@@ -6618,4 +6654,11 @@ function monitorOwnerSession() {
     if (event.persisted && state?.user.accountManagedBy === 'fine') clearStaleOwnerWorkspace();
   });
 }
+// A shared-terminal handoff may have revoked the session while this page was in history.
+window.addEventListener('pagehide', (event) => {
+  if (event.persisted && state?.warehouseCredentials) document.documentElement.style.visibility = 'hidden';
+});
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && state?.warehouseCredentials) window.location.reload();
+});
 void initialize();

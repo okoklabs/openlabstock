@@ -68,7 +68,7 @@ foreach ($entry in @('node.exe', 'LICENSE')) {
 $observedVersion = & (Join-Path $runtime.FullName 'node.exe') --version
 if ($LASTEXITCODE -ne 0 -or $observedVersion -ne $nodeVersion) { throw 'Unexpected Node.js executable version.' }
 
-foreach ($entry in @('launcher.mjs', 'Start OpenLabStock.cmd', 'Backup OpenLabStock.cmd', 'README.txt')) {
+foreach ($entry in @('launcher.mjs', 'Start OpenLabStock.cmd', 'Backup OpenLabStock.cmd', 'Reset Password.cmd', 'README.txt')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination $stage.FullName
 }
 $stamp = @(

@@ -18,6 +18,7 @@ const forbiddenPathPatterns = [
   /(^|\/)deploy\/CUSTOMER_INSTANCE_RUNBOOK\.md$/i,
   /(^|\/)(?:\.sysulab-(?:docs-)?verification|\.openlabstock-(?:auto-|docs-|public-)?verification)\.json$/i,
   /(?:\.sqlite(?:-(?:shm|wal))?|\.tar\.gz|\.manifest\.txt|\.log)$/i,
+  /(^|\/)warehouse-badge\.key$/i,
 ];
 const forbiddenContent = [
   /ImprovMX/i,

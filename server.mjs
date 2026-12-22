@@ -34,11 +34,12 @@ import { normalizeInstanceId, readLatestBackupStatus } from './src/server/instan
 import { createBuildInfo, withBuildCapabilities } from './src/server/build-info.mjs';
 import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejectOversizedBody, responseCanWrite } from './src/server/http-input.mjs';
 import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
+import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import {
   authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, getWarehouseBaseline, newWarehouseReceiver,
   normalizeWarehouseRegistration, pullWarehouseBaseline, queueWarehouseOperation, readWarehousePairingCode,
   queueWarehouseRegistration, readWarehouseSyncConfig, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead, warehouseSyncOverview,
-  warehousePairingCode, warehouseRegistrationRequestId, warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath, warehouseSyncSettingsPath, warehouseSyncStatus,
+  readInventoryUnitSync, warehousePairingCode, warehouseRegistrationRequestId, warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath, warehouseSyncSettingsPath, warehouseSyncStatus,
 } from './src/server/warehouse-sync.mjs';
 import { createWarehouseScheduler } from './src/server/warehouse-scheduler.mjs';
 
@@ -1814,7 +1815,8 @@ async function registerAndQueueWorkbench(request, response, view, user, kind, id
 }
 
 const warehouseTerminal = createWarehouseTerminal({
-  sendJson, readJsonBody, readStore, getSession,
+  sendJson, readJsonBody, readStore, getSession, canManageUser,
+  readBadgeKey: warehouseBadgeKey(dataDir),
   checkCardAttempt(request) {
     const attempt = loginAttemptState(request, '', 'warehouse-card');
     if (attempt.limited) throw Object.assign(new Error('刷卡尝试次数过多，请稍后重试或使用账号密码。'), { statusCode: 429 });
@@ -1842,7 +1844,7 @@ const warehouseTerminal = createWarehouseTerminal({
   audit: (request, actor, target, action) => appendAuditLog(request, actor, {
     action: `warehouse.${action}`,
     targetType: 'user', targetId: target.id, targetName: target.name,
-    summary: { badge_issue: '发放仓库个人码', badge_revoke: '吊销仓库个人码', card_bind: '绑定仓库登记卡', card_unbind: '解绑仓库登记卡' }[action],
+    summary: { badge_create: '生成仓库个人码', badge_replace: '更换仓库个人码', badge_revoke: '停用仓库个人码', card_bind: '绑定仓库登记卡', card_unbind: '解绑仓库登记卡' }[action],
   }),
 });
 
@@ -1880,6 +1882,7 @@ async function handleWarehouseSettings(request, response) {
       mode, configured: config?.mode === mode,
       canInitialize: mode === 'terminal' && !config && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
+      ...(mode === 'receiver' ? { inventoryUnitSync: true } : {}),
       ...warehouseSyncOverview(view, config, warehouseScheduler.snapshot()),
     }, headers);
   }
@@ -1909,11 +1912,12 @@ async function handleWarehouseSettings(request, response) {
   }
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
-  const { baseline, revision, reviewVersion } = await checkWarehouseConnection(config, { initialize: !current, afterOperation });
+  const { baseline, revision, reviewVersion, inventoryUnitSync } = await checkWarehouseConnection(config, { initialize: !current, afterOperation });
+  const supported = readInventoryUnitSync(inventoryUnitSync);
   if (action === 'test') {
     if (current) warehouseScheduler.resume();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
-      materials: baseline.inventory.materials.length, members: baseline.members.length }, headers);
+      materials: baseline.inventory.materials.length, members: baseline.members.length, inventoryUnitSync: supported }, headers);
   }
   const initialPassword = hashPassword(randomBytes(32).toString('hex'));
   await withStorageMutation(async (write) => {
@@ -1925,6 +1929,7 @@ async function handleWarehouseSettings(request, response) {
     write.warehouseSync.initialize(revision, baseline, actor.id, initialPassword);
     write.warehouseSync.saveSettings(config);
     write.warehouseSync.markReviewCapability(reviewVersion);
+    write.warehouseSync.saveInventoryUnitSync(supported);
     write.warehouseSync.markSyncSuccess(new Date().toISOString());
     await appendAuditLog(request, actor, { action: 'warehouse.sync_pair', targetType: 'warehouse_sync',
       targetId: config.deviceId, summary: '连接登记机与中心库存' });
@@ -2423,7 +2428,8 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/bootstrap' && request.method === 'GET') {
-    return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs), warehouseSettings: warehouseSettingsMode(request, user) });
+    return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs), warehouseSettings: warehouseSettingsMode(request, user),
+      warehouseCredentials: warehouseEnabled && warehouseLocalRequest(request) });
   }
 
   if (url.pathname === '/api/settings' && request.method === 'PATCH') {
@@ -3128,7 +3134,7 @@ async function handleApi(request, response, url) {
       }
       store.users = store.users.filter((candidate) => candidate.id !== target.id);
       clearSessionsForUser(target.id);
-      requestStorage.getStore().revokeWarehouseBadge(target.id);
+      requestStorage.getStore().removeWarehouseBadge(target.id);
       await writeStore({ operation: 'syncStore', store });
       return sendJson(response, 200, { ok: true });
     }
@@ -3712,9 +3718,10 @@ const warehouseScheduler = createWarehouseScheduler({
   upload: (view, config) => uploadWarehouseHead(view, config,
     (...args) => withStorageMutation((write) => acknowledgeWarehouse(write, ...args))),
   pull: (view, config) => pullWarehouseBaseline(view, config,
-    (afterOperation, revision, baseline, reviewVersion, expectedRevision, deltaChanges, baseBaseline) => withStorageMutation((write) => {
-      write.warehouseSync.markReviewCapability(reviewVersion);
+    (afterOperation, revision, baseline, reviewVersion, expectedRevision, deltaChanges, baseBaseline, inventoryUnitSync) => withStorageMutation((write) => {
       if (!write.warehouseSync.applyBaseline(afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline)) return false;
+      write.warehouseSync.markReviewCapability(reviewVersion);
+      write.warehouseSync.saveInventoryUnitSync(inventoryUnitSync);
       write.warehouseSync.markSyncSuccess(new Date().toISOString());
       return true;
     })),

@@ -121,6 +121,7 @@ Section "OpenLabStock" MainSection
   CreateShortCut "$SMPROGRAMS\OpenLabStock\OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Start OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
   CreateShortCut "$SMPROGRAMS\OpenLabStock\Stop OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Stop OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
   CreateShortCut "$SMPROGRAMS\OpenLabStock\Backup OpenLabStock.lnk" "$INSTDIR\Backup OpenLabStock.cmd" "" "$INSTDIR\OpenLabStock.ico"
+  CreateShortCut "$SMPROGRAMS\OpenLabStock\重置本机管理员密码.lnk" "$SYSDIR\cmd.exe" '/d /c ""$INSTDIR\Reset Password.cmd""' "$INSTDIR\OpenLabStock.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 SectionEnd
 
@@ -136,6 +137,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\OpenLabStock\OpenLabStock.lnk"
   Delete "$SMPROGRAMS\OpenLabStock\Stop OpenLabStock.lnk"
   Delete "$SMPROGRAMS\OpenLabStock\Backup OpenLabStock.lnk"
+  Delete "$SMPROGRAMS\OpenLabStock\重置本机管理员密码.lnk"
   RMDir "$SMPROGRAMS\OpenLabStock"
   DeleteRegKey HKCU "Software\OpenLabStock"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock"

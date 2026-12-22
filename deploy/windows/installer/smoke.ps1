@@ -66,6 +66,7 @@ $shortcutPaths = @(
     (Join-Path $programsPath 'OpenLabStock\OpenLabStock.lnk'),
     (Join-Path $programsPath 'OpenLabStock\Stop OpenLabStock.lnk'),
     (Join-Path $programsPath 'OpenLabStock\Backup OpenLabStock.lnk'),
+    (Join-Path $programsPath 'OpenLabStock\重置本机管理员密码.lnk'),
     (Join-Path $desktopPath 'OpenLabStock.lnk')
 )
 $shortcutBackupDirectory = New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'original-shortcuts')
@@ -232,12 +233,57 @@ function Invoke-InventoryCommand([string]$Route, [hashtable]$Body) {
         -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
 }
 
+function Read-RecoveryShortcut([string]$Path) {
+    # WScript.Shell may lose both the localized .lnk filename and Unicode arguments
+    # on a Windows host with a different ANSI code page. Use the native wide interface.
+    if (!('OpenLabStockSmoke.ShellLink' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+namespace OpenLabStockSmoke {
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int length, IntPtr findData, uint flags);
+        void GetIDList(out IntPtr idList);
+        void SetIDList(IntPtr idList);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int length);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int length);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder arguments, int length);
+    }
+
+    public static class ShellLink {
+        public static string[] Read(string path) {
+            var link = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+            try {
+                ((IPersistFile)link).Load(path, 0);
+                var native = (IShellLinkW)link;
+                var target = new StringBuilder(260);
+                var args = new StringBuilder(32768);
+                native.GetPath(target, target.Capacity, IntPtr.Zero, 4);
+                native.GetArguments(args, args.Capacity);
+                return new[] { target.ToString(), args.ToString() };
+            } finally {
+                Marshal.ReleaseComObject(link);
+            }
+        }
+    }
+}
+'@
+    }
+    return [OpenLabStockSmoke.ShellLink]::Read($Path)
+}
+
 try {
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
     $initialInstaller = if ($previous) { $previous } else { $candidate }
     Write-Output '[smoke] clean per-user install'
     Install-OpenLabStock -Setup $initialInstaller
-    $shortcuts = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenLabStock'
+    $shortcuts = Join-Path $programsPath 'OpenLabStock'
     foreach ($shortcut in @('OpenLabStock.lnk', 'Stop OpenLabStock.lnk', 'Backup OpenLabStock.lnk')) {
         if (!(Test-Path -LiteralPath (Join-Path $shortcuts $shortcut) -PathType Leaf)) { throw "Missing Start menu shortcut: $shortcut." }
     }
@@ -280,6 +326,19 @@ try {
 
     Write-Output '[smoke] candidate reinstall while retaining SQLite data'
     Install-OpenLabStock -Setup $candidate -Upgrade
+    $recoveryShortcut = Join-Path $shortcuts '重置本机管理员密码.lnk'
+    if (!(Test-Path -LiteralPath $recoveryShortcut -PathType Leaf)) { throw 'Missing owner recovery Start menu shortcut.' }
+    $recoveryTarget, $recoveryArguments = Read-RecoveryShortcut $recoveryShortcut
+    $recoveryCommand = Join-Path $installPath 'Reset Password.cmd'
+    $recoveryTarget = [Environment]::ExpandEnvironmentVariables($recoveryTarget)
+    $windowsPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows).TrimEnd('\') + '\'
+    $expectedRecoveryArguments = '/d /c ""{0}""' -f $recoveryCommand
+    if (!$recoveryTarget -or !$recoveryTarget.StartsWith($windowsPath, [StringComparison]::OrdinalIgnoreCase) -or
+        [IO.Path]::GetFileName($recoveryTarget) -ne 'cmd.exe' -or $recoveryArguments -ne $expectedRecoveryArguments -or
+        !(Test-Path -LiteralPath $recoveryTarget -PathType Leaf) -or
+        !(Test-Path -LiteralPath $recoveryCommand -PathType Leaf)) {
+        throw "Invalid recovery shortcut: target='$recoveryTarget', arguments='$recoveryArguments'."
+    }
     Start-OpenLabStock -ExpectedSetup $candidate
     $launcherPidPath = Join-Path $profile 'OpenLabStock\Warehouse\launcher.pid'
     $firstLauncherPid = (Get-Content -LiteralPath $launcherPidPath -Raw).Trim()
@@ -306,6 +365,44 @@ try {
         throw 'Expected local database and backup files before uninstall.'
     }
 
+    Write-Output '[smoke] recover the local owner through the installed recovery command'
+    $priorSession = $session
+    # Execute the command line from the actual .lnk without re-quoting it in PowerShell.
+    $resetCommand = [Diagnostics.ProcessStartInfo]::new($recoveryTarget, $recoveryArguments)
+    $resetCommand.WorkingDirectory = $installPath
+    $resetCommand.UseShellExecute = $false
+    $resetCommand.CreateNoWindow = $true
+    $resetCommand.RedirectStandardInput = $true
+    $resetCommand.RedirectStandardOutput = $true
+    $resetCommand.RedirectStandardError = $true
+    $resetCommand.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $resetProcess = [Diagnostics.Process]::Start($resetCommand)
+    try {
+        $resetOutput = $resetProcess.StandardOutput.ReadToEndAsync()
+        $resetError = $resetProcess.StandardError.ReadToEndAsync()
+        $resetProcess.StandardInput.WriteLine('Y')
+        $resetProcess.StandardInput.Close()
+        $resetExit = Wait-SmokeProcess $resetProcess 45000 'Owner password recovery shortcut'
+        $reset = $resetOutput.GetAwaiter().GetResult()
+        $null = $resetError.GetAwaiter().GetResult()
+    } finally {
+        $resetProcess.Dispose()
+    }
+    $temporaryPassword = [regex]::Match($reset, '临时密码：([A-Za-z0-9]+)').Groups[1].Value
+    if ($resetExit -ne 0 -or !$temporaryPassword) { throw 'Installed recovery did not produce a temporary password.' }
+    if (@(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File).Count -lt 2) { throw 'Installed recovery did not preserve the previous backup and create a fresh one.' }
+    Start-OpenLabStock -ExpectedSetup $candidate
+    $stale = Invoke-WebRequest -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $priorSession -SkipHttpErrorCheck
+    $oldLogin = Invoke-WebRequest -Uri "$baseUrl/api/login" -NoProxy -Method Post -ContentType 'application/json' -Headers @{ Origin = $baseUrl } -Body (@{username = 'warehouse-admin'; password = $password} | ConvertTo-Json) -SkipHttpErrorCheck
+    if ($stale.StatusCode -ne 401 -or $oldLogin.StatusCode -ne 401) { throw 'Installed recovery left the old password or session usable.' }
+    $password = $temporaryPassword
+    Invoke-AdminLogin
+    $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
+    if ($snapshot.transactionTotal -ne 1 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 9) {
+        throw 'Installed recovery changed inventory or history.'
+    }
+    Stop-OpenLabStock
+
     Write-Output '[smoke] verify silent uninstall refuses to stop an unrelated process'
     if (Test-Path -LiteralPath $launcherPidPath) { throw 'Expected the launcher to be stopped before testing refusal.' }
     Set-Content -LiteralPath $launcherPidPath -Value $PID
@@ -321,6 +418,7 @@ try {
 
     Write-Output '[smoke] uninstall without deleting database or backup'
     Assert-Uninstalled
+    if (Test-Path -LiteralPath (Join-Path $shortcuts '重置本机管理员密码.lnk')) { throw 'Uninstall left the owner recovery shortcut behind.' }
     if (!(Test-Path -LiteralPath $database -PathType Leaf) -or !(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File)) {
         throw 'Uninstall removed local data or backups.'
     }
@@ -383,4 +481,4 @@ try {
         Write-Output "Installer smoke files retained for investigation: $resolved"
     }
 }
-Write-Output 'Verified Windows Setup.exe: silent install and test startup without an Edge profile, Start menu shortcuts, service lifecycle, administrator login, inventory persistence, candidate reinstall and optional cross-version upgrade, backup, data-safe uninstall, and cleanup.'
+Write-Output 'Verified Windows Setup.exe: silent install and test startup without an Edge profile, Start menu shortcuts, service lifecycle, administrator login, inventory persistence, candidate reinstall and optional cross-version upgrade, backup, data-safe password recovery and uninstall, and cleanup.'
