@@ -64,6 +64,32 @@ test('external copy survives disconnect, rejects reused drive, and resumes witho
   await restarted.stop();
 });
 
+test('restore preserves the prior snapshots without inheriting the copy destination', async t => {
+  const options = await fixture(t);
+  let maintenance = false;
+  const scheduler = createPortableBackup({ ...options, canRun: () => !maintenance, isActiveOwner: () => true });
+  await scheduler.configureCopy(options.dataDir, 'same-owner');
+  const before = await scheduler.status();
+  const target = await scheduler.copyStatus();
+  const saved = await readdir(target.directory);
+  await assert.rejects(scheduler.archiveBeforeSwitch());
+  maintenance = true;
+  await scheduler.drain();
+  await scheduler.archiveBeforeSwitch();
+  assert.equal(await scheduler.copyStatus(), null);
+  assert.equal((await scheduler.status()).status, 'missing');
+  const archive = (await readdir(options.backupDir)).find(name => name.startsWith('pre-restore-automatic-'));
+  assert.equal((await readdir(path.join(options.backupDir, archive))).length, 2);
+  const db = new DatabaseSync(path.join(options.dataDir, 'labstock.sqlite'));
+  db.exec("INSERT INTO metadata VALUES ('replaced', 'yes')");
+  db.close();
+  maintenance = false;
+  await scheduler.tick();
+  assert.notEqual((await scheduler.status()).sha256, before.sha256);
+  assert.deepEqual(await readdir(target.directory), saved);
+  await scheduler.stop();
+});
+
 test('automatic snapshots coalesce, survive restart, and expire only in their own directory', async (t) => {
   const options = await fixture(t);
   const automatic = path.join(options.backupDir, 'automatic');

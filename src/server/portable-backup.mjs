@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { rename } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -74,5 +76,24 @@ export function createPortableBackup({ dataDir, backupDir, enqueueMutation, canR
     if (folder) await tick();
   }
 
-  return { start, stop, status, tick, configureCopy, copyStatus: copy.status };
+  // Called inside the restore writer only after maintenance has drained pending work.
+  async function archiveBeforeSwitch() {
+    if (changing || pending || canRun()) throw new Error('自动备份仍在运行');
+    const archive = path.join(backupDir, 'pre-restore-automatic-' + randomUUID());
+    let moved = false;
+    try {
+      await rename(directory, archive);
+      moved = true;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    try {
+      await copy.configure(null);
+    } catch (error) {
+      if (moved) await rename(archive, directory);
+      throw error;
+    }
+    failed = false;
+  }
+
+  return { start, stop, status, tick, configureCopy, copyStatus: copy.status,
+    drain: () => pending, archiveBeforeSwitch };
 }

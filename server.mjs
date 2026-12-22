@@ -852,6 +852,7 @@ async function handleDatabaseRestore(request, response, body, authorization) {
       summary: '恢复主数据库并清除全部登录会话',
       after: { schemaVersion: summary.schemaVersion, users: summary.users, materials: summary.materials, transactions: summary.transactions },
     }));
+    await automaticBackup?.archiveBeforeSwitch();
     await unlink(rollbackPath).catch(() => undefined);
     return sendJson(response, 200, {
       ok: true,
@@ -3430,12 +3431,16 @@ const server = createServer(async (request, response) => {
       const authorization = restoreAuthorizations.get(restoreToken);
       if (!authorization || authorization.expiresAt <= Date.now()) return sendJson(response, 401, { error: '恢复授权已失效，请重新输入当前密码' });
       const body = await readBinaryBody(request);
+      if (maintenanceMode || changingBackupFolder) return sendJson(response, 409, { error: '请等待当前恢复或副本操作完成后重试' });
       restoreAuthorizations.delete(restoreToken);
       maintenanceMode = true;
       try {
+        // Drain before enqueueing: a pending automatic snapshot may itself need the writer.
+        await automaticBackup?.drain();
         return await enqueueMutation(() => handleDatabaseRestore(request, response, body, authorization));
       } finally {
         maintenanceMode = false;
+        if (response.statusCode === 200 && response.writableEnded) void automaticBackup?.tick();
       }
     }
     if (url.pathname.startsWith('/api/')) {

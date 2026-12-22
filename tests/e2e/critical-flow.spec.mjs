@@ -135,8 +135,16 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     const sourceCookies = await page.context().cookies(source.url);
 
     await page.context().clearCookies();
-    target = await startApp({ ...portable, INITIAL_ADMIN_PASSWORD: newPassword });
+    target = await startApp({ ...portable, OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: newPassword });
     expect((await login(target.url, newPassword)).ok()).toBeTruthy();
+    const snapshot = async () => {
+      expect((await post(target.url, '/api/admin/backup-copy', { action: 'retry' })).ok()).toBeTruthy();
+      const status = await page.request.get(target.url + '/api/admin/maintenance-status?scope=automatic-backup');
+      const info = await status.json();
+      expect(info.automaticBackup.status).toBe('ok');
+      return info.automaticBackup.sha256;
+    };
+    const previousDigest = await snapshot();
     await page.goto(target.url);
     expect((await readBootstrap(page)).materials.some(({ id }) => id === materialId)).toBe(false);
     const targetCookies = await page.context().cookies(target.url);
@@ -195,6 +203,7 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     await page.locator('#login-password').fill(oldPassword);
     await page.locator('[data-login-form] button[type="submit"]').click();
     await expect(page.locator('body')).toHaveClass(/auth-ready/);
+    expect(await snapshot()).not.toBe(previousDigest);
     const targetData = await readBootstrap(page);
     expect(targetData.materials.find(({ id }) => id === materialId)).toMatchObject({ quantity: 12 });
     expect(targetData.transactions).toEqual(sourceData.transactions);
