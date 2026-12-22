@@ -1031,7 +1031,7 @@ function recordQuantityImport(database, mutation) {
   }
 }
 
-function queryTransactions(database, { userId = '' } = {}) {
+function queryTransactions(database, { userId = '', limit = -1 } = {}) {
   const where = userId ? 'WHERE user_id = ?' : '';
   const statement = database.prepare(`
     SELECT id, type, material_id, material_name, quantity, unit, user_id, user_name, group_id, group_name,
@@ -1040,8 +1040,9 @@ function queryTransactions(database, { userId = '' } = {}) {
     FROM transactions
     ${where}
     ORDER BY occurred_at DESC, id DESC
+    LIMIT ?
   `);
-  return (userId ? statement.all(userId) : statement.all()).map(transactionFromRow);
+  return (userId ? statement.all(userId, limit) : statement.all(limit)).map(transactionFromRow);
 }
 
 function queryInventoryEvents(database, { userId = '' } = {}) {
@@ -1315,6 +1316,22 @@ function cancelStocktake(database, mutation) {
   if (result.changes !== 1) throw new Error('Stocktake changed before cancellation');
 }
 
+// Only the first page needs complete audit snapshots. Keep all movements for
+// the shared statistics and correction rules, inside the same read transaction.
+function readBootstrapHistory(database) {
+  const transactions = database.prepare(`
+    SELECT id, type, material_id AS materialId, quantity, unit, user_id AS userId,
+      source_type AS sourceType, occurred_at AS occurredAt, operation, correction_of_id AS correctionOfId
+    FROM transactions
+  `).all();
+  const inventoryEvents = database.prepare(`
+    SELECT id, material_id AS materialId, event_type AS eventType, user_id AS userId,
+      occurred_at AS occurredAt, correction_of_id AS correctionOfId
+    FROM inventory_events
+  `).all();
+  return { transactions, inventoryEvents };
+}
+
 function readStoreSnapshot(database, options = {}) {
   database.exec('BEGIN');
   let transactionActive = true;
@@ -1322,9 +1339,16 @@ function readStoreSnapshot(database, options = {}) {
     database.prepare('SELECT 1 FROM metadata LIMIT 1').get();
     const exportedAt = new Date().toISOString();
     const store = rowsToStore(database, options);
+    const snapshot = { store, exportedAt };
+    if (options.bootstrap) {
+      const { limit, scope } = options.bootstrap;
+      const userId = scope(store.users);
+      store.transactions = queryTransactions(database, { userId, limit });
+      snapshot.history = readBootstrapHistory(database);
+    }
     database.exec('COMMIT');
     transactionActive = false;
-    return { store, exportedAt };
+    return snapshot;
   } catch (error) {
     if (transactionActive) {
       try { database.exec('ROLLBACK'); } catch {}
@@ -1877,6 +1901,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       readStore: () => readStoreSnapshot(readDatabase).store,
       readCurrentInventoryStore: () => readStoreSnapshot(readDatabase, { includeHistory: false }).store,
       readStoreSnapshot: () => readStoreSnapshot(readDatabase),
+      readBootstrapSnapshot: (limit, scope) => readStoreSnapshot(readDatabase, { includeHistory: false, bootstrap: { limit, scope } }),
       healthCheck: () => healthCheck(readDatabase),
       readSettings: () => rowsToSettings(readDatabase),
       readMaterials: () => rowsToMaterials(readDatabase),

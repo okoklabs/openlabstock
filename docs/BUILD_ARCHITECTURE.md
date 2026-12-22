@@ -303,6 +303,7 @@ SQLite 文件必须放在应用服务器的本地磁盘，不应放在 SMB、NFS
 
 - `/api/public-settings` 只返回公开名称和带内容哈希的品牌图标 URL；图标由 `/api/brand-icon` 独立返回，使用 `ETag` 和长期不可变缓存，不在公开设置与登录后数据中重复传输 Base64。
 - `/api/bootstrap` 只返回最近 30 条流水和完整总数。总览、库存和成员可以先进入；记录页和全局记录搜索通过 `/api/transactions?mode=page` 按查询词、类型、本人范围和起始时间在服务器筛选，使用稳定游标每页读取 60 条并返回 `COUNT`。
+- SQLite 首屏在同一读事务内按可见范围查询最近 30 条完整流水，按发生时间、编号倒序排列。另读全历史的统计字段用于冲销、逐耗材统计、趋势与最近使用，不加载历史备注等明细。完整导出仍走独立的全量快照。
 - `/api/transactions` 的身份、流水和库存事件使用 SQLite 定向只读查询，不再为记录页映射完整业务 Store。完整 CSV 和库存 Excel 导出显式使用 `mode=export`，由服务端在单个读事务中返回当前库存与完整历史的同一时点快照；不能复用当前显示页、首屏子集或另一请求取得的库存。旧的兼容响应只在迁移窗口保留。
 - 所有成员通过 `/api/profile` 修改姓名、备注或已有标签时，都会追加 `user.profile_update` 审计记录；历史流水继续使用发生时保存的 `userName` 快照，并通过不可变 `userId` 关联当前成员。管理员代改成员则使用 `user.update`，两者都不改写既有流水。
 - `/api/health` 是公开的轻量存活检查；只有配置 `HEALTH_DETAIL_TOKEN` 并提供 `X-OpenLabStock-Health-Token` 时，`/api/health?detail=1` 才按 `format: 1` 协议返回 `INSTANCE_ID`、观测时间、运行时长、版本、schema、SQLite `quick_check`、数据库大小和最近备份清单摘要，供私有实例控制面使用。备份异常单独报告，不改变应用存活状态。

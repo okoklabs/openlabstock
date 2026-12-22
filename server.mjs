@@ -1377,7 +1377,7 @@ function validatedTagIds(store, value, fallback = []) {
   return tagIds;
 }
 
-function inventorySnapshot(store, user, observedAtMs) {
+function inventorySnapshot(store, user, observedAtMs, history = store) {
   const operationalMaterials = store.materials.filter((material) => material.active);
   const visibleMaterials = canManageInventory(user) ? store.materials : operationalMaterials;
   const { summaries: inventorySummaries, expiryAlerts } = inventoryOverview(store, visibleMaterials, observedAtMs);
@@ -1385,7 +1385,7 @@ function inventorySnapshot(store, user, observedAtMs) {
     ...material,
     availableQuantity: material.trackingMode === 'quantity' ? material.quantity : inventorySummaries.get(material.id)?.sharedUsable ?? 0,
   }));
-  const effectiveTransactions = effectiveStockTransactions(store.transactions);
+  const effectiveTransactions = effectiveStockTransactions(history.transactions);
   const alertPreferences = store.settings.alertPreferences ?? defaultSettings.alertPreferences;
   const inventory = {
     settings: { ...publicSettings(store.settings), alertPreferences },
@@ -1399,13 +1399,17 @@ function inventorySnapshot(store, user, observedAtMs) {
   return { inventory, operationalMaterials, effectiveTransactions };
 }
 
-function formatBootstrap(store, user, observedAtMs = Date.now()) {
-  const { inventory, operationalMaterials, effectiveTransactions } = inventorySnapshot(store, user, observedAtMs);
+function formatBootstrap(store, user, observedAtMs, history) {
+  const { inventory, operationalMaterials, effectiveTransactions } = inventorySnapshot(store, user, observedAtMs, history);
   const { materials, expiryAlerts, settings: { alertPreferences } } = inventory;
   const { trend, stats: monthlyStats } = monthlyActivity(effectiveTransactions, observedAtMs);
-  const transactions = [...store.transactions]
-    .filter((record) => canViewAllTransactions(user) || record.userId === user.id)
-    .sort((a, b) => new Date(b.occurredAt) - new Date(a.occurredAt));
+  const allRecords = canViewAllTransactions(user);
+  const visible = (record) => allRecords || record.userId === user.id;
+  const transactions = store.transactions.filter(visible);
+  if (!history) transactions.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || b.id.localeCompare(a.id));
+  const transactionTotal = history
+    ? (allRecords ? history.transactions.length : history.transactions.filter(visible).length)
+    : transactions.length;
   const lowStockMaterials = materials.filter((material) =>
     material.active && material.availableQuantity <= material.safetyStock);
   const outOfStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity <= 0);
@@ -1428,8 +1432,8 @@ function formatBootstrap(store, user, observedAtMs = Date.now()) {
     tags: [...store.tags].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN-u-co-pinyin')),
     members: canManageMembers(user) ? store.users.map(publicUser).sort(compareUsersByName) : [],
     transactions: transactions.slice(0, bootstrapTransactionLimit),
-    transactionTotal: transactions.length,
-    recentlyUsedMaterialIds: recentlyUsedMaterialIds(operationalMaterials, effectiveTransactions, store.inventoryEvents, user.id),
+    transactionTotal,
+    recentlyUsedMaterialIds: recentlyUsedMaterialIds(operationalMaterials, effectiveTransactions, (history ?? store).inventoryEvents, user.id),
     stats: {
       items: operationalMaterials.length,
       categories: new Set(operationalMaterials.map((material) => material.category)).size,
@@ -2185,11 +2189,18 @@ async function handleApi(request, response, url) {
   );
   const view = requestStorage.getStore();
   let observedAtMs = Date.now();
+  let bootstrapHistory;
   let store;
   if (currentInventoryRequest && view?.readCurrentInventoryStore) {
     store = view.readCurrentInventoryStore();
   } else if (view?.readStoreSnapshot) {
-    const snapshot = view.readStoreSnapshot();
+    const snapshot = url.pathname === '/api/bootstrap' && request.method === 'GET' && view.readBootstrapSnapshot
+      ? view.readBootstrapSnapshot(bootstrapTransactionLimit, (users) => {
+        const actor = users.find((candidate) => candidate.id === session.userId && candidate.active);
+        return actor && canViewAllTransactions(actor) ? '' : session.userId;
+      })
+      : view.readStoreSnapshot();
+    bootstrapHistory = snapshot.history;
     store = normalizeStore(snapshot.store);
     const parsedObservedAt = Date.parse(snapshot.exportedAt);
     if (Number.isFinite(parsedObservedAt)) observedAtMs = parsedObservedAt;
@@ -2216,7 +2227,7 @@ async function handleApi(request, response, url) {
     const selection = emptyLedger ? workspace.status() : null;
     const firstLedger = selection && !selection.next && selection.active === workspaceSlot
       && !(workspaceSlot === 'local' && selection.hasSecondary) ? workspaceSlot : null;
-    return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs), warehouseSettings,
+    return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs, bootstrapHistory), warehouseSettings,
       ...(firstLedger ? { firstLedger } : {}),
       warehouseCredentials: warehouseEnabled && warehouseLocalRequest(request) });
   }
