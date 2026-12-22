@@ -5,9 +5,28 @@ import { listenForTest } from '../scripts/test-http-port.mjs';
 import test from 'node:test';
 import fc from 'fast-check';
 import { createWarehouseScheduler } from '../src/server/warehouse-scheduler.mjs';
-import { pullWarehouseBaseline, receiveWarehouseOperation, uploadWarehouseHead } from '../src/server/warehouse-sync.mjs';
+import { pullWarehouseBaseline, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead } from '../src/server/warehouse-sync.mjs';
 
 const terminal = () => ({ mode: 'terminal', warehouseId: 'a', deviceId: 'desk', destination: 'http://127.0.0.1/' });
+
+test('older receiver receipts reject extra decimals before changing the pending review', () => {
+  const operationId = randomUUID();
+  const head = { state: 'conflict', operationId, result: '{}',
+    payload: JSON.stringify({ registration: { kind: 'quantity', id: randomUUID(), input: { quantity: 1 } } }) };
+  const writes = [];
+  const view = { readGroup: () => null, warehouseSync: {
+    head: () => head, canReviewAdjustments: () => true, canReviewDecimals: () => false,
+    saveReview: (_, attempt, review) => writes.push([attempt, review.quantity]),
+    retryConflict: () => writes.push('retry'),
+  } };
+  const retry = (quantity) => retryWarehouseConflict(view, terminal(),
+    { operationId, attempt: 0, note: '复核', action: 'reduce', quantity },
+    { id: randomUUID(), name: '复核人' }, () => {});
+  assert.throws(() => retry(0.0002), { statusCode: 400 });
+  assert.deepEqual(writes, []);
+  retry(0.125);
+  assert.deepEqual(writes, [[1, 0.125], 'retry']);
+});
 
 test('busy receiver delays both directions, respects its clock and never acknowledges an unsent row', async t => {
   const calls = [];

@@ -543,7 +543,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await page.route('**/api/warehouse/sync-status', (route) => route.fulfill({ json: {
     ...status, connection: 'serverBusy', retryInSeconds: 90, warehouseId: 'warehouse-a', deviceId: 'terminal-a', lastSyncAt: '2026-12-09T10:00:00.000Z',
     blocked: { reason, operationId, occurredAt: '2026-12-09T09:00:00.000Z', direction: 'out', itemCount: 1,
-      canReduce: true, canVoid: true, lines: [{ name: materialName, quantity: 3, unit: '盒', balance: 2 }] },
+      canReduce: true, canVoid: true, decimalReview: true, lines: [{ name: materialName, quantity: 0.0003, unit: '升', balance: 0.0002 }] },
   } }));
 
   await page.goto(`${baseUrl}/warehouse/`);
@@ -585,7 +585,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await expect(details).toContainText('这笔登记未同步，没有改动服务器库存。');
   await expect(details).toContainText(`服务器未接收的原因：${reason}`);
   await expect(details).toContainText(operationId);
-  await expect(details.locator('dl')).toContainText('原登记：3 盒 · 同步失败时服务器库存：2 盒');
+  await expect(details.locator('dl')).toContainText('原登记：0.0003 升 · 同步失败时服务器库存：0.0002 升');
   await expect(details).toContainText('请在这里处理，不要重复登记。');
   const action = page.getByLabel('处理方式');
   await action.selectOption('reduce');
@@ -602,17 +602,17 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
     submitted.push(route.request().postDataJSON());
     return route.fulfill({ json: { ...status, conflict: 0, awaitingReview: true } });
   });
-  await page.getByLabel('核对说明').fill('实物领用两盒');
+  await page.getByLabel('核对说明').fill('实物领用 0.0002 升');
   await page.getByRole('button', { name: '提交作废' }).click();
   const confirmation = page.getByRole('dialog');
-  await expect(confirmation).toContainText('本机库存加回 3 盒');
+  await expect(confirmation).toContainText('本机库存加回 0.0003 升');
   await confirmation.getByRole('button', { name: '取消' }).click();
   expect(submitted).toHaveLength(0);
   await action.selectOption('reduce');
-  await quantity.fill('3');
+  await quantity.fill('0.0003');
   expect(await quantity.evaluate(el => el.checkValidity())).toBe(false);
-  await quantity.fill('2');
-  await expect(page.locator('#sync-effect')).toContainText('本机库存加回 1 盒');
+  await quantity.fill('0.0002');
+  await expect(page.locator('#sync-effect')).toContainText('本机库存加回 0.0001 升');
   await details.screenshot({ path: testInfo.outputPath('review-effect.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   if (testInfo.project.name === 'desktop') {
@@ -621,11 +621,11 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
     await testInfo.attach('warehouse-sync-review', { path: image, contentType: 'image/png' });
   }
   await page.getByRole('button', { name: '提交调减' }).click();
-  await expect(confirmation).toContainText('改为 2 盒');
+  await expect(confirmation).toContainText('改为 0.0002 升');
   await confirmation.getByRole('button', { name: '确认调减' }).click();
   await expect(page.locator('#sync-last-success')).toContainText('等待服务器确认');
   await expect(page.locator('#sync-review-advice')).toBeHidden();
-  expect(submitted).toEqual([{ action: 'reduce', quantity: 2, note: '实物领用两盒', operationId, attempt: 0 }]);
+  expect(submitted).toEqual([{ action: 'reduce', quantity: 0.0002, note: '实物领用 0.0002 升', operationId, attempt: 0 }]);
 });
 
 test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', { tag: '@flow-manual' }, async ({ page }, testInfo) => {

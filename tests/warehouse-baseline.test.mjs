@@ -44,7 +44,9 @@ test('changed ranges preserve ordering, deletions and composite balances without
 test('negotiation excludes initialization and falls back after restart, missed responses or large changes', (t) => {
   const server = pairing();
   const full = warehouseBaselineEnvelope(server, new URLSearchParams(), '', sample());
-  const query = new URLSearchParams({ revision: full.revision, delta: '1' });
+  assert.equal(full.reviewVersion, 1);
+  const query = new URLSearchParams({ revision: full.revision, delta: '1', reviewVersion: '2' });
+  assert.equal(warehouseBaselineEnvelope(server, query, '', sample()).reviewVersion, 2);
   const setup = sample();
   setup.members[0].username = 'only-at-setup';
   const init = new URLSearchParams(query);

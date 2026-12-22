@@ -23,6 +23,12 @@ export function addQuantity(current, delta) {
   return align(stored, scale) === align({ coefficient: sum, exponent }, scale) ? result : null;
 }
 
+// A review must be reversible on the terminal without rounding the original movement.
+export function reductionDifference(original, actual) {
+  if (!Number.isFinite(actual) || actual <= 0 || actual >= original) return null;
+  return addQuantity(original, -actual);
+}
+
 // Read-only totals can exceed exact Number precision. Never use this fallback to commit a movement.
 export function addReportedQuantity(total, quantity) {
   if (total === 0 || quantity === 0 || (Number.isSafeInteger(total) && Number.isSafeInteger(quantity))) return total + quantity;
