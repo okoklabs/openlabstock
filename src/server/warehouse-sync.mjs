@@ -7,9 +7,26 @@ import { diffBaseline, isRegularBaseline, restoreBaseline } from '../../packages
 
 const isId = (value) => typeof value === 'string' && materialIdPattern.test(value);
 
-function classifyFailure(status) {
+function retryDelay(headers) {
+  const value = headers?.get('retry-after')?.trim();
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Math.min(Number(value), 900) * 1000;
+  // Reject Date.parse's permissive handling of malformed numeric values.
+  const deadline = Date.parse(value);
+  if (!Number.isFinite(deadline) || new Date(deadline).toUTCString() !== value) return 0;
+  const serverTime = Date.parse(headers.get('date'));
+  const wait = deadline - (Number.isFinite(serverTime) ? serverTime : Date.now());
+  return Math.min(900_000, Math.max(0, wait));
+}
+
+async function failedExchange(response) {
+  const { status } = response;
+  await response.body?.cancel().catch(() => {});
   if (status === 401 || status === 403) return 'unauthorized';
-  if (status === 429 || status >= 500) return 'serverBusy';
+  if (status === 429 || status >= 500) {
+    const retryAfterMs = retryDelay(response.headers);
+    return retryAfterMs ? { connection: 'serverBusy', retryAfterMs } : 'serverBusy';
+  }
   return status === 408 ? 'unreachable' : 'attention';
 }
 
@@ -346,10 +363,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
   try {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
       headers: { Authorization: `Bearer ${config.token}` } });
-    if (!response.ok) {
-      await response.body?.cancel();
-      return classifyFailure(response.status);
-    }
+    if (!response.ok) return failedExchange(response);
     payload = await response.json();
   } catch (error) {
     if (error instanceof SyntaxError) return 'attention';
@@ -473,10 +487,7 @@ export async function uploadWarehouseHead(view, config, acknowledge) {
       method: 'POST', body: JSON.stringify({ ...payload, attempt, ...(review ? { review } : {}) }), redirect: 'error', signal: AbortSignal.timeout(5000),
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.token}` },
     });
-    if (!response.ok) {
-      await response.body?.cancel();
-      return classifyFailure(response.status);
-    }
+    if (!response.ok) return failedExchange(response);
     receipt = await response.json();
   } catch (error) {
     if (error instanceof SyntaxError) return 'attention';
