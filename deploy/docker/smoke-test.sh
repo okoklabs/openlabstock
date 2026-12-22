@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# Reuse the operations commands with isolated settings; sourcing does not start an app.
+# shellcheck source=deploy/docker/openlabstock.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/openlabstock.sh"
+
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)"
 COMPOSE_FILE="$ROOT_DIR/compose.yaml"
@@ -12,7 +16,7 @@ PASSWORD="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 MATERIAL_NAME="Docker smoke $RUN_ID"
 INITIAL_TAG="smoke-initial-$RUN_ID"
 CANDIDATE_TAG="smoke-candidate-$RUN_ID"
-ROLLBACK_TAG="smoke-rollback-$RUN_ID"
+ROLLBACK_TAG=''
 STARTED=0
 INITIAL_IMAGE=''
 CANDIDATE_IMAGE=''
@@ -30,19 +34,6 @@ compose() {
   docker compose --project-directory "$ROOT_DIR" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
-replace_env() {
-  local key="$1" value="$2" temporary
-  temporary="$(mktemp "${TMPDIR:-/tmp}/openlabstock-smoke-env.XXXXXX")"
-  awk -v key="$key" -v value="$value" '
-    BEGIN { found = 0 }
-    index($0, key "=") == 1 { print key "=" value; found = 1; next }
-    { print }
-    END { if (!found) print key "=" value }
-  ' "$ENV_FILE" > "$temporary"
-  chmod 600 "$temporary"
-  mv "$temporary" "$ENV_FILE"
-}
-
 start_compose() {
   if ! compose up "$@"; then
     compose logs --tail=200 app >&2 || true
@@ -56,10 +47,9 @@ cleanup() {
   if [[ "$STARTED" == 1 ]]; then
     compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
-  for image in "openlabstock:$INITIAL_TAG" "openlabstock:$CANDIDATE_TAG" "openlabstock:$ROLLBACK_TAG"; do
+  for image in "openlabstock:$INITIAL_TAG" "openlabstock:$CANDIDATE_TAG" "openlabstock:${ROLLBACK_TAG:-$INITIAL_TAG}"; do
     docker image rm "$image" >/dev/null 2>&1 || true
   done
-  if [[ -n "$CANDIDATE_IMAGE" ]]; then docker image rm "$CANDIDATE_IMAGE" >/dev/null 2>&1 || true; fi
   rm -f -- "$ENV_FILE"
   rm -rf -- "$EXPORT_DIR"
   if [[ $status -eq 0 ]]; then
@@ -179,7 +169,6 @@ security_state="$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}|{{.HostConfi
 printf '4/7 登录并写入隔离测试数据\n'
 api_check 1
 INITIAL_IMAGE="$(docker inspect -f '{{.Image}}' "$container_id")"
-docker image tag "$INITIAL_IMAGE" "openlabstock:$ROLLBACK_TAG"
 
 printf '5/7 清除初始化密码并重建，验证数据持久化\n'
 replace_env INITIAL_ADMIN_PASSWORD ''
@@ -198,18 +187,28 @@ compose cp "app:${latest_backup}.json" "$EXPORT_DIR/"
 [[ -s "$EXPORT_DIR/$(basename "${latest_backup}.json")" ]] || die '宿主机备份校验清单为空'
 compose exec -T app node -e "fetch('http://127.0.0.1:4388/api/health?detail=1',{headers:{'X-OpenLabStock-Health-Token':'smoke-health-token'}}).then(async r=>{const v=await r.json();if(!r.ok||v.backup.status!=='ok'||!v.backup.sha256)throw new Error(JSON.stringify(v));console.log(JSON.stringify(v))})"
 
-printf '7/7 模拟更新与镜像回滚，复核数据仍存在\n'
-replace_env OPENLABSTOCK_IMAGE_TAG "$CANDIDATE_TAG"
-replace_env OPENLABSTOCK_IMAGE_VERSION 'smoke-candidate'
-compose build
-start_compose -d --wait
+printf '7/7 模拟更新、损坏归档拒绝和旧镜像清理后的离线回退\n'
+ROLLBACK_TAG="$(rollback_tag)"
+package_version() { printf 'smoke-candidate'; }
+release_tag() { printf '%s' "$CANDIDATE_TAG"; }
+OPENLABSTOCK_BUILD_PULL=0 update_install
 container_id="$(compose ps -q app)"
 CANDIDATE_IMAGE="$(docker inspect -f '{{.Image}}' "$container_id")"
 [[ "$CANDIDATE_IMAGE" != "$INITIAL_IMAGE" ]] || die '候选镜像与初始镜像没有形成不同版本'
 api_check 0
 
-docker image tag "openlabstock:$ROLLBACK_TAG" "openlabstock:$CANDIDATE_TAG"
-start_compose -d --force-recreate --wait
+docker image rm "openlabstock:$INITIAL_TAG" "openlabstock:$ROLLBACK_TAG"
+if docker image inspect "openlabstock:$ROLLBACK_TAG" >/dev/null 2>&1; then die '回退镜像仍有本机标签'; fi
+archive="$EXPORT_DIR/$ROLLBACK_TAG.tar.gz"
+cp "$archive" "$archive.original"
+printf 'corrupted archive\n' > "$archive"
+if rollback_install; then die '错误接受了损坏的镜像归档'; fi
+[[ "$(compose ps -q app)" == "$container_id" ]] || die '拒绝损坏归档时不应重建 app'
+[[ "$(compose config --images)" == "openlabstock:$CANDIDATE_TAG" ]] || die '拒绝损坏归档时不应修改部署配置'
+mv "$archive.original" "$archive"
+rollback_install
 container_id="$(compose ps -q app)"
-[[ "$(docker inspect -f '{{.Image}}' "$container_id")" == "$INITIAL_IMAGE" ]] || die '容器没有切回初始镜像'
+[[ "$(docker inspect -f '{{.Image}}' "$container_id")" == "$(docker image inspect -f '{{.Id}}' "openlabstock:$ROLLBACK_TAG")" ]] || die '容器没有使用归档恢复的镜像'
+[[ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$container_id")" == 'smoke-initial' ]] || die '容器没有切回初始版本'
+[[ "$(docker image inspect -f '{{.Id}}' "openlabstock:$CANDIDATE_TAG")" == "$CANDIDATE_IMAGE" ]] || die '回退不应覆盖候选镜像标签'
 api_check 0

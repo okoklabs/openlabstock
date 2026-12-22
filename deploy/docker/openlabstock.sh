@@ -28,16 +28,16 @@ compose() {
 }
 
 replace_env() {
-  local key="$1" value="$2" temporary
-  temporary="$(mktemp "$ROOT_DIR/.env.XXXXXX")"
-  awk -v key="$key" -v value="$value" '
-    BEGIN { found = 0 }
-    index($0, key "=") == 1 { print key "=" value; found = 1; next }
+  local key="$1" value="$2" second_key="${3:-}" second_value="${4:-}" temporary
+  temporary="$(mktemp "$ENV_FILE.XXXXXX")" || return 1
+  if ! awk -v key="$key" -v value="$value" -v second_key="$second_key" -v second_value="$second_value" '
+    index($0, key "=") == 1 || (second_key != "" && index($0, second_key "=") == 1) { next }
     { print }
-    END { if (!found) print key "=" value }
-  ' "$ENV_FILE" > "$temporary"
-  chmod 600 "$temporary"
-  mv "$temporary" "$ENV_FILE"
+    END { print key "=" value; if (second_key != "") print second_key "=" second_value }
+  ' "$ENV_FILE" > "$temporary" || ! chmod 600 "$temporary" || ! mv "$temporary" "$ENV_FILE"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
 }
 
 generated_password() {
@@ -113,8 +113,7 @@ init_install() {
   validate_instance_id "$instance_id"
   replace_env INITIAL_ADMIN_PASSWORD "$password"
   replace_env INSTANCE_ID "$instance_id"
-  replace_env OPENLABSTOCK_IMAGE_VERSION "$(package_version)"
-  replace_env OPENLABSTOCK_IMAGE_TAG "$(release_tag)"
+  replace_env OPENLABSTOCK_IMAGE_VERSION "$(package_version)" OPENLABSTOCK_IMAGE_TAG "$(release_tag)"
 
   compose config --quiet
   build_image
@@ -131,42 +130,65 @@ init_install() {
   printf '\n首次部署完成。\n登录账号：admin\n初始密码：%s\n请登录后立即修改，并妥善保存系统所有者账号。\n' "$password"
 }
 
+rollback_tag() {
+  local project fingerprint
+  project="$(compose config | awk '/^name:/ { gsub(/"/, "", $2); print $2 }')" || return 1
+  [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 1
+  fingerprint="$(printf '%s' "$project" | sha256sum)" || return 1
+  printf 'rollback-%s' "${fingerprint:0:20}"
+}
+
+save_rollback_image() (
+  local image_id="$1" tag="$2" archive temporary
+  archive="$EXPORT_DIR/$tag.tar.gz"
+  install -d -m 700 "$EXPORT_DIR" || return 1
+  temporary="$(mktemp "$EXPORT_DIR/.docker-rollback.XXXXXX")" || return 1
+  trap 'rm -f -- "$temporary" "$temporary.sha256"' EXIT
+  docker image tag "$image_id" "openlabstock:$tag" || return 1
+  docker image save "openlabstock:$tag" | gzip -1 > "$temporary" || return 1
+  sha256sum < "$temporary" > "$temporary.sha256" || return 1
+  mv "$temporary" "$archive" && mv "$temporary.sha256" "$archive.sha256" || return 1
+  printf '已保留更新前的镜像及校验文件：%s\n' "$archive"
+)
+
 update_install() {
   need_env
+  local version tag current image_id previous_tag
+  version="$(package_version)"
+  tag="$(release_tag)"
+  current="$(compose ps -q app)"
+  [[ -n "$current" && "$current" != *$'\n'* ]] || die '升级前必须有一个运行中的 app 容器。'
+  image_id="$(docker inspect --format '{{.Image}}' "$current")"
+  previous_tag="$(rollback_tag)" || die '无法确认当前 Compose 项目，已取消升级。'
   backup
-  local previous_image_version
-  local previous_image_tag
-  local current_id
-  previous_image_version="$(awk -F= '$1 == "OPENLABSTOCK_IMAGE_VERSION" { print substr($0, index($0, "=") + 1) }' "$ENV_FILE" | tail -n 1)"
-  previous_image_tag="$(awk -F= '$1 == "OPENLABSTOCK_IMAGE_TAG" { print substr($0, index($0, "=") + 1) }' "$ENV_FILE" | tail -n 1)"
-  current_id="$(compose images -q app | head -n 1)"
-  replace_env OPENLABSTOCK_IMAGE_VERSION "$(package_version)"
-  replace_env OPENLABSTOCK_IMAGE_TAG "$(release_tag)"
-  if [[ -n "$current_id" ]]; then docker image tag "$current_id" openlabstock:rollback; fi
-  if ! build_image; then
-    replace_env OPENLABSTOCK_IMAGE_VERSION "$previous_image_version"
-    replace_env OPENLABSTOCK_IMAGE_TAG "${previous_image_tag:-local}"
+  save_rollback_image "$image_id" "$previous_tag" || die '无法保存更新前的镜像，已取消升级；请检查宿主机剩余空间。'
+  if ! OPENLABSTOCK_IMAGE_VERSION="$version" OPENLABSTOCK_IMAGE_TAG="$tag" build_image; then
     die '新镜像构建失败；旧容器仍保持运行，未切换版本。'
   fi
-  if ! compose up -d --wait; then
+  replace_env OPENLABSTOCK_IMAGE_TAG "$tag" OPENLABSTOCK_IMAGE_VERSION "$version" || die '无法写入新版本配置；旧容器仍保持运行。'
+  if ! compose up -d --no-build --pull never --wait || ! health; then
     compose logs --tail=100 app >&2 || true
-    replace_env OPENLABSTOCK_IMAGE_VERSION "$previous_image_version"
-    replace_env OPENLABSTOCK_IMAGE_TAG "${previous_image_tag:-local}"
-    if docker image inspect openlabstock:rollback >/dev/null 2>&1 && rollback_install; then
+    if rollback_install; then
       die '新版本未通过健康检查，已自动恢复更新前镜像。数据库备份仍保留。'
     fi
     die '新版本未通过健康检查，自动恢复失败；请立即运行：bash deploy/docker/openlabstock.sh rollback'
   fi
-  health
 }
 
 rollback_install() {
   need_env
-  docker image inspect openlabstock:rollback >/dev/null 2>&1 || die '没有找到 openlabstock:rollback 镜像。'
-  local tag
-  tag="$(awk -F= '$1 == "OPENLABSTOCK_IMAGE_TAG" { print substr($0, index($0, "=") + 1) }' "$ENV_FILE" | tail -n 1)"
-  docker image tag openlabstock:rollback "openlabstock:${tag:-local}"
-  compose up -d --force-recreate --wait
+  local tag archive version
+  tag="$(rollback_tag)" || return 1
+  archive="$EXPORT_DIR/$tag.tar.gz"
+  if [[ ! -s "$archive" || ! -s "$archive.sha256" ]] || ! sha256sum --check --status "$archive.sha256" < "$archive"; then
+    printf '找不到可校验的回退镜像：%s。请找回该项目的镜像归档和校验文件。\n' "$archive" >&2
+    return 1
+  fi
+  docker image load --input "$archive" || return 1
+  version="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "openlabstock:$tag")" || return 1
+  [[ "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || return 1
+  replace_env OPENLABSTOCK_IMAGE_TAG "$tag" OPENLABSTOCK_IMAGE_VERSION "$version" || return 1
+  compose up -d --force-recreate --no-build --pull never --wait || return 1
   health
 }
 
@@ -176,9 +198,9 @@ usage() {
 
   init      首次部署：生成所有者密码、构建、启动并清除明文初始化密码
   up        启动现有部署并等待健康检查
-  update    先备份，再构建和切换新镜像
+  update    备份数据库和旧镜像，再构建和切换
   backup    生成一致性备份，并复制一份到 ./backup-exports
-  rollback  切回 update 前保留的本机镜像
+  rollback  校验并导入当前项目的镜像归档，不联网构建或拉取
   status    查看容器、健康状态与版本
   logs      持续查看应用日志
   down      停止容器；不会删除数据库卷或备份卷
@@ -186,10 +208,13 @@ usage() {
 EOF
 }
 
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
+# This entry point manages the two image fields in .env.
+unset OPENLABSTOCK_IMAGE_TAG OPENLABSTOCK_IMAGE_VERSION
 need_docker
 case "${1:-}" in
   init) init_install ;;
-  up) need_env; compose up -d --wait; health ;;
+  up) need_env; compose up -d --no-build --pull never --wait; health ;;
   update) update_install ;;
   backup) backup ;;
   rollback) rollback_install ;;
