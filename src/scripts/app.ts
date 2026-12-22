@@ -77,7 +77,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { build: unknown; warehouseSettings?: WarehouseSettingsMode; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = { build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -3555,6 +3555,23 @@ function openMemberAction(memberId: string) {
     refreshM3Select(groupSelect);
   }
   renderTagPicker('member-action', member.tagIds);
+  const credentials = $('[data-member-warehouse-credentials]')!;
+  credentials.hidden = !state.warehouseCredentials || !member.active;
+  if (!credentials.hidden) {
+    const status = $('[data-member-warehouse-status]', credentials)!;
+    const editor = $<HTMLAnchorElement>('[data-edit-member-warehouse]', credentials)!;
+    const memberQuery = new URLSearchParams({ userId: member.id });
+    editor.href = '/warehouse/?' + new URLSearchParams({ setup: '1', member: member.id });
+    status.textContent = '正在读取登记凭证…';
+    void api<{ badgeStatus: 'ready' | 'active' | 'legacy' | 'revoked'; cardBound: boolean }>('/api/warehouse/credentials?' + memberQuery)
+      .then(({ badgeStatus, cardBound }) => {
+        if (memberActionTargetId !== member.id) return;
+        const badgeLabel = { ready: '首次查看自动生成', active: '可用', legacy: '旧码可用，无法重新显示', revoked: '已停用' }[badgeStatus];
+        status.textContent = `个人码：${badgeLabel} · 卡片：${cardBound ? '已绑定' : '未绑定'}`;
+      }).catch(() => {
+        if (memberActionTargetId === member.id) status.textContent = '暂时无法读取凭证状态。';
+      });
+  }
   const transferSection = $<HTMLElement>('[data-owner-transfer-section]');
   if (transferSection) transferSection.hidden = isTeamWorkspace || !state.user.isOwner || member.role !== 'admin' || member.isOwner;
   $<HTMLFormElement>('[data-owner-transfer-form]')?.reset();
@@ -5692,7 +5709,8 @@ function syncSettingsPanels() {
   ensureMaintenanceStatusPanel();
   const mode = warehouseSettingsMode();
   $('[data-open-warehouse]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal;
-  $('[data-manage-warehouse-badges]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal || !state || !canManageMembers(state.user);
+  $('[data-manage-warehouse-badges]')!.hidden = !state?.warehouseCredentials || !canManageMembers(state.user);
+  $('[data-my-warehouse-credentials]')!.hidden = !state?.warehouseCredentials;
   $('[data-open-warehouse-sync]')!.hidden = !mode;
   if (mode) ensureWarehouseSyncModal();
   else if (warehouseSyncModal?.classList.contains('open')) closeModals();
@@ -6639,4 +6657,11 @@ function monitorOwnerSession() {
     if (event.persisted && state?.user.accountManagedBy === 'fine') clearStaleOwnerWorkspace();
   });
 }
+// A shared-terminal handoff may have revoked the session while this page was in history.
+window.addEventListener('pagehide', (event) => {
+  if (event.persisted && state?.warehouseCredentials) document.documentElement.style.visibility = 'hidden';
+});
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && state?.warehouseCredentials) window.location.reload();
+});
 void initialize();

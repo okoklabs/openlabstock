@@ -8,6 +8,9 @@ type Item = BaseItem & ({ kind: 'material'; quantity: number } | { kind: 'unit';
 type Line = { item: Item; quantity: number; choice: string };
 type Identity = { sessionId: string; name: string; group: string; expiresInMs: number };
 type Member = { id: string; name: string; username: string; cardBound: boolean };
+type BadgeStatus = 'ready' | 'active' | 'legacy' | 'revoked';
+type BadgeResult = { badgeStatus: BadgeStatus; code?: string };
+type Credentials = { name: string; badgeStatus: BadgeStatus; cardBound: boolean };
 type SyncStatus = WarehouseSyncProgress & { enabled: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
 type SyncReview = SyncStatus & { warehouseId?: string; deviceId?: string; awaitingReview?: boolean; blocked?: {
   reason: string; operationId: string; attempt?: number; occurredAt: string; direction: string; itemCount: number;
@@ -34,6 +37,14 @@ const unbindCard = button('unbind-card');
 const membersById = new Map<string, Member>();
 let selectedMemberId = '';
 let memberSelectionVersion = 0;
+let badgeVisibilityVersion = 0;
+let badgeStatus: BadgeStatus | undefined;
+let ownCredentials = false;
+const viewBadge = button('view-badge');
+const replaceBadge = button('replace-badge');
+const revokeBadge = button('revoke-badge');
+const handoffTerminal = button('handoff-terminal');
+const credentialDialog = element<HTMLDialogElement>('credential-dialog');
 const notice = element('notice');
 const rows = new Map<string, Line>();
 const directionDialog = element<HTMLDialogElement>('direction-dialog');
@@ -124,6 +135,7 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement) {
   const restoreTrigger = trigger === document.activeElement;
   busy = true;
   if (trigger) trigger.disabled = true;
+  handoffTerminal.disabled = true;
   try {
     await work();
   } catch (error) {
@@ -133,7 +145,9 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement) {
   } finally {
     busy = false;
     if (trigger) trigger.disabled = false;
+    handoffTerminal.disabled = false;
     confirm.disabled = !rows.size;
+    updateBadgeControls();
     if (restoreTrigger && trigger && !trigger.disabled && document.activeElement === document.body) trigger.focus();
   }
 }
@@ -443,12 +457,88 @@ element('register').addEventListener('pointerdown', touchSession);
 element('register').addEventListener('keydown', touchSession);
 
 function hideBadge() {
+  badgeVisibilityVersion += 1;
   const canvas = element<HTMLCanvasElement>('badge-qr');
   canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
-  element('issued-code').textContent = '';
   element('issued').hidden = true;
+  viewBadge.setAttribute('aria-expanded', 'false');
+  element('view-badge-label').textContent = '查看个人码';
 }
-button('hide-badge').addEventListener('click', hideBadge);
+window.addEventListener('pagehide', (event) => {
+  hideBadge();
+  if (event.persisted && !element('setup').hidden) element('setup').hidden = true;
+});
+window.addEventListener('pageshow', (event) => {
+  const query = new URLSearchParams(location.search);
+  if (event.persisted && (query.has('mine') || query.has('setup'))) location.reload();
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) hideBadge(); });
+
+button('save-badge').addEventListener('click', () => {
+  if (busy || document.hidden || element('issued').hidden) return;
+  const canvas = element<HTMLCanvasElement>('badge-qr');
+  try {
+    const link = document.createElement('a');
+    link.download = 'OpenLabStock-个人码.png';
+    link.href = canvas.toDataURL('image/png');
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } catch {
+    message('无法保存个人码图片，请重试或在自己的设备上截图。', true);
+  }
+});
+
+handoffTerminal.addEventListener('click', () => {
+  void run(async () => {
+    hideBadge();
+    card.value = '';
+    message();
+    const label = element('handoff-terminal-label');
+    label.textContent = '正在退出…';
+    try {
+      const response = await fetch('/api/logout', {
+        method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+      });
+      const result = response.ok ? await response.json() : null;
+      if (result?.ok !== true || result.revocationComplete === false) throw new Error('Logout was not confirmed');
+    } catch {
+      throw new RequestError('未能确认工作台已退出。请重试，成功前不要把电脑交给下一位。', 503);
+    } finally {
+      label.textContent = '退出并进入登记待机';
+    }
+    location.replace('/warehouse/');
+  }, handoffTerminal);
+});
+
+function updateBadgeControls() {
+  const label = {
+    ready: '首次查看时自动生成，无需管理员发码。',
+    active: '个人码可用。再次查看不会改变二维码。',
+    legacy: ownCredentials ? '已保存的旧码仍可使用。如需查看新码，请联系管理员更换。' : '旧码仍可使用，但无法在本机重新显示。需要新码时再更换。',
+    revoked: ownCredentials ? '个人码已停用。请联系管理员重新启用，或用账号密码登记。' : '个人码已停用。重新启用会生成一个新码。',
+  };
+  element('badge-status').textContent = badgeStatus ? label[badgeStatus] : '正在读取个人码状态…';
+  viewBadge.hidden = badgeStatus === 'legacy' || badgeStatus === 'revoked';
+  viewBadge.disabled = !badgeStatus || busy;
+  replaceBadge.hidden = ownCredentials || !badgeStatus || badgeStatus === 'ready';
+  replaceBadge.disabled = busy;
+  replaceBadge.textContent = badgeStatus === 'revoked' ? '重新启用个人码' : '更换个人码';
+  revokeBadge.hidden = ownCredentials || (badgeStatus !== 'active' && badgeStatus !== 'legacy');
+  revokeBadge.disabled = busy;
+}
+
+function confirmCredential(title: string, description: string, label: string) {
+  element('credential-dialog-title').textContent = title;
+  element('credential-dialog-description').textContent = description;
+  button('confirm-credential').textContent = label;
+  credentialDialog.returnValue = 'cancel';
+  return new Promise<boolean>((resolve) => {
+    credentialDialog.addEventListener('close', () => resolve(credentialDialog.returnValue === 'accept'), { once: true });
+    credentialDialog.showModal();
+  });
+}
+
 function updateCardControls() {
   const member = membersById.get(selectedMemberId);
   element('card-status').textContent = !member ? '先选择成员。' : member.cardBound ? '已绑定一张卡。保存新卡会替换原绑定。' : '尚未绑定卡片。';
@@ -459,7 +549,10 @@ function updateCardControls() {
 function selectMember(member?: Member) {
   selectedMemberId = member?.id ?? '';
   memberSelectionVersion += 1;
+  const selection = memberSelectionVersion;
   hideBadge();
+  badgeStatus = undefined;
+  updateBadgeControls();
   card.value = '';
   message();
   memberSelection.hidden = !member;
@@ -467,13 +560,24 @@ function selectMember(member?: Member) {
   element('selected-member-name').textContent = member?.name ?? '';
   element('selected-member-account').textContent = member ? '账号：' + member.username : '';
   updateCardControls();
+  if (member) void api<Credentials>('credentials?userId=' + encodeURIComponent(member.id)).then((credentials) => {
+    if (selection !== memberSelectionVersion) return;
+    badgeStatus = credentials.badgeStatus;
+    member.cardBound = credentials.cardBound;
+    updateBadgeControls();
+    updateCardControls();
+  }).catch((error: unknown) => {
+    if (selection === memberSelectionVersion) {
+      element('badge-status').textContent = error instanceof RequestError ? error.message : '无法读取个人码状态，请重新选择成员。';
+    }
+  });
 }
 
 const memberNameOrder = new Intl.Collator('zh-CN-u-co-pinyin', { sensitivity: 'base', numeric: true });
 const memberSearchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase();
 
 function renderMemberMatches(open = false) {
-  const terms = memberSearchKey(memberSearch.value).split(/s+/u).filter(Boolean);
+  const terms = memberSearchKey(memberSearch.value).split(/\s+/u).filter(Boolean);
   const matches = [...membersById.values()].filter((member) => {
     const text = memberSearchKey(member.name + ' ' + member.username);
     return terms.every((term) => text.includes(term));
@@ -540,6 +644,8 @@ onSubmit('card-form', async (event) => {
   const member = membersById.get(selectedMemberId);
   if (!member) return;
   const selection = memberSelectionVersion;
+  if (action === 'unbind' && !await confirmCredential('解绑卡片？', `${member.name} 将无法再用这张卡登记，个人码和账号密码不受影响。`, '确认解绑')) return;
+  if (action === 'bind' && member.cardBound && !await confirmCredential('更换绑定的卡片？', `${member.name} 此前绑定的卡将不能再在这台电脑登记。`, '确认更换')) return;
   const { cardBound } = await api<{ cardBound: boolean }>('card', { action, userId: member.id, card: card.value });
   member.cardBound = cardBound;
   if (selection === memberSelectionVersion) {
@@ -548,24 +654,36 @@ onSubmit('card-form', async (event) => {
   }
   message(cardBound ? `已为 ${member.name} 绑定卡片。` : `已解除 ${member.name} 的卡片绑定。`);
 }, updateCardControls);
-onSubmit('issue-form', async (event) => {
+onSubmit('personal-code-form', async (event) => {
   const member = membersById.get(selectedMemberId);
-  if (!member) return;
+  if ((!ownCredentials && !member) || !badgeStatus) return;
+  const action = (event.submitter as HTMLButtonElement | null)?.value ?? 'view';
+  if (ownCredentials && action !== 'view') return;
   const selection = memberSelectionVersion;
+  const hiding = action === 'view' && !element('issued').hidden;
   hideBadge();
-  const action = (event.submitter as HTMLButtonElement).value;
-  const { code } = await api<{ code: string }>('badge', { action, userId: member.id });
-  if (!code) return message('已吊销 ' + member.name + ' 的个人码。');
-  const qr = await import('qrcode');
-  if (selection !== memberSelectionVersion) {
-    message('已为 ' + member.name + ' 发放新码。当前已切换成员，未显示该二维码。');
-    return;
+  if (hiding) return;
+  const visible = badgeVisibilityVersion;
+  if (action !== 'view') {
+    const title = action === 'revoke' ? '停用个人码' : badgeStatus === 'revoked' ? '重新启用个人码' : '更换个人码';
+    const description = action === 'revoke' ? `${member?.name} 的旧码将立即失效。仍可使用已绑定的卡或账号密码登记。`
+      : `将为 ${member?.name} 生成新码。此前保存的二维码不能再用。`;
+    if (!await confirmCredential(title + '？', description, title)) return;
   }
-  await qr.toCanvas(element<HTMLCanvasElement>('badge-qr'), code, { width: 192 });
+  const result = await api<BadgeResult>('badge', { action, ...(member ? { userId: member.id } : {}) });
   if (selection !== memberSelectionVersion) return;
-  element('issued-code').textContent = code;
+  badgeStatus = result.badgeStatus;
+  if (!result.code || visible !== badgeVisibilityVersion) return;
+  const qr = await import('qrcode');
+  const drawing = await qr.toCanvas(document.createElement('canvas'), result.code, { scale: 12 });
+  if (selection !== memberSelectionVersion || visible !== badgeVisibilityVersion || document.hidden) return;
+  const canvas = element<HTMLCanvasElement>('badge-qr');
+  canvas.width = drawing.width;
+  canvas.height = drawing.height;
+  canvas.getContext('2d')?.drawImage(drawing, 0, 0);
   element('issued').hidden = false;
-  message('已为 ' + member.name + ' 发放新个人码。');
+  viewBadge.setAttribute('aria-expanded', 'true');
+  element('view-badge-label').textContent = '隐藏个人码';
 });
 
 function displaySync(status: SyncStatus) {
@@ -670,6 +788,19 @@ void run(async () => {
   const status = await api<{ sync: SyncStatus }>('status');
   displaySync(status.sync);
   const query = new URLSearchParams(location.search);
+  if (query.has('mine')) {
+    ownCredentials = true;
+    element('warehouse-intro').hidden = true;
+    const credentials = await api<Credentials>('credentials');
+    badgeStatus = credentials.badgeStatus;
+    element('setup-title').textContent = '我的仓库个人码';
+    element('badge-heading').textContent = credentials.name;
+    element('member-picker').hidden = true;
+    element('card-section').hidden = true;
+    element('setup').hidden = false;
+    element('member-credentials').hidden = false;
+    return;
+  }
   if (query.has('sync')) {
     await refreshSyncReview();
     element('sync-review').hidden = false;
@@ -677,6 +808,7 @@ void run(async () => {
     return;
   }
   if (query.has('setup')) {
+    element('warehouse-intro').hidden = true;
     const { members } = await api<{ members: Member[] }>('members');
     members.sort((a, b) => memberNameOrder.compare(a.name, b.name) || memberNameOrder.compare(a.username, b.username));
     for (const member of members) membersById.set(member.id, member);
@@ -685,6 +817,11 @@ void run(async () => {
       : '需添加或启用账号？';
     renderMemberMatches();
     element('setup').hidden = false;
+    const preselected = membersById.get(query.get('member') ?? '');
+    if (preselected) {
+      selectMember(preselected);
+      memberSelection.focus();
+    }
     return;
   }
   waitForMember();

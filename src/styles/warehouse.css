@@ -107,9 +107,9 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
 #lookup-help, #search-options { margin-top: .65rem; }
 .cart-scroll, #search-options { min-height: 0; }
 .confirmation { padding-top: .8rem; border-top: 1px solid var(--line); }
-#direction-dialog { max-width: 29rem; border: 1px solid var(--line); border-radius: .85rem; padding: 1.35rem; color: inherit; }
-#direction-dialog::backdrop { background: rgb(23 36 47 / .48); }
-#direction-dialog .actions { justify-content: end; margin-bottom: 0; }
+:is(#direction-dialog, #credential-dialog) { max-width: min(29rem, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: 1.5rem; padding: 1.35rem; color: inherit; }
+:is(#direction-dialog, #credential-dialog)::backdrop { background: rgb(23 36 47 / .48); }
+:is(#direction-dialog, #credential-dialog) .actions { justify-content: end; margin-bottom: 0; }
 #sync-conflict > p { margin-top: .55rem; overflow-wrap: anywhere; }
 #sync-conflict-details { display: grid; grid-template-columns: fit-content(44%) minmax(0, 1fr); gap: .4rem 1rem; overflow-wrap: anywhere; }
 #sync-conflict-details dt { color: var(--muted); }
@@ -171,8 +171,12 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
 .credential-section h3 { font-size: 1.1rem; }
 .credential-section form { margin-top: .75rem; }
 .credential-section .actions { margin-bottom: 0; }
-#issued code { overflow-wrap: anywhere; }
-#issued p { margin-bottom: .75rem; }
+#view-badge { display: inline-flex; align-items: center; gap: .55rem; }
+.credentials-heading { flex-wrap: wrap; }
+#badge-heading { overflow-wrap: anywhere; }
+#issued { margin-top: .85rem; }
+#badge-qr { display: block; width: 192px; max-width: 100%; height: auto; margin-block-end: .6rem; }
+#issued p { max-width: 34rem; }
 @media (max-width: 34rem) {
   main { padding: 1.35rem .8rem 2rem; }
   section { padding: 1rem; }

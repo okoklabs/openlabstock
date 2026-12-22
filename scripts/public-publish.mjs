@@ -43,6 +43,7 @@ const forbiddenPathPatterns = [
   /(^|\/)(?:data|backups|handoffs|docs\/private)(?:\/|$)/i,
   /(^|\/)(?:playwright-report|test-results|warehouse-[^/]+-results)(?:\/|$)/i,
   /(^|\/)(?:\.env(?:\..*)?|.*\.sqlite(?:-(?:shm|wal))?|.*\.tar\.gz|.*\.manifest\.txt|.*\.log)$/i,
+  /(^|\/)warehouse-badge\.key$/i,
   /(^|\/)(?:\.git|node_modules|dist|\.astro)(?:\/|$)/i,
 ];
 
