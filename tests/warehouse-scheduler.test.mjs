@@ -208,6 +208,24 @@ test('a committed upload resets backoff within a burst, and a conflict stops the
   assert.equal(queue[0].state, 'conflict');
 });
 
+test('invalid conflict balances keep the upload pending until a matching receipt arrives', async (t) => {
+  const config = terminal();
+  const id = randomUUID();
+  const operationId = randomUUID();
+  const payload = { operationId, registration: { kind: 'quantity', id, input: { type: 'out', quantity: 2 } } };
+  const head = { state: 'pending', operationId, payload: JSON.stringify(payload) };
+  const view = { warehouseSync: { head: () => head } };
+  const receipt = { operationId, warehouseId: config.warehouseId, deviceId: config.deviceId,
+    state: 'conflict', reason: '库存不足', processedAt: new Date().toISOString(), balances: [null] };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(receipt));
+  const acknowledge = t.mock.fn();
+  assert.equal(await uploadWarehouseHead(view, config, acknowledge), 'attention');
+  assert.equal(acknowledge.mock.callCount(), 0);
+  receipt.balances = [{ id, quantity: 0 }];
+  assert.equal(await uploadWarehouseHead(view, config, acknowledge), 'online');
+  assert.equal(acknowledge.mock.callCount(), 1);
+});
+
 test('random network failures and lost or malformed receipts leave each operation applied exactly once', async (t) => {
   let exchange;
   t.mock.method(globalThis, 'fetch', (_, options) => exchange(JSON.parse(options.body)));
