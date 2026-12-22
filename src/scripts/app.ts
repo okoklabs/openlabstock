@@ -5549,6 +5549,16 @@ function ensureDatabaseBackupPanel() {
     <p class="field-hint" data-automatic-backup hidden aria-live="polite"></p>
     <div class="database-backup-actions">
       <button class="button" type="button" data-download-database><span>下载完整备份</span></button>
+      <div data-copy-panel hidden>
+        <strong>自动保存到其他位置</strong>
+        <p class="field-hint">选用可信的外接盘或本地同步目录。副本包含账号和库存，不会自动清理。</p>
+        <p class="field-hint" style="overflow-wrap:anywhere" data-copy-status role="status"></p>
+        <div class="database-restore-buttons">
+          <button class="button" type="button" data-copy-action="choose">选择文件夹</button>
+          <button class="button" type="button" data-copy-action="retry" hidden>重新检查</button>
+          <button class="button" type="button" data-copy-action="disable" hidden>停止复制</button>
+        </div>
+      </div>
       <details class="database-restore">
         <summary>从备份恢复 / 换电脑</summary>
         <div class="database-restore-form">
@@ -5566,6 +5576,26 @@ function ensureDatabaseBackupPanel() {
         </div>
       </details>
     </div>`;
+  const copyButtons = $$<HTMLButtonElement>('[data-copy-action]', section);
+  for (const button of copyButtons) {
+    const action = button.dataset.copyAction;
+    if (action === 'choose') {
+      const icon = cloneButtonIcon('[data-open-import]');
+      if (icon) button.prepend(icon);
+    }
+    button.addEventListener('click', async () => {
+      if (action === 'disable' && !await askConfirmation({ title: '停止复制？', message: '保留已保存的副本，本机自动备份继续运行。', confirmLabel: '停止复制' })) return;
+      copyButtons.forEach(item => { item.disabled = true; });
+      const message = $('[data-copy-status]', section)!;
+      message.textContent = action === 'choose' ? '请在本机选择文件夹…' : '正在处理…';
+      try {
+        await api('/api/admin/backup-copy', { method: 'POST', body: JSON.stringify({ action }) });
+        await loadAutomaticBackupStatus();
+      } catch (error) {
+        message.textContent = error instanceof Error ? error.message : '操作失败，请重试。';
+      } finally { copyButtons.forEach(item => { item.disabled = false; }); }
+    });
+  }
   const downloadButton = $<HTMLButtonElement>('[data-download-database]', section)!;
   const downloadIcon = cloneButtonIcon('[data-download-records]');
   if (downloadIcon) $('.settings-section-icon', section)?.append(downloadIcon.cloneNode(true));
@@ -5707,12 +5737,26 @@ async function loadAutomaticBackupStatus() {
   const text = $('[data-automatic-backup]');
   if (!text) return;
   text.hidden = true;
+  const panel = $('[data-copy-panel]')!;
+  panel.hidden = true;
+  $('[data-copy-status]', panel)!.textContent = '';
   if (!state?.user.isOwner || !state.settings.workspaceLabel || isTeamWorkspace) return;
   const owner = state.user.id;
-  const message = await api<{ automaticBackup: AutomaticBackupStatus | null }>('/api/admin/maintenance-status?scope=automatic-backup')
-    .then((result) => result.automaticBackup ? automaticBackupText(result.automaticBackup) : '')
-    .catch(() => '无法读取自动备份状态，请到「系统状态」重新检查。');
+  type Copy = { directory?: string; latest?: string; copying: boolean; failure: 'settings' | 'drive' | 'owner' | 'full' | 'integrity' | '' };
+  const result = await api<{ automaticBackup: AutomaticBackupStatus | null; backupCopy?: Copy | null }>('/api/admin/maintenance-status?scope=automatic-backup')
+    .catch(() => null);
   if (state?.user.id !== owner || !state.user.isOwner) return;
+  const message = result?.automaticBackup ? automaticBackupText(result.automaticBackup) : '无法读取自动备份状态，请到「系统状态」重新检查。';
+  panel.hidden = result?.backupCopy === undefined;
+  const copy = result?.backupCopy;
+  if (copy) {
+    const errors = { settings: '设置无法读取，请重新选择。', full: '空间不足，请清理磁盘。', drive: '无法写入，请接回原磁盘并检查权限。', owner: '所有者已变更，请重新选择。', integrity: '副本校验失败，请更换位置。' };
+    const progress = copy.copying ? '正在复制…' : copy.failure ? errors[copy.failure] : '';
+    $('[data-copy-status]', panel)!.textContent = [copy.directory, copy.latest ? '上次成功：' + formatExportTime(copy.latest) : '', progress].filter(Boolean).join(' · ');
+  }
+  for (const button of $$<HTMLButtonElement>('[data-copy-action]', panel)) {
+    button.hidden = !copy && button.dataset.copyAction !== 'choose';
+  }
   text.textContent = message;
   text.hidden = !message;
 }

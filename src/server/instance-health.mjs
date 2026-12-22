@@ -21,7 +21,7 @@ function invalidBackup(status, createdAt = null) {
   return { status, createdAt, ageSeconds: null, bytes: null, schemaVersion: null, sha256: null };
 }
 
-export async function readLatestBackupStatus(backupDir, nowMs = Date.now()) {
+export async function readLatestBackupStatus(backupDir, nowMs = Date.now(), { includeFilename = false } = {}) {
   let entries;
   try {
     entries = await readdir(backupDir, { withFileTypes: true });
@@ -69,6 +69,7 @@ export async function readLatestBackupStatus(backupDir, nowMs = Date.now()) {
   }
   const ageSeconds = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
   return {
+    ...(includeFilename ? { filename: expectedDatabase } : {}),
     status: databaseStat.isFile() && databaseStat.size === bytes ? 'ok' : 'size_mismatch',
     createdAt,
     ageSeconds,

@@ -271,6 +271,26 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
     const settings = await openSystemSettings(page, testInfo);
     await selectSettingsCategory(settings, 'data');
     await expect(settings.locator('[data-automatic-backup]')).toContainText('保留 14 天');
+    const choose = settings.getByRole('button', { name: '选择文件夹' });
+    await expect(choose).toBeVisible();
+    expect((await post('/api/admin/backup-copy', { action: 'set', path: 'ignored' })).status()).toBe(400);
+    let configured = false;
+    await page.route('**/api/admin/backup-copy', async route => {
+      configured = route.request().postDataJSON().action !== 'disable';
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.route('**/api/admin/maintenance-status?scope=automatic-backup', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), backupCopy: configured
+        ? { directory: 'E:/实验室/备份/OpenLabStock-23456789', failure: 'drive' } : null } });
+    });
+    await choose.click();
+    await expect(settings.locator('[data-copy-status]')).toContainText('接回原磁盘');
+    await settings.locator('.modal').screenshot({ path: testInfo.outputPath('backup-copy.png') });
+    await settings.getByRole('button', { name: '停止复制' }).click();
+    await page.locator('[data-confirm-submit]').click();
+    await expect(settings.getByRole('button', { name: '停止复制' })).toBeHidden();
+    await expect(choose).toBeVisible();
     await selectSettingsCategory(settings, 'maintenance');
     await expect(settings.locator('[data-maintenance-observed]')).toContainText('首次运行');
     await expect(settings.locator('.maintenance-status-warning')).toHaveCount(0);

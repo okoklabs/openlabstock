@@ -3,12 +3,15 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { readLatestBackupStatus } from './instance-health.mjs';
+import { createBackupCopy } from './backup-copy.mjs';
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL('../../scripts/backup.mjs', import.meta.url));
 const intervalMs = 15 * 60_000;
 
-export function createPortableBackup({ dataDir, backupDir, enqueueMutation, canRun, now = Date.now }) {
+export function createPortableBackup({ dataDir, backupDir, enqueueMutation, canRun, isActiveOwner, now = Date.now }) {
+  const copy = createBackupCopy({ backupDir, isActiveOwner });
+  let changing = false;
   // Retention must never sweep user-created or pre-recovery snapshots.
   const directory = path.join(backupDir, 'automatic');
   let timer;
@@ -37,9 +40,11 @@ export function createPortableBackup({ dataDir, backupDir, enqueueMutation, canR
     });
   }
 
-  function tick() {
-    if (stopped || !canRun()) return;
-    pending ??= check().catch(() => {
+  function tick(verify = false) {
+    if (stopped || changing || !canRun()) return;
+    pending ??= check().then(async () => {
+      if (!stopped && canRun()) await copy.sync(await readLatestBackupStatus(directory, now(), { includeFilename: true }), verify);
+    }).catch(() => {
       failed = true;
       console.error('自动备份失败，请检查磁盘空间和备份目录权限。稍后将自动重试。');
     }).finally(() => { pending = undefined; });
@@ -58,5 +63,16 @@ export function createPortableBackup({ dataDir, backupDir, enqueueMutation, canR
     await pending;
   }
 
-  return { start, stop, status, tick };
+  async function configureCopy(folder, owner) {
+    if (changing || stopped) throw new Error('Busy');
+    changing = true;
+    try {
+      await pending;
+      if (stopped || !canRun() || !isActiveOwner(owner)) throw new Error('Owner changed');
+      await copy.configure(folder, owner);
+    } finally { changing = false; }
+    if (folder) await tick();
+  }
+
+  return { start, stop, status, tick, configureCopy, copyStatus: copy.status };
 }

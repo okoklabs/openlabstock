@@ -5,6 +5,7 @@ import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import { portableWorkspace } from './src/server/portable-workspace.mjs';
 import { createPortableBackup } from './src/server/portable-backup.mjs';
+import { selectBackupFolder } from './src/server/backup-copy.mjs';
 import { windowsUpdateChecker } from './src/server/windows-update.mjs';
 import { fileURLToPath } from 'node:url';
 import { openStorage, validateBackupDatabase } from './storage.mjs';
@@ -173,7 +174,9 @@ if (!Number.isInteger(databaseUploadMaxBytes) || databaseUploadMaxBytes < 1_000_
 let storage;
 const { enqueueMutation, withStorageMutation } = createSqliteMutations(() => storage, requestStorage);
 const checkWindowsUpdate = workspace ? windowsUpdateChecker(appVersion) : null;
+let changingBackupFolder = false;
 const automaticBackup = workspace ? createPortableBackup({
+  isActiveOwner: id => Boolean(storage.readView.readActiveUser(id)?.isOwner),
   dataDir, backupDir, enqueueMutation, canRun: () => !maintenanceMode,
 }) : null;
 
@@ -2111,7 +2114,8 @@ async function handleApi(request, response, url) {
     }
     if (url.searchParams.get('scope') === 'automatic-backup') {
       if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以查看自动备份详情' });
-      return sendJson(response, 200, { automaticBackup: await automaticBackup?.status() ?? null });
+      return sendJson(response, 200, { automaticBackup: await automaticBackup?.status() ?? null,
+        ...(automaticBackup ? { backupCopy: await automaticBackup.copyStatus() } : {}) });
     }
     const database = view.healthCheck();
     let databaseBytes = null;
@@ -3390,6 +3394,29 @@ const server = createServer(async (request, response) => {
     }
     if (instanceEntitlementExpired() && url.pathname !== '/api/health') {
       return sendJson(response, 402, { error: '该库存实例已到期，请联系管理员续期' }, { 'Cache-Control': 'no-store' });
+    }
+    if (url.pathname === '/api/admin/backup-copy' && request.method === 'POST') {
+      if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
+      const { user } = getActiveReadUser(request);
+      if (!user) return sendJson(response, 401, { error: '请先登录' });
+      if (!isOwner(user)) return sendJson(response, 403, { error: '只有所有者可管理副本' });
+      if (!automaticBackup) return sendJson(response, 404, { error: '仅限 Windows 本机账本' });
+      const { action } = await readJsonBody(request);
+      if (!['choose', 'disable', 'retry'].includes(action)) return sendJson(response, 400, { error: '请选择副本操作' });
+      if (changingBackupFolder) return sendJson(response, 409, { error: '请先完成上一次操作' });
+      changingBackupFolder = true;
+      try {
+        if (action === 'retry') await automaticBackup.tick(true);
+        else {
+          const folder = action === 'choose' ? await selectBackupFolder() : null;
+          if (action === 'choose' && !folder) return sendJson(response, 200, { cancelled: true });
+          if (getActiveReadUser(request).user?.id !== user.id) return sendJson(response, 401, { error: '请重新登录' });
+          await automaticBackup.configureCopy(folder, user.id);
+        }
+        return sendJson(response, 200, { ok: true });
+      } catch {
+        return sendJson(response, 503, { error: '未能设置副本，请检查磁盘权限并重试。' });
+      } finally { changingBackupFolder = false; }
     }
     if (url.pathname === '/api/admin/database-backup' && request.method === 'GET') {
       return await enqueueMutation(() => handleDatabaseBackup(request, response));

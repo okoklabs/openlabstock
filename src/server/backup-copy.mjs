@@ -1,0 +1,117 @@
+import { execFile } from 'node:child_process';
+import { randomUUID, createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { copyFile, mkdir, readFile, rename, unlink, writeFile, realpath, rmdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+export async function selectBackupFolder() {
+  if (process.platform !== 'win32') throw new Error('Windows required');
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.Windows.Forms
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dialog.Description = '选择受控文件夹，自动保存当前账本的完整副本（含账号信息）。'
+    try {
+      if ($dialog.ShowDialog() -eq 'OK') { [Console]::Write($dialog.SelectedPath) }
+    } finally { $dialog.Dispose() }
+  `;
+  const program = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const { stdout } = await promisify(execFile)(program, ['-NoProfile', '-STA', '-Command', script],
+    { windowsHide: true, timeout: 120000, encoding: 'utf8' });
+  return stdout;
+}
+
+async function digest(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex').toUpperCase();
+}
+
+export function createBackupCopy({ backupDir, isActiveOwner }) {
+  const config = path.join(backupDir, 'copy-target.json');
+  const read = async () => {
+    try { return JSON.parse(await readFile(config, 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  };
+  async function save(value) {
+    const temp = config + '.' + randomUUID();
+    await writeFile(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+    await rename(temp, config);
+  }
+  let failure = '';
+  let copying = false;
+  async function configure(folder, owner) {
+    if (!folder) {
+      await unlink(config).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    } else {
+      const base = await realpath(folder);
+      if (!path.isAbsolute(base) || base.startsWith('\\\\')) throw new Error('Local drive required');
+      const id = randomUUID();
+      const directory = path.join(base, 'OpenLabStock-' + id.slice(0, 8));
+      await mkdir(directory);
+      await writeFile(path.join(directory, '.ledger'), id, { flag: 'wx' });
+      await mkdir(backupDir, { recursive: true });
+      await save({ directory, id, owner });
+    }
+    failure = '';
+  }
+
+  async function status() {
+    try {
+      const target = await read();
+      return target ? { directory: target.directory, latest: target.latest ?? null, copying, failure } : null;
+    } catch { return { failure: 'settings', copying: false }; }
+  }
+
+  let verifiedFile;
+  async function sync(snapshot, verify = false) {
+    copying = true;
+    try {
+      const target = await read();
+      if (!target || snapshot.status !== 'ok') return;
+      if (!isActiveOwner(target.owner)) { failure = 'owner'; return; }
+      const { directory, id } = target;
+      if (await readFile(path.join(directory, '.ledger'), 'utf8') !== id) {
+        failure = 'drive';
+        return;
+      }
+      const stamp = snapshot.createdAt.replace(/[-:.]/g, '');
+      const name = snapshot.filename;
+      const source = path.join(backupDir, 'automatic', name);
+      const final = path.join(directory, stamp);
+      const dest = path.join(final, name);
+      let exists = false;
+      try {
+        const manifest = JSON.parse(await readFile(dest + '.json', 'utf8'));
+        const info = await stat(dest);
+        const key = [dest, info.size, info.mtimeMs, snapshot.sha256].join('|');
+        exists = manifest.database === name && manifest.sha256 === snapshot.sha256 && info.size === snapshot.bytes
+          && ((!verify && key === verifiedFile) || await digest(dest) === snapshot.sha256);
+        verifiedFile = exists ? key : undefined;
+        if (!exists) { failure = 'integrity'; return; }
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (!exists) {
+        const stage = path.join(directory, '.partial-' + randomUUID());
+        await mkdir(stage);
+        const file = path.join(stage, name);
+        try {
+          await copyFile(source, file);
+          if (await digest(file) !== snapshot.sha256) { failure = 'integrity'; return; }
+          await copyFile(source + '.json', file + '.json');
+          await rename(stage, final);
+        } finally {
+          await unlink(file).catch(() => {});
+          await unlink(file + '.json').catch(() => {});
+          await rmdir(stage).catch(() => {});
+        }
+      }
+      if (target.latest !== snapshot.createdAt) await save({ ...target, latest: snapshot.createdAt });
+      failure = '';
+    } catch (error) {
+      failure = error.code === 'ENOSPC' ? 'full' : 'drive';
+    } finally { copying = false; }
+  }
+  return { configure, status, sync };
+}

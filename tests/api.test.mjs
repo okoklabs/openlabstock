@@ -1887,6 +1887,11 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(maintenanceAdmin.payload.database.integrity, 'ok');
   assert.equal(maintenanceAdmin.payload.database.foreignKeys, true);
   assert.equal(maintenanceAdmin.payload.backup.status, 'missing');
+  const copySettings = '/api/admin/backup-copy';
+  const stopCopy = { method: 'POST', body: { action: 'disable' } };
+  assert.equal((await request(copySettings, stopCopy)).response.status, 401);
+  assert.equal((await request(copySettings, { ...stopCopy, session: member })).response.status, 403);
+  assert.equal((await request(copySettings, { ...stopCopy, session: admin })).response.status, 404);
   const updateStatus = '/api/admin/maintenance-status?scope=windows-update';
   assert.equal((await request(updateStatus)).response.status, 401);
   assert.equal((await request(updateStatus, { session: member })).response.status, 403);
