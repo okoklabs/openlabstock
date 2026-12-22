@@ -45,4 +45,6 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run browser smoke tests
+        env:
+          OPENLABSTOCK_FLOW_MATRIX: '1'
         run: pnpm run test:e2e

@@ -16,7 +16,7 @@ function usage() {
 用法：
   corepack pnpm run developer                 打开中文开发者菜单
   corepack pnpm run developer -- doctor       检查本机开发环境（只读）
-  corepack pnpm run developer -- status       查看版本、工作树和验证状态（只读）
+  corepack pnpm run developer -- status       查看工作树、与已获取主线的提交差异和验证状态（只读）
   corepack pnpm run developer -- check        按变更风险验证本地代码（只读）
   corepack pnpm run developer -- release      升版、验证并生成 VPS 可用生产包（不上传）
   corepack pnpm run developer -- release-tag  核对公开 main 并创建 GitHub 版本标签

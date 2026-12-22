@@ -140,6 +140,8 @@ GitHub 自部署模式以本地账号、单实验室上下文和 SQLite 为默�
 | `src/scripts/record-page.mjs` | 前端记录页筛选 URL、游标历史、范围与翻页状态 |
 | `packages/contracts/src/records/page-query.mjs` | SQLite 与托管适配器共用的记录分页、游标和可见范围请求合同 |
 | `src/server/transaction-read.mjs` | 流水分页、完整导出和旧版兼容读取控制器 |
+| `src/server/stocktake-api.mjs` | SQLite 盘点路由：范围快照、实盘、差额复核、取消；使用调用方已开启的事务及审计，不自行打开数据库或管理身份 |
+| `packages/core/src/application/inventory/stocktake.mjs` | 通用盘点完成计划：先校验整批、计算差额和流水快照，不改写输入；适配器在同一写事务内读取并应用成功计划 |
 | `src/server/login-attempts.mjs` | 有容量上限和过期清理的登录失败限制 |
 | `packages/core/src/domain/inventory/expiry.mjs` | 库存有效期的纯领域规则；SQLite 与托管适配共享 |
 | `packages/core/src/domain/materials/name.mjs` | 耗材名称规范化规则；SQLite 与托管适配共享 |

@@ -3712,15 +3712,20 @@ test('盘点任务按批次复核普通库存差异，并要求追踪库存先�
       method: 'PATCH', session: owner, origin,
       body: { countedQuantity: 8, reason: '未登记领用三盒', resolutionNote: '已核对领用人' },
     })).response.status, 200);
-    const completedOrdinary = await request(`/api/stocktakes/${freshBatch.payload.stocktake.id}/complete`, {
+    const completeOrdinary = () => request(`/api/stocktakes/${freshBatch.payload.stocktake.id}/complete`, {
       method: 'POST', session: owner, origin, body: {},
     });
+    const completions = await Promise.all([completeOrdinary(), completeOrdinary()]);
+    assert.deepEqual(completions.map((result) => result.response.status).sort(), [200, 409]);
+    const completedOrdinary = completions.find((result) => result.response.status === 200);
     assert.equal(completedOrdinary.response.status, 200, JSON.stringify(completedOrdinary.payload));
     assert.equal(completedOrdinary.payload.stocktake.status, 'completed');
     assert.equal(completedOrdinary.payload.stocktake.items[0].currentQuantity, 8);
     assert.ok(completedOrdinary.payload.stocktake.items[0].adjustmentTransactionId);
 
     const exported = await request('/api/transactions?mode=export', { session: owner, origin });
+    assert.equal(exported.payload.transactions.filter((record) =>
+      record.materialId === ordinaryMaterialId && record.sourceType === 'inventory_adjustment').length, 1);
     const adjustment = exported.payload.transactions.find((record) => record.id === completedOrdinary.payload.stocktake.items[0].adjustmentTransactionId);
     assert.ok(adjustment);
     assert.equal(adjustment.sourceType, 'inventory_adjustment');
@@ -3782,7 +3787,10 @@ test('盘点任务按批次复核普通库存差异，并要求追踪库存先�
     assert.equal(audit.response.status, 200, JSON.stringify(audit.payload));
     const actions = new Set(audit.payload.items.map((entry) => entry.action));
     assert.ok(['stocktake.create', 'stocktake.count_update', 'stocktake.complete', 'stocktake.cancel'].every((action) => actions.has(action)));
-    const completionAudit = audit.payload.items.find((entry) => entry.action === 'stocktake.complete' && entry.targetId === freshBatch.payload.stocktake.id);
+    const completionsInAudit = audit.payload.items.filter((entry) =>
+      entry.action === 'stocktake.complete' && entry.targetId === freshBatch.payload.stocktake.id);
+    assert.equal(completionsInAudit.length, 1);
+    const [completionAudit] = completionsInAudit;
     assert.deepEqual(completionAudit.after.adjustmentTransactionIds, [adjustment.id]);
   } finally {
     await stopServer(stocktakeServer);
