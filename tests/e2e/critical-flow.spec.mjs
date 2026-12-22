@@ -135,8 +135,16 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     const sourceCookies = await page.context().cookies(source.url);
 
     await page.context().clearCookies();
-    target = await startApp({ ...portable, INITIAL_ADMIN_PASSWORD: newPassword });
+    target = await startApp({ ...portable, OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: newPassword });
     expect((await login(target.url, newPassword)).ok()).toBeTruthy();
+    const snapshot = async () => {
+      expect((await post(target.url, '/api/admin/backup-copy', { action: 'retry' })).ok()).toBeTruthy();
+      const status = await page.request.get(target.url + '/api/admin/maintenance-status?scope=automatic-backup');
+      const info = await status.json();
+      expect(info.automaticBackup.status).toBe('ok');
+      return info.automaticBackup.sha256;
+    };
+    const previousDigest = await snapshot();
     await page.goto(target.url);
     expect((await readBootstrap(page)).materials.some(({ id }) => id === materialId)).toBe(false);
     const targetCookies = await page.context().cookies(target.url);
@@ -195,6 +203,7 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     await page.locator('#login-password').fill(oldPassword);
     await page.locator('[data-login-form] button[type="submit"]').click();
     await expect(page.locator('body')).toHaveClass(/auth-ready/);
+    expect(await snapshot()).not.toBe(previousDigest);
     const targetData = await readBootstrap(page);
     expect(targetData.materials.find(({ id }) => id === materialId)).toMatchObject({ quantity: 12 });
     expect(targetData.transactions).toEqual(sourceData.transactions);
@@ -271,6 +280,26 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
     const settings = await openSystemSettings(page, testInfo);
     await selectSettingsCategory(settings, 'data');
     await expect(settings.locator('[data-automatic-backup]')).toContainText('保留 14 天');
+    const choose = settings.getByRole('button', { name: '选择文件夹' });
+    await expect(choose).toBeVisible();
+    expect((await post('/api/admin/backup-copy', { action: 'set', path: 'ignored' })).status()).toBe(400);
+    let configured = false;
+    await page.route('**/api/admin/backup-copy', async route => {
+      configured = route.request().postDataJSON().action !== 'disable';
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.route('**/api/admin/maintenance-status?scope=automatic-backup', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), backupCopy: configured
+        ? { directory: 'E:/实验室/备份/OpenLabStock-23456789', failure: 'drive' } : null } });
+    });
+    await choose.click();
+    await expect(settings.locator('[data-copy-status]')).toContainText('接回原磁盘');
+    await settings.locator('.modal').screenshot({ path: testInfo.outputPath('backup-copy.png') });
+    await settings.getByRole('button', { name: '停止复制' }).click();
+    await page.locator('[data-confirm-submit]').click();
+    await expect(settings.getByRole('button', { name: '停止复制' })).toBeHidden();
+    await expect(choose).toBeVisible();
     await selectSettingsCategory(settings, 'maintenance');
     await expect(settings.locator('[data-maintenance-observed]')).toContainText('首次运行');
     await expect(settings.locator('.maintenance-status-warning')).toHaveCount(0);
