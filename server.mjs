@@ -38,7 +38,7 @@ import {
   authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, getWarehouseBaseline, newWarehouseReceiver,
   normalizeWarehouseRegistration, pullWarehouseBaseline, queueWarehouseOperation, readWarehousePairingCode,
   queueWarehouseRegistration, readWarehouseSyncConfig, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead, warehouseSyncOverview,
-  warehousePairingCode, warehouseRegistrationRequestId, warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath, warehouseSyncSettingsPath, warehouseSyncStatus,
+  readInventoryUnitSync, warehousePairingCode, warehouseRegistrationRequestId, warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath, warehouseSyncSettingsPath, warehouseSyncStatus,
 } from './src/server/warehouse-sync.mjs';
 import { createWarehouseScheduler } from './src/server/warehouse-scheduler.mjs';
 
@@ -1880,6 +1880,7 @@ async function handleWarehouseSettings(request, response) {
       mode, configured: config?.mode === mode,
       canInitialize: mode === 'terminal' && !config && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
+      ...(mode === 'receiver' ? { inventoryUnitSync: true } : {}),
       ...warehouseSyncOverview(view, config, warehouseScheduler.snapshot()),
     }, headers);
   }
@@ -1909,11 +1910,12 @@ async function handleWarehouseSettings(request, response) {
   }
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
-  const { baseline, revision, reviewVersion } = await checkWarehouseConnection(config, { initialize: !current, afterOperation });
+  const { baseline, revision, reviewVersion, inventoryUnitSync } = await checkWarehouseConnection(config, { initialize: !current, afterOperation });
+  const supported = readInventoryUnitSync(inventoryUnitSync);
   if (action === 'test') {
     if (current) warehouseScheduler.resume();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
-      materials: baseline.inventory.materials.length, members: baseline.members.length }, headers);
+      materials: baseline.inventory.materials.length, members: baseline.members.length, inventoryUnitSync: supported }, headers);
   }
   const initialPassword = hashPassword(randomBytes(32).toString('hex'));
   await withStorageMutation(async (write) => {
@@ -1925,6 +1927,7 @@ async function handleWarehouseSettings(request, response) {
     write.warehouseSync.initialize(revision, baseline, actor.id, initialPassword);
     write.warehouseSync.saveSettings(config);
     write.warehouseSync.markReviewCapability(reviewVersion);
+    write.warehouseSync.saveInventoryUnitSync(supported);
     write.warehouseSync.markSyncSuccess(new Date().toISOString());
     await appendAuditLog(request, actor, { action: 'warehouse.sync_pair', targetType: 'warehouse_sync',
       targetId: config.deviceId, summary: '连接登记机与中心库存' });
@@ -3712,9 +3715,10 @@ const warehouseScheduler = createWarehouseScheduler({
   upload: (view, config) => uploadWarehouseHead(view, config,
     (...args) => withStorageMutation((write) => acknowledgeWarehouse(write, ...args))),
   pull: (view, config) => pullWarehouseBaseline(view, config,
-    (afterOperation, revision, baseline, reviewVersion, expectedRevision, deltaChanges, baseBaseline) => withStorageMutation((write) => {
-      write.warehouseSync.markReviewCapability(reviewVersion);
+    (afterOperation, revision, baseline, reviewVersion, expectedRevision, deltaChanges, baseBaseline, inventoryUnitSync) => withStorageMutation((write) => {
       if (!write.warehouseSync.applyBaseline(afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline)) return false;
+      write.warehouseSync.markReviewCapability(reviewVersion);
+      write.warehouseSync.saveInventoryUnitSync(inventoryUnitSync);
       write.warehouseSync.markSyncSuccess(new Date().toISOString());
       return true;
     })),

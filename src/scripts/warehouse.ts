@@ -1,5 +1,5 @@
 import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
-import { warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 
 type Direction = 'in' | 'out';
 type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; positionCode: string; quantity: number };
@@ -24,11 +24,16 @@ const scan = input('scan-text');
 const confirm = button('confirm');
 const cart = element('cart');
 const results = element('search-results');
-const memberSelect = element<HTMLSelectElement>('member-select');
+const memberSearch = input('member-search');
+const memberMatches = element<HTMLDetailsElement>('member-matches');
+const memberResults = element('member-results');
+const memberSelection = element('member-selection');
 const card = input('card');
 const bindCard = button('bind-card');
 const unbindCard = button('unbind-card');
 const membersById = new Map<string, Member>();
+let selectedMemberId = '';
+let memberSelectionVersion = 0;
 const notice = element('notice');
 const rows = new Map<string, Line>();
 const directionDialog = element<HTMLDialogElement>('direction-dialog');
@@ -287,10 +292,10 @@ async function identify(payload: object) {
   focusScanner(scan);
 }
 
-function onSubmit(id: string, action: (event: SubmitEvent) => Promise<void>) {
+function onSubmit(id: string, action: (event: SubmitEvent) => Promise<void>, settled?: () => void) {
   form(id).addEventListener('submit', (event) => {
     event.preventDefault();
-    void run(() => action(event), event.submitter instanceof HTMLButtonElement ? event.submitter : undefined);
+    void run(() => action(event), event.submitter instanceof HTMLButtonElement ? event.submitter : undefined).finally(settled);
   });
 }
 
@@ -445,16 +450,84 @@ function hideBadge() {
 }
 button('hide-badge').addEventListener('click', hideBadge);
 function updateCardControls() {
-  const member = membersById.get(memberSelect.value);
+  const member = membersById.get(selectedMemberId);
   element('card-status').textContent = !member ? '先选择成员。' : member.cardBound ? '已绑定一张卡。保存新卡会替换原绑定。' : '尚未绑定卡片。';
   card.disabled = !member;
   bindCard.disabled = !member || !card.value.trim();
   unbindCard.disabled = !member?.cardBound;
 }
-memberSelect.addEventListener('change', () => {
+function selectMember(member?: Member) {
+  selectedMemberId = member?.id ?? '';
+  memberSelectionVersion += 1;
   hideBadge();
   card.value = '';
+  message();
+  memberSelection.hidden = !member;
+  element('member-credentials').hidden = !member;
+  element('selected-member-name').textContent = member?.name ?? '';
+  element('selected-member-account').textContent = member ? '账号：' + member.username : '';
   updateCardControls();
+}
+
+const memberNameOrder = new Intl.Collator('zh-CN-u-co-pinyin', { sensitivity: 'base', numeric: true });
+const memberSearchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase();
+
+function renderMemberMatches(open = false) {
+  const terms = memberSearchKey(memberSearch.value).split(/s+/u).filter(Boolean);
+  const matches = [...membersById.values()].filter((member) => {
+    const text = memberSearchKey(member.name + ' ' + member.username);
+    return terms.every((term) => text.includes(term));
+  });
+  memberMatches.hidden = !matches.length;
+  memberMatches.open = Boolean(matches.length && open);
+  element('member-count').textContent = terms.length ? matches.length + ' 位匹配成员' : '浏览 ' + matches.length + ' 位成员';
+  const empty = element('member-empty');
+  empty.hidden = Boolean(matches.length);
+  empty.textContent = matches.length ? '' : membersById.size ? '没有匹配的成员。试试其他姓名或账号。' : '本机暂无可选成员。';
+  const items = document.createDocumentFragment();
+  for (const member of matches) {
+    const li = document.createElement('li');
+    const choice = document.createElement('button');
+    choice.type = 'button';
+    if (member.id === selectedMemberId) choice.setAttribute('aria-current', 'true');
+    const name = document.createElement('strong');
+    name.textContent = member.name;
+    const account = document.createElement('small');
+    account.textContent = member.username;
+    choice.append(name, account);
+    choice.addEventListener('click', () => {
+      selectMember(member);
+      renderMemberMatches();
+      memberSelection.focus();
+    });
+    li.append(choice);
+    items.append(li);
+  }
+  memberResults.replaceChildren(items);
+}
+
+memberSearch.addEventListener('input', () => {
+  selectMember();
+  renderMemberMatches(Boolean(memberSearchKey(memberSearch.value)));
+});
+memberSearch.addEventListener('keydown', (event) => {
+  if (event.isComposing || memberMatches.hidden || !['Enter', 'ArrowDown'].includes(event.key)) return;
+  event.preventDefault();
+  memberMatches.open = true;
+  memberResults.querySelector('button')?.focus();
+});
+memberResults.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    memberMatches.open = false;
+    memberSearch.focus();
+    return;
+  }
+  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  const choices = [...memberResults.querySelectorAll('button')];
+  const index = choices.indexOf(document.activeElement as HTMLButtonElement);
+  if (index === -1) return;
+  event.preventDefault();
+  choices[index + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
 });
 card.addEventListener('input', updateCardControls);
 card.addEventListener('keydown', (event) => {
@@ -464,30 +537,35 @@ card.addEventListener('keydown', (event) => {
 });
 onSubmit('card-form', async (event) => {
   const action = (event.submitter as HTMLButtonElement).value;
-  const member = membersById.get(memberSelect.value);
+  const member = membersById.get(selectedMemberId);
   if (!member) return;
+  const selection = memberSelectionVersion;
   const { cardBound } = await api<{ cardBound: boolean }>('card', { action, userId: member.id, card: card.value });
   member.cardBound = cardBound;
-  if (memberSelect.value === member.id) card.value = '';
+  if (selection === memberSelectionVersion) {
+    card.value = '';
+    memberSelection.focus();
+  }
   message(cardBound ? `已为 ${member.name} 绑定卡片。` : `已解除 ${member.name} 的卡片绑定。`);
-  updateCardControls();
-  memberSelect.focus();
-});
+}, updateCardControls);
 onSubmit('issue-form', async (event) => {
+  const member = membersById.get(selectedMemberId);
+  if (!member) return;
+  const selection = memberSelectionVersion;
   hideBadge();
   const action = (event.submitter as HTMLButtonElement).value;
-  const userId = memberSelect.value;
-  if (!userId) {
-    memberSelect.reportValidity();
+  const { code } = await api<{ code: string }>('badge', { action, userId: member.id });
+  if (!code) return message('已吊销 ' + member.name + ' 的个人码。');
+  const qr = await import('qrcode');
+  if (selection !== memberSelectionVersion) {
+    message('已为 ' + member.name + ' 发放新码。当前已切换成员，未显示该二维码。');
     return;
   }
-  const { code } = await api<{ code: string }>('badge', { action, userId });
-  if (!code) return message('已吊销个人码。');
+  await qr.toCanvas(element<HTMLCanvasElement>('badge-qr'), code, { width: 192 });
+  if (selection !== memberSelectionVersion) return;
   element('issued-code').textContent = code;
   element('issued').hidden = false;
-  message('新个人码已发放。');
-  const qr = await import('qrcode');
-  await qr.toCanvas(element<HTMLCanvasElement>('badge-qr'), code, { width: 192 });
+  message('已为 ' + member.name + ' 发放新个人码。');
 });
 
 function displaySync(status: SyncStatus) {
@@ -496,6 +574,9 @@ function displaySync(status: SyncStatus) {
   indicator.hidden = false;
   indicator.toggleAttribute('data-attention', Boolean(status.conflict || (status.connection && !['online', 'checking'].includes(status.connection))));
   indicator.textContent = status.enabled ? warehouseSyncSummary(status) : '仅保存在这台电脑';
+  const scope = element('inventory-sync-scope');
+  scope.hidden = !status.enabled || status.inventoryUnitSync !== false;
+  scope.textContent = scope.hidden ? '' : warehouseInventoryScope(false);
 }
 
 async function refreshSync() {
@@ -597,9 +678,12 @@ void run(async () => {
   }
   if (query.has('setup')) {
     const { members } = await api<{ members: Member[] }>('members');
+    members.sort((a, b) => memberNameOrder.compare(a.name, b.name) || memberNameOrder.compare(a.username, b.username));
     for (const member of members) membersById.set(member.id, member);
-    memberSelect.replaceChildren(new Option('请选择成员', ''), ...members.map((member) => new Option(`${member.name} · ${member.username}`, member.id)));
-    updateCardControls();
+    element('member-source').textContent = status.sync.enabled
+      ? '这里使用本机的成员名单。找不到服务器上的成员时，请先核对同步和账号状态。'
+      : '需添加或启用账号？';
+    renderMemberMatches();
     element('setup').hidden = false;
     return;
   }
