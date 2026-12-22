@@ -80,7 +80,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await demoApp?.stop(); });
 
-test('独立单机用下载的备份换电脑，核对账号、库存、流水和继续登记', async ({ page }, testInfo) => {
+test('独立单机用下载的备份换电脑，核对账号、库存、流水和继续登记', { tag: '@flow-restore' }, async ({ page }, testInfo) => {
   const portable = { NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1' };
   const oldPassword = 'warehouse-source-fixture-123';
   const newPassword = 'warehouse-target-fixture-456';
@@ -206,7 +206,7 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
   }
 });
 
-test('空白单机可选配对，自建服务器仍能发码和接收初始化', async ({ page }, testInfo) => {
+test('空白单机可选配对，自建服务器仍能发码和接收初始化', { tag: '@flow-pair' }, async ({ page }, testInfo) => {
   const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
   let terminal;
   try {
@@ -261,7 +261,7 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
   }
 });
 
-test('登录、二维码定位与确认登记只产生一次库存写入', async ({ page }, testInfo) => {
+test('登录、二维码定位与确认登记只产生一次库存写入', { tag: '@flow-login' }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
@@ -342,7 +342,7 @@ test('登录、二维码定位与确认登记只产生一次库存写入', async
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
 });
 
-test('键盘扫码重试与旧域名标签只定位，不提交库存', async ({ page }, testInfo) => {
+test('键盘扫码重试与旧域名标签只定位，不提交库存', { tag: '@flow-hid' }, async ({ page }, testInfo) => {
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
   await page.locator('#login-password').fill('demo123');
@@ -372,7 +372,7 @@ test('键盘扫码重试与旧域名标签只定位，不提交库存', async ({
   expect((await readBootstrap(page)).transactionTotal).toBe(before.transactionTotal);
 });
 
-test('仓库同步区分断网、服务器连通和待管理员核对的登记', async ({ page }, testInfo) => {
+test('仓库同步区分断网、服务器连通和待管理员核对的登记', { tag: '@flow-sync' }, async ({ page }, testInfo) => {
   if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 1024, height: 600 });
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
   expect(owner.ok()).toBeTruthy();
@@ -442,7 +442,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   }
 });
 
-test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', async ({ page }, testInfo) => {
+test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', { tag: '@flow-manual' }, async ({ page }, testInfo) => {
   await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
   await page.addInitScript(() => {
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
@@ -583,7 +583,7 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   expect(afterIdle.transactionTotal).toBe(afterIn.transactionTotal);
 });
 
-test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存', async ({ page }, testInfo) => {
+test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存', { tag: '@flow-camera' }, async ({ page }, testInfo) => {
   if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 1366, height: 768 });
   const { width, height } = page.viewportSize();
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
@@ -730,7 +730,7 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   await expect(rows).toHaveCount(0);
 });
 
-test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账一次', async ({ page, request }, testInfo) => {
+test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账一次', { tag: '@flow-receipt' }, async ({ page, request }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', '仓库登记机的服务器联验只运行桌面视口');
   test.setTimeout(60_000);
   const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
@@ -842,7 +842,7 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
   }
 });
 
-test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交库存', async ({ page }, testInfo) => {
+test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交库存', { tag: '@flow-keyboard' }, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', '大字键盘模式仅验收桌面登记机');
   await page.setViewportSize({ width: 1366, height: 768 });
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
@@ -1024,7 +1024,7 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   });
 });
 
-test('桌面端仅右侧内容区滚动，导航与退出入口保持可见', async ({ page }, testInfo) => {
+test('桌面端仅右侧内容区滚动，导航与退出入口保持可见', { tag: '@flow-sidebar' }, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', '仅适用于桌面端固定侧栏布局');
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
@@ -1050,7 +1050,7 @@ test('桌面端仅右侧内容区滚动，导航与退出入口保持可见', as
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
-test('记录页自定义时间段保持紧凑并用于导出请求', async ({ page }, testInfo) => {
+test('记录页自定义时间段保持紧凑并用于导出请求', { tag: '@flow-export' }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(baseUrl);
@@ -1088,7 +1088,7 @@ test('记录页自定义时间段保持紧凑并用于导出请求', async ({ pa
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
 });
 
-test('记录列表的耗材标识在桌面、平板和手机端保持统一策略', async ({ page }, testInfo) => {
+test('记录列表的耗材标识在桌面、平板和手机端保持统一策略', { tag: '@flow-labels' }, async ({ page }, testInfo) => {
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
   await page.locator('#login-password').fill('demo123');
@@ -1110,7 +1110,7 @@ test('记录列表的耗材标识在桌面、平板和手机端保持统一策�
   }
 });
 
-test('管理员可为每种耗材独立设置临期提醒天数', async ({ page }, testInfo) => {
+test('管理员可为每种耗材独立设置临期提醒天数', { tag: '@flow-expiry' }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(baseUrl);
@@ -1189,7 +1189,7 @@ async function expectVisibleSettingsPanel(dialog, panelName) {
   expect(visiblePanels, '系统设置只应显示选中的面板').toEqual([panelName]);
 }
 
-test('系统设置在保存实验室信息和切换标签后只显示当前面板', async ({ page }, testInfo) => {
+test('系统设置在保存实验室信息和切换标签后只显示当前面板', { tag: '@flow-settings' }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(baseUrl);
@@ -1290,7 +1290,7 @@ test('系统设置在保存实验室信息和切换标签后只显示当前面�
   expect(hasHorizontalOverflow, `${testInfo.project.name} 的系统设置不应产生页面级横向滚动`).toBe(false);
 });
 
-test('普通成员打开系统设置时只显示个人账号面板', async ({ page }, testInfo) => {
+test('普通成员打开系统设置时只显示个人账号面板', { tag: '@flow-profile' }, async ({ page }, testInfo) => {
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
   await page.locator('#login-password').fill('demo123');
@@ -1338,7 +1338,7 @@ test('普通成员打开系统设置时只显示个人账号面板', async ({ pa
 });
 
 
-test('退出工作台后进入共享登记，浏览器后退也需要重新登录', async ({ page }, testInfo) => {
+test('退出工作台后进入共享登记，浏览器后退也需要重新登录', { tag: '@flow-handoff' }, async ({ page }, testInfo) => {
   const login = await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
   expect(login.ok()).toBeTruthy();
   const sessionCookie = login.headers()['set-cookie'].split(';')[0];
@@ -1374,7 +1374,7 @@ test('退出工作台后进入共享登记，浏览器后退也需要重新登�
   await expect(page.getByRole('button', { name: '保存 PNG' })).toBeHidden();
 });
 
-test('个人码与卡片可找同名成员，换人后不会显示上一位的二维码或卡号', async ({ page }, testInfo) => {
+test('个人码与卡片可找同名成员，换人后不会显示上一位的二维码或卡号', { tag: '@flow-badge' }, async ({ page }, testInfo) => {
   const base = await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
   expect(base.ok()).toBeTruthy();
   const { groups } = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
@@ -1464,7 +1464,7 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   await expect(members.getByRole('button', { name: '添加成员' })).toBeVisible();
 });
 
-test('密码更新后清空旧会话并引导成员重新登录', async ({ page }, testInfo) => {
+test('密码更新后清空旧会话并引导成员重新登录', { tag: '@flow-password' }, async ({ page }, testInfo) => {
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
   await page.locator('#login-password').fill('demo123');

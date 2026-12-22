@@ -7,7 +7,11 @@ export default defineConfig({
   timeout: 45_000,
   expect: { timeout: 10_000 },
   outputDir: 'test-results',
-  reporter: process.env.CI ? [['line'], ['html', { open: 'never' }]] : 'line',
+  reporter: [
+    ['line'],
+    ...(process.env.CI ? [['html', { open: 'never' }]] : []),
+    ...(process.env.OPENLABSTOCK_FLOW_MATRIX === '1' ? [['./scripts/flow-matrix.mjs']] : []),
+  ],
   use: {
     browserName: 'chromium',
     headless: true,

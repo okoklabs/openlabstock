@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -25,12 +25,9 @@ import {
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-function gitText(args) {
-  try {
-    return execFileSync('git', args, { cwd: rootDir, encoding: 'utf8' }).trim();
-  } catch {
-    return '';
-  }
+function gitText(root, args) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  return result.status === 0 ? result.stdout.trim() : '';
 }
 
 function gitVersion(ref) {
@@ -38,8 +35,25 @@ function gitVersion(ref) {
 }
 
 function dirtyPaths() {
-  const raw = gitText(['status', '--porcelain']);
+  const raw = gitText(rootDir, ['status', '--porcelain']);
   return raw ? raw.split(/\r?\n/).filter(Boolean) : [];
+}
+
+export function readDevelopmentBaseline(root, publicRef = publicBaseRef(root)) {
+  const branch = gitText(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const head = gitText(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
+  // Use the remote-tracking ref, not a local branch with the same short name.
+  const publicCommit = publicRef
+    ? gitText(root, ['rev-parse', '--verify', `refs/remotes/${publicRef}^{commit}`])
+    : '';
+  const counts = head && publicCommit
+    ? /^(\d+)\s+(\d+)$/.exec(gitText(root, ['rev-list', '--left-right', '--count', `${publicCommit}...${head}`]))
+    : null;
+  const behind = counts ? Number(counts[1]) : null;
+  const ahead = counts ? Number(counts[2]) : null;
+  const relation = !counts ? 'unknown'
+    : behind ? (ahead ? 'diverged' : 'behind') : ahead ? 'ahead' : 'equal';
+  return { branch, head, publicRef, publicCommit, behind, ahead, relation };
 }
 
 export function releaseStatusConclusion({
@@ -48,9 +62,17 @@ export function releaseStatusConclusion({
   currentVersion,
   publicVersion = '',
   publicTagHealthy = false,
+  publicTagAtMain = true,
+  baselineRelation,
   localReleaseReady = false,
   localReleaseError = '',
 } = {}) {
+  if (baselineRelation === 'behind' || baselineRelation === 'diverged') {
+    return '结论：当前分支缺少公开主线提交，即使版本号相同也不是同一基线。保留原工作树；新任务从已获取的公开主线新建分支，已有改动先确认是否已合入。';
+  }
+  if (baselineRelation === 'unknown') {
+    return '结论：未能比较当前提交和公开主线。先从规范的 GitHub 远程获取 main，再判断是否继续开发或发布。';
+  }
   if (!evidenceReady) {
     return '结论：先运行 corepack pnpm run verify:auto；验证通过后再根据状态提示继续。';
   }
@@ -60,7 +82,9 @@ export function releaseStatusConclusion({
   const comparison = publicVersion ? compareReleaseVersions(currentVersion, publicVersion) : null;
   if (comparison === 0) {
     if (publicTagHealthy) {
-      return `结论：${currentVersion} 已在公开 main 且有匹配标签；不要重复升版或重新打标签。新改动从 release:prepare -- --next 开始。`;
+      return publicTagAtMain
+        ? `结论：${currentVersion} 已在公开 main 且有匹配标签；本地标签不能证明发行附件或线上状态。若有新改动需要发布，使用新版本，不移动已有标签。`
+        : `结论：公开 main 已有 ${currentVersion} 标签之后的提交；这些提交不属于该标签。若要发布主线的新改动，使用新版本，不移动已有标签。`;
     }
     if (localReleaseReady) {
       return '结论：公开 main 已是当前版本且本地生产包证据有效；下一步运行 corepack pnpm run release:tag 预览，确认后再推送标签。';
@@ -98,11 +122,16 @@ export function showVerificationStatus() {
   const licensesFresh = evidenceIsFresh(runtimeReceipt?.licenses, licenses);
   const auditFresh = evidenceIsFresh(runtimeReceipt?.audit, dependencies, { maxAgeMs: AUDIT_MAX_AGE_MS, node: process.version });
   const releaseBase = releaseBaseState(rootDir, metadata.version);
-  const headVersion = gitVersion('HEAD');
   const publicRef = publicBaseRef(rootDir);
-  const publicVersion = gitVersion(publicRef);
-  const publicTag = releaseTagState(rootDir, publicVersion, publicRef);
+  const baseline = readDevelopmentBaseline(rootDir, publicRef);
+  const headVersion = gitVersion(baseline.head);
+  const publicVersion = gitVersion(baseline.publicCommit);
+  const publicTag = releaseTagState(rootDir, publicVersion, baseline.publicCommit);
   const publicTagHealthy = publicTag.exists && publicTag.matchesVersion && publicTag.reachable !== false;
+  const publicTagCommit = publicTag.exists
+    ? gitText(rootDir, ['rev-parse', '--verify', `refs/tags/${publicTag.releaseTag}^{commit}`])
+    : '';
+  const publicTagAtMain = Boolean(publicTagCommit && publicTagCommit === baseline.publicCommit);
   const dirty = dirtyPaths();
   let localRelease = null;
   let localReleaseError = '';
@@ -112,6 +141,12 @@ export function showVerificationStatus() {
     localReleaseError = error instanceof Error ? error.message : String(error);
   }
 
+  console.log(`当前 checkout：${rootDir}`);
+  console.log(`当前分支：${baseline.branch || 'detached HEAD 或无法读取'}；HEAD：${baseline.head || '无法读取'}`);
+  console.log(`已获取的公开主线：${baseline.publicRef || '未找到规范 GitHub 远程的追踪分支'}${baseline.publicCommit ? ` @ ${baseline.publicCommit}` : ''}（本命令不连接网络）`);
+  if (baseline.relation !== 'unknown') {
+    console.log(`提交差异（相对于已获取的公开主线）：领先 ${baseline.ahead}，落后 ${baseline.behind}`);
+  }
   console.log(`工作树 package.json 版本：${metadata.version}`);
   console.log(`HEAD 提交中的版本：${headVersion || '无法读取'}`);
   console.log(`公开主线版本：${publicVersion || `未检测到规范公共远程主线${publicRef ? `（${publicRef}）` : '（先 fetch GitHub 公共远程）'}`}`);
@@ -122,7 +157,7 @@ export function showVerificationStatus() {
         ? `${publicTag.releaseTag} 指向版本 ${publicTag.version || '无法读取'}，与主线不一致`
         : publicTag.reachable === false
           ? `${publicTag.releaseTag} 存在，但不属于 ${publicRef} 的历史`
-          : `${publicTag.releaseTag} 存在、版本匹配且属于公开主线历史`;
+          : `${publicTag.releaseTag} @ ${publicTagCommit}；${publicTagAtMain ? '与公开主线指向同一提交' : '位于主线历史，不覆盖该标签之后的改动'}`;
     console.log(`公开主线对应标签：${tagDetail}`);
   }
   console.log(`最新本地发布标签：${releaseBase.newestTagVersion || '未检测到'}`);
@@ -148,6 +183,8 @@ export function showVerificationStatus() {
     currentVersion: metadata.version,
     publicVersion,
     publicTagHealthy,
+    publicTagAtMain,
+    baselineRelation: baseline.relation,
     localReleaseReady: Boolean(localRelease),
     localReleaseError,
   }));

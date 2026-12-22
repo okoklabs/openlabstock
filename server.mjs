@@ -16,6 +16,7 @@ import { createStockCorrection, executeQuantityCorrection, parseStockCorrection 
 import { addQuantity, planQuantityMovement } from './packages/core/src/domain/inventory/quantity.mjs';
 import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
 import { readTransactionsResponse } from './src/server/transaction-read.mjs';
+import { stocktakeResponse } from './src/server/stocktake-api.mjs';
 import { effectiveStockTransactions, materialTransactionStats } from './src/server/inventory-export.mjs';
 import {
   DEFAULT_EXPIRY_WARNING_DAYS,
@@ -1529,12 +1530,6 @@ function formatExportSnapshot(store, user, exportedAt, recordFilter = {}) {
   };
 }
 
-function stocktakeDiffers(item, counted = item.countedQuantity) {
-  return item.scopeType === 'inventory_unit'
-    ? Math.abs(counted - item.expectedQuantity) > 1e-9
-    : counted !== item.expectedQuantity;
-}
-
 function quantityBalance(material, type, quantity, { unit, insufficient } = {}) {
   const plan = planQuantityMovement(material, type, quantity, unit);
   if (plan.ok) return plan.balance;
@@ -2106,233 +2101,18 @@ async function handleApi(request, response, url) {
     });
   }
 
-  if (url.pathname === '/api/stocktakes' && request.method === 'GET') {
-    const view = requestStorage.getStore() ?? storage.readView;
-    const user = view.readActiveUser(session.userId);
-    if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以查看盘点任务' });
-    return sendJson(response, 200, { stocktakes: view.queryStocktakes() });
-  }
-
-  if (url.pathname === '/api/stocktakes' && request.method === 'POST') {
-    const view = requestStorage.getStore();
-    const user = view.readActiveUser(session.userId);
-    if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以创建盘点任务' });
-    const input = await readJsonBody(request);
-    const title = String(input.title ?? '').trim();
-    const category = String(input.category ?? '').trim();
-    const materialId = String(input.materialId ?? '').trim();
-    if (!title || title.length > 80) return sendJson(response, 400, { error: '盘点批次名称需为 1-80 个字符' });
-    if (category.length > 80) return sendJson(response, 400, { error: '盘点分类不能超过 80 个字符' });
-    if (materialId.length > 120) return sendJson(response, 400, { error: '盘点耗材编号无效' });
-    if (category && materialId) return sendJson(response, 400, { error: '盘点范围只能选择分类或单项耗材其中一种' });
-
-    const store = view.readCurrentInventoryStore();
-    const selectedMaterial = materialId ? store.materials.find((material) => material.id === materialId && material.active) : null;
-    if (materialId && !selectedMaterial) return sendJson(response, 404, { error: '所选耗材不存在或已归档，请重新选择' });
-    const materials = selectedMaterial
-      ? [selectedMaterial]
-      : store.materials.filter((material) => material.active && (!category || material.category === category));
-    const items = [];
-    for (const material of materials) {
-      if (material.trackingMode === 'quantity') {
-        items.push({
-          id: randomUUID(), scopeType: 'material', materialId: material.id, materialName: material.name,
-          materialUnit: material.unit, trackingMode: material.trackingMode, inventoryUnitId: '', inventoryUnitLabel: '',
-          expectedQuantity: material.quantity,
-        });
-        continue;
-      }
-      for (const unit of store.inventoryUnits.filter((candidate) => candidate.materialId === material.id && candidate.active)) {
-        const expectedQuantity = store.inventoryUnitBalances
-          .filter((balance) => balance.inventoryUnitId === unit.id)
-          .reduce((total, balance) => total + balance.quantity, 0);
-        items.push({
-          id: randomUUID(), scopeType: 'inventory_unit', materialId: material.id, materialName: material.name,
-          materialUnit: material.unit, trackingMode: material.trackingMode, inventoryUnitId: unit.id,
-          inventoryUnitLabel: inventoryUnitDisplayLabel(unit), expectedQuantity,
-        });
-      }
-    }
-    if (!items.length) return sendJson(response, 409, {
-      error: selectedMaterial
-        ? `“${selectedMaterial.name}”当前没有可盘点的在用库存单元`
-        : category ? '该分类没有可盘点的使用中耗材或库存单元' : '当前没有可盘点的使用中耗材或库存单元',
+  if (url.pathname === '/api/stocktakes' || url.pathname.startsWith('/api/stocktakes/')) {
+    const result = await stocktakeResponse({
+      method: request.method,
+      pathname: url.pathname,
+      view: requestStorage.getStore() ?? storage.readView,
+      userId: session.userId,
+      canManageInventory,
+      readInput: () => readJsonBody(request),
+      writeStocktake: writeStore,
+      auditStocktake: (actor, entry) => appendAuditLog(request, actor, entry),
     });
-
-    const requestedKeys = new Set(items.map((item) => `${item.scopeType}:${item.materialId}:${item.inventoryUnitId}`));
-    for (const existing of view.queryStocktakes().filter((stocktake) => stocktake.status === 'open')) {
-      const detail = view.readStocktake(existing.id);
-      const overlap = detail?.items.find((item) => requestedKeys.has(`${item.scopeType}:${item.materialId}:${item.inventoryUnitId}`));
-      if (overlap) return sendJson(response, 409, { error: `“${overlap.materialName}${overlap.inventoryUnitLabel ? ` · ${overlap.inventoryUnitLabel}` : ''}”已在未完成盘点“${existing.title}”中` });
-    }
-
-    const stocktake = {
-      id: randomUUID(), title, status: 'open', createdByUserId: user.id, createdByName: user.name,
-      createdAt: new Date().toISOString(), completedByUserId: '', completedByName: '', completedAt: '',
-    };
-    await writeStore({ operation: 'stocktakeCreate', stocktake, items });
-    await appendAuditLog(request, user, {
-      action: 'stocktake.create', targetType: 'stocktake', targetId: stocktake.id, targetName: stocktake.title,
-      summary: `创建盘点任务：${stocktake.title}`,
-      after: {
-        status: 'open',
-        scope: selectedMaterial ? `单项耗材 · ${selectedMaterial.name}` : category ? `分类 · ${category}` : '全部使用中耗材',
-        materialId: selectedMaterial?.id ?? '',
-        itemCount: items.length,
-      },
-    });
-    return sendJson(response, 201, { stocktake: view.readStocktake(stocktake.id) });
-  }
-
-  const stocktakeDetailMatch = url.pathname.match(/^\/api\/stocktakes\/([^/]+)$/);
-  if (stocktakeDetailMatch && request.method === 'GET') {
-    const view = requestStorage.getStore() ?? storage.readView;
-    const user = view.readActiveUser(session.userId);
-    if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以查看盘点任务' });
-    const stocktake = view.readStocktake(decodePathSegment(stocktakeDetailMatch[1]));
-    return stocktake ? sendJson(response, 200, { stocktake }) : sendJson(response, 404, { error: '盘点任务不存在' });
-  }
-
-  const stocktakeItemMatch = url.pathname.match(/^\/api\/stocktakes\/([^/]+)\/items\/([^/]+)$/);
-  if (stocktakeItemMatch && request.method === 'PATCH') {
-    const view = requestStorage.getStore();
-    const user = view.readActiveUser(session.userId);
-    if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以登记盘点结果' });
-    const stocktakeId = decodePathSegment(stocktakeItemMatch[1]);
-    const itemId = decodePathSegment(stocktakeItemMatch[2]);
-    const stocktake = view.readStocktake(stocktakeId);
-    if (!stocktake) return sendJson(response, 404, { error: '盘点任务不存在' });
-    if (stocktake.status !== 'open') return sendJson(response, 409, { error: '已完成的盘点不能修改' });
-    const item = stocktake.items.find((candidate) => candidate.id === itemId);
-    if (!item) return sendJson(response, 404, { error: '盘点明细不存在' });
-    const input = await readJsonBody(request);
-    if (input.countedQuantity === undefined || input.countedQuantity === null || input.countedQuantity === '') {
-      return sendJson(response, 400, { error: '请填写实盘数量' });
-    }
-    const countedQuantity = Number(input.countedQuantity);
-    const reason = String(input.reason ?? '').trim();
-    const resolutionNote = String(input.resolutionNote ?? '').trim();
-    if (!Number.isFinite(countedQuantity) || countedQuantity < 0) return sendJson(response, 400, { error: '实盘数量必须是大于或等于 0 的数字' });
-    if (reason.length > 300) return sendJson(response, 400, { error: '差异原因不能超过 300 个字符' });
-    if (resolutionNote.length > 500) return sendJson(response, 400, { error: '处理说明不能超过 500 个字符' });
-    if (stocktakeDiffers(item, countedQuantity) && !reason) return sendJson(response, 400, { error: '实盘数量与账面不一致，请填写差异原因' });
-    const countedAt = new Date().toISOString();
-    await writeStore({
-      operation: 'stocktakeItemUpdate', stocktakeId, itemId, countedQuantity, reason, resolutionNote,
-      countedByUserId: user.id, countedByName: user.name, countedAt,
-    });
-    await appendAuditLog(request, user, {
-      action: 'stocktake.count_update', targetType: 'stocktake', targetId: stocktake.id, targetName: stocktake.title,
-      summary: `登记盘点数量：${item.materialName}${item.inventoryUnitLabel ? ` · ${item.inventoryUnitLabel}` : ''}`,
-      before: { itemId, countedQuantity: item.countedQuantity, reason: item.reason, resolutionNote: item.resolutionNote },
-      after: { itemId, expectedQuantity: item.expectedQuantity, countedQuantity, reason, resolutionNote },
-    });
-    return sendJson(response, 200, { stocktake: view.readStocktake(stocktakeId) });
-  }
-
-  const stocktakeCompleteMatch = url.pathname.match(/^\/api\/stocktakes\/([^/]+)\/complete$/);
-  if (stocktakeCompleteMatch && request.method === 'POST') {
-    const view = requestStorage.getStore();
-    const user = view.readActiveUser(session.userId);
-    if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以完成盘点任务' });
-    const stocktakeId = decodePathSegment(stocktakeCompleteMatch[1]);
-    const stocktake = view.readStocktake(stocktakeId);
-    if (!stocktake) return sendJson(response, 404, { error: '盘点任务不存在' });
-    if (stocktake.status !== 'open') return sendJson(response, 409, { error: '该盘点任务已经完成' });
-    const uncounted = stocktake.items.find((item) => item.countedQuantity == null);
-    if (uncounted) return sendJson(response, 409, { error: `请先登记“${uncounted.materialName}${uncounted.inventoryUnitLabel ? ` · ${uncounted.inventoryUnitLabel}` : ''}”的实盘数量` });
-
-    const currentStore = view.readCurrentInventoryStore();
-    const materials = currentStore.materials;
-    const completedAt = new Date().toISOString();
-    const group = view.readGroup(user.groupId);
-    const resolutions = [];
-    for (const item of stocktake.items) {
-      const currentMaterial = currentStore.materials.find((candidate) => candidate.id === item.materialId && candidate.active);
-      if (!currentMaterial) return sendJson(response, 409, { error: `“${item.materialName}”已归档或删除，不能完成盘点` });
-      if (currentMaterial.unit !== item.materialUnit) return sendJson(response, 409, { error: `“${item.materialName}”盘点期间单位已变更，请重新建立盘点任务复核` });
-      if (item.scopeType === 'inventory_unit') {
-        const currentUnit = currentStore.inventoryUnits.find((candidate) => candidate.id === item.inventoryUnitId && candidate.active);
-        if (!currentUnit) return sendJson(response, 409, { error: `“${item.materialName} · ${item.inventoryUnitLabel}”已归档或不存在，不能完成盘点` });
-      }
-      if (item.currentQuantity == null) return sendJson(response, 409, { error: `“${item.materialName}”已被归档、删除或库存单元不存在，不能完成盘点` });
-      const hasDifference = stocktakeDiffers(item);
-      if (hasDifference && !item.reason) return sendJson(response, 409, { error: `“${item.materialName}”存在差异，请先填写原因` });
-      if (item.scopeType === 'inventory_unit') {
-        if (Math.abs(item.currentQuantity - item.countedQuantity) > 1e-9) {
-          return sendJson(response, 409, { error: `“${item.materialName} · ${item.inventoryUnitLabel}”当前仍为 ${item.currentQuantity} ${item.materialUnit}；请先在库存明细中逐根修正到实盘数量 ${item.countedQuantity}` });
-        }
-        if (hasDifference && !item.resolutionNote) return sendJson(response, 409, { error: `“${item.materialName} · ${item.inventoryUnitLabel}”有差异，请填写处理说明` });
-        resolutions.push({ itemId: item.id, material: null, transaction: null });
-        continue;
-      }
-      if (item.currentQuantity !== item.expectedQuantity) {
-        return sendJson(response, 409, { error: `“${item.materialName}”盘点期间库存已从 ${item.expectedQuantity} 变为 ${item.currentQuantity} ${item.materialUnit}，请重新建立盘点任务复核` });
-      }
-      const difference = addQuantity(item.countedQuantity, -item.currentQuantity);
-      if (difference === null) return sendJson(response, 409, { error: `“${item.materialName}”盘点差额无法精确记录，请检查数量和小数位数` });
-      if (difference === 0) {
-        resolutions.push({ itemId: item.id, material: null, transaction: null });
-        continue;
-      }
-      const material = materials.find((candidate) => candidate.id === item.materialId);
-      if (!material || !material.active || material.trackingMode !== 'quantity') return sendJson(response, 409, { error: `“${item.materialName}”当前不能自动调整，请重新复核` });
-      material.quantity = item.countedQuantity;
-      material.updatedAt = completedAt;
-      const transaction = {
-        id: randomUUID(), type: difference > 0 ? 'in' : 'out', materialId: material.id, materialName: material.name,
-        quantity: Math.abs(difference), unit: material.unit, userId: user.id, userName: user.name,
-        groupId: group?.id ?? '', groupName: group?.name ?? '', sourceType: 'inventory_adjustment', counterparty: '盘点差异复核',
-        note: `盘点“${stocktake.title}”：${item.reason}${item.resolutionNote ? `；处理：${item.resolutionNote}` : ''}`,
-        occurredAt: completedAt, operation: 'stock', inventoryUnitId: '', inventoryUnitLabel: '', statusId: '', statusName: '',
-        accessScope: '', ownerUserId: '', ownerName: '', positionCode: '', correctionOfId: '',
-      };
-      resolutions.push({ itemId: item.id, material, transaction });
-    }
-    await writeStore({
-      operation: 'stocktakeComplete', stocktakeId, completedByUserId: user.id, completedByName: user.name,
-      completedAt, resolutions,
-    });
-    const adjustmentTransactionIds = resolutions.flatMap((resolution) => resolution.transaction ? [resolution.transaction.id] : []);
-    await appendAuditLog(request, user, {
-      action: 'stocktake.complete', targetType: 'stocktake', targetId: stocktake.id, targetName: stocktake.title,
-      summary: `完成盘点任务：${stocktake.title}`, before: { status: 'open', itemCount: stocktake.items.length },
-      after: { status: 'completed', differenceCount: stocktake.items.filter((item) => stocktakeDiffers(item)).length, adjustmentTransactionIds },
-    });
-    return sendJson(response, 200, { stocktake: view.readStocktake(stocktakeId) });
-  }
-
-  const stocktakeCancelMatch = url.pathname.match(/^\/api\/stocktakes\/([^/]+)\/cancel$/);
-  if (stocktakeCancelMatch && request.method === 'POST') {
-    const view = requestStorage.getStore();
-    const user = view.readActiveUser(session.userId);
-    if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!canManageInventory(user)) return sendJson(response, 403, { error: '只有库存管理员及以上身份可以取消盘点任务' });
-    const stocktakeId = decodePathSegment(stocktakeCancelMatch[1]);
-    const stocktake = view.readStocktake(stocktakeId);
-    if (!stocktake) return sendJson(response, 404, { error: '盘点任务不存在' });
-    if (stocktake.status !== 'open') return sendJson(response, 409, { error: '只有未完成的盘点任务可以取消' });
-    const input = await readJsonBody(request);
-    const cancellationReason = String(input.reason ?? '').trim();
-    if (!cancellationReason || cancellationReason.length > 300) {
-      return sendJson(response, 400, { error: '取消原因需为 1-300 个字符' });
-    }
-    const cancelledAt = new Date().toISOString();
-    await writeStore({
-      operation: 'stocktakeCancel', stocktakeId, cancellationReason,
-      cancelledByUserId: user.id, cancelledByName: user.name, cancelledAt,
-    });
-    await appendAuditLog(request, user, {
-      action: 'stocktake.cancel', targetType: 'stocktake', targetId: stocktake.id, targetName: stocktake.title,
-      summary: `取消盘点任务：${stocktake.title}`, before: { status: 'open' },
-      after: { status: 'cancelled', cancellationReason },
-    });
-    return sendJson(response, 200, { stocktake: view.readStocktake(stocktakeId) });
+    if (result) return sendJson(response, result.statusCode, result.body);
   }
 
   if (url.pathname === '/api/transactions' && request.method === 'GET') {

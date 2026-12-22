@@ -8,6 +8,7 @@
 - 公开同步与合规见[仓库治理](docs/REPOSITORY_GOVERNANCE.md)。
 
 接手同一个问题时，沿用当前版本、复现路径和仍有效的验证结果，从剩余验收继续。处理已有待办时查阅 [TODO](TODO.md)。
+新任务先按[开发基线检查](docs/ENGINEERING_WORKFLOW.md#开发基线)核对 checkout 和公开主线提交；已有改动留在原分支，不复用过期试验目录作为新任务底稿。
 
 ## 1. 项目边界
 
