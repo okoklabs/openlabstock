@@ -15,6 +15,7 @@
     "./application/inventory/stock-correction": "./src/application/inventory/stock-correction.mjs",
     "./domain/inventory/expiry": "./src/domain/inventory/expiry.mjs",
     "./domain/inventory/detail": "./src/domain/inventory/detail.mjs",
+    "./domain/inventory/activity": "./src/domain/inventory/activity.mjs",
     "./domain/materials/name": "./src/domain/materials/name.mjs"
   }
 }

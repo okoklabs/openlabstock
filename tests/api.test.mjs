@@ -2167,6 +2167,22 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(adminCorrection.response.status, 201);
   assert.equal(adminCorrection.payload.material.quantity, 3);
 
+  const correctedId = correctionMaterial.payload.material.id;
+  const fullyReversed = await request('/api/bootstrap', { session: member });
+  assert.equal(fullyReversed.payload.recentlyUsedMaterialIds.includes(correctedId), false);
+  const withdrawal = await request('/api/transactions', {
+    method: 'POST', session: member, body: { type: 'out', materialId: correctedId, quantity: 3, counterparty: '实际领用两件' },
+  });
+  assert.equal(withdrawal.response.status, 201);
+  const partial = await request(`/api/transactions/${withdrawal.payload.transaction.id}/correction`, {
+    method: 'POST', session: admin, body: { quantity: 1, reason: '领用数量多填一件' },
+  });
+  assert.equal(partial.response.status, 201);
+  const memberView = (await request('/api/bootstrap', { session: member })).payload;
+  assert.equal(memberView.materialStats.find((item) => item.materialId === correctedId).currentUnit.totalOut, 2);
+  assert.equal(memberView.recentlyUsedMaterialIds.includes(correctedId), true);
+  assert.equal((await request('/api/bootstrap', { session: admin })).payload.recentlyUsedMaterialIds.includes(correctedId), false);
+
   const consumedInbound = await request('/api/transactions', {
     method: 'POST', session: member,
     body: { type: 'in', materialName: '已被领用的纠错测试耗材', quantity: 2, unit: '件', category: '测试', safetyStock: 0 },

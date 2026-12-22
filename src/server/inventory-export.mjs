@@ -1,13 +1,7 @@
+import { effectiveMovements } from '../../packages/core/src/domain/inventory/activity.mjs';
+
 export function effectiveStockTransactions(transactions) {
-  const correctedQuantity = new Map();
-  transactions.forEach((record) => {
-    if (!record.correctionOfId) return;
-    correctedQuantity.set(record.correctionOfId, (correctedQuantity.get(record.correctionOfId) ?? 0) + record.quantity);
-  });
-  return transactions
-    .filter((record) => !record.correctionOfId)
-    .map((record) => ({ ...record, effectiveQuantity: Math.max(0, record.quantity - (correctedQuantity.get(record.id) ?? 0)) }))
-    .filter((record) => record.effectiveQuantity > 1e-9);
+  return Array.from(effectiveMovements(transactions), ({ record, remaining }) => ({ ...record, effectiveQuantity: remaining }));
 }
 
 export function materialTransactionStats(materials, transactions) {

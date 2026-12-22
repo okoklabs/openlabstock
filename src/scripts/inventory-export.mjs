@@ -1,20 +1,11 @@
-export function effectiveManualOutboundTransactions(transactions) {
-  const correctedQuantities = new Map();
-  for (const record of transactions) {
-    if (!record.correctionOfId) continue;
-    correctedQuantities.set(
-      record.correctionOfId,
-      (correctedQuantities.get(record.correctionOfId) ?? 0) + Number(record.quantity ?? 0),
-    );
-  }
+import { effectiveMovements } from '../../packages/core/src/domain/inventory/activity.mjs';
 
-  return transactions
-    .filter((record) => record.type === 'out' && record.sourceType === 'manual' && !record.correctionOfId)
-    .map((record) => ({
-      ...record,
-      quantity: Math.max(0, Number(record.quantity) - (correctedQuantities.get(record.id) ?? 0)),
-    }))
-    .filter((record) => record.quantity > 1e-9);
+export function effectiveManualOutboundTransactions(transactions) {
+  const outbound = [];
+  for (const { record, remaining } of effectiveMovements(transactions)) {
+    if (record.type === 'out' && record.sourceType === 'manual') outbound.push({ ...record, quantity: remaining });
+  }
+  return outbound;
 }
 
 export function groupConsumptionRows(transactions, materials) {
