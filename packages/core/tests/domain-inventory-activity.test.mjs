@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { effectiveMovements, recentlyUsedMaterialIds } from '../src/domain/inventory/activity.mjs';
+import { effectiveMovements, monthlyActivity, recentlyUsedMaterialIds } from '../src/domain/inventory/activity.mjs';
+
+test('monthly cards and trend share the snapshot month across a year boundary', () => {
+  const at = (month, day) => new Date(2026, month, day).toISOString();
+  const row = (type, month, day) => ({ materialId: 'm', type, occurredAt: at(month, day) });
+  const { trend, stats } = monthlyActivity([
+    row('in', 6, 31), row('out', 7, 1), row('in', 11, 31), row('out', 12, 1),
+    row('out', 12, 1), row('in', 12, 1), row('in', 13, 1), { type: 'in', occurredAt: 'invalid' },
+  ], new Date(2027, 0, 1, 12).getTime());
+  assert.deepEqual(trend.map(({ label }) => label), ['8月', '9月', '10月', '11月', '12月', '1月']);
+  assert.deepEqual(trend.map(({ in: incoming, out }) => [incoming, out]), [[0, 1], [0, 0], [0, 0], [0, 0], [1, 0], [1, 2]]);
+  assert.deepEqual(stats, { monthInRecords: 1, monthOutRecords: 2, monthInMaterials: 1, monthOutMaterials: 1 });
+});
 
 test('partial corrections keep the original movement, decimal quantities and actor', () => {
   const original = Object.freeze({ id: 'out', userId: 'member', quantity: 0.3 });

@@ -111,10 +111,31 @@ export function inventoryOverview(store, materials, nowMs = Date.now()) {
 
 export function inventoryUnitPayload(store, unit, nowMs = Date.now()) {
   const material = store.materials.find((candidate) => candidate.id === unit.materialId);
-  const expiryWarningDays = normalizeExpiryWarningDays(material?.expiryWarningDays);
-  const statusById = new Map(store.inventoryStatuses.map((status) => [status.id, status]));
-  const userById = new Map(store.users.map((candidate) => [candidate.id, candidate]));
-  const balances = balancesForUnit(store, unit.id).map((balance) => {
+  const expiry = inventoryExpiryInfo(unit.expiryDate, nowMs, material?.expiryWarningDays);
+  return unitPayload(unit, expiry, balancesForUnit(store, unit.id), unitLookups(store));
+}
+
+function unitLookups(store) {
+  return {
+    statusById: new Map(store.inventoryStatuses.map((status) => [status.id, status])),
+    userById: new Map(store.users.map((user) => [user.id, user])),
+  };
+}
+
+export function inventoryUnitPayloads(store, units, nowMs = Date.now()) {
+  if (!units.length) return [];
+  const materialById = new Map(store.materials.map((material) => [material.id, material]));
+  const lookups = unitLookups(store);
+  const byUnit = new Map(units.map(({ id }) => [id, []]));
+  for (const balance of store.inventoryUnitBalances) byUnit.get(balance.inventoryUnitId)?.push(balance);
+  return units.map((unit) => {
+    const expiry = inventoryExpiryInfo(unit.expiryDate, nowMs, materialById.get(unit.materialId)?.expiryWarningDays);
+    return unitPayload(unit, expiry, byUnit.get(unit.id), lookups);
+  });
+}
+
+function unitPayload(unit, expiry, rows, { statusById, userById }) {
+  const balances = rows.map((balance) => {
     const status = statusById.get(balance.statusId);
     const owner = userById.get(balance.ownerUserId);
     return {
@@ -124,13 +145,13 @@ export function inventoryUnitPayload(store, unit, nowMs = Date.now()) {
       terminal: status?.terminal ?? false,
       ownerName: balance.accessScope === 'user' ? owner?.name ?? '成员已停用或删除' : '',
       displayCode: inventoryUnitDisplayLabel(unit, balance.positionCode),
-      expiry: inventoryExpiryInfo(unit.expiryDate, nowMs, expiryWarningDays),
+      expiry,
     };
   }).sort((left, right) => left.displayCode.localeCompare(right.displayCode, 'zh-CN', { numeric: true })
     || left.statusName.localeCompare(right.statusName, 'zh-CN'));
   return {
     ...unit,
-    expiry: inventoryExpiryInfo(unit.expiryDate, nowMs, expiryWarningDays),
+    expiry,
     displayLabel: inventoryUnitDisplayLabel(unit),
     quantity: balances.reduce((sum, balance) => sum + balance.quantity, 0),
     balances,
