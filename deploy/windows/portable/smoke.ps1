@@ -98,8 +98,10 @@ try {
     if ($terminal.StatusCode -ne 200) { throw 'The packaged warehouse page did not load.' }
     $members = (Invoke-RestMethod -Uri "$baseUrl/api/warehouse/members" -NoProxy -WebSession $session).members
     $adminId = ($members | Where-Object username -eq 'warehouse-admin').id
-    $badge = Send-InventoryCommand -route 'warehouse/badge' -session $session -body @{ userId = $adminId; action = 'issue' }
-    if ($badge.code -notmatch '^OLS1[A-F0-9]{32}$') { throw 'Portable terminal did not issue a personal QR code.' }
+    $badge = Send-InventoryCommand -route 'warehouse/badge' -session $session -body @{ action = 'view' }
+    if ($badge.badgeStatus -ne 'active' -or $badge.code -notmatch '^OLS1[A-F0-9]{32}$') { throw 'Portable terminal could not generate the signed-in member code.' }
+    $reopenedBadge = Send-InventoryCommand -route 'warehouse/badge' -session $session -body @{ action = 'view' }
+    if ($reopenedBadge.code -cne $badge.code) { throw 'Portable terminal did not retain the personal QR code.' }
     $cardNumber = '00008102'
     $card = Send-InventoryCommand -route 'warehouse/card' -session $session -body @{ userId = $adminId; action = 'bind'; card = $cardNumber }
     if (!$card.cardBound) { throw 'Portable terminal did not bind the card.' }
