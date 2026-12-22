@@ -455,7 +455,7 @@ rollback_install() {
 }
 
 status_install() {
-  local previous version
+  local previous
   require_service
   printf '程序目录：%s\n服务：%s.service\n数据目录：%s\n健康地址：%s\n' "$APP_DIR" "$SERVICE_NAME" "$DATA_DIR" "$HEALTH_URL"
   printf '当前版本：%s\n' "$(read_version "$APP_DIR" 2>/dev/null || printf '未知')"
@@ -465,6 +465,11 @@ status_install() {
     printf '可回滚版本：无\n'
   fi
   systemctl --no-pager --full status "$SERVICE_NAME" || true
+  check_installed_health
+}
+
+check_installed_health() {
+  local version
   version="$(read_version "$APP_DIR" 2>/dev/null)" || die '无法读取当前程序版本'
   if verify_health "$version"; then
     log '健康检查：通过'
@@ -603,6 +608,8 @@ usage() {
       切回最近的 previous 目录；失败自动恢复当前程序目录。
   status
       查看目录、版本、systemd 状态和健康检查。
+  check-health
+      只核对本机及配置的公网接口是否返回当前版本和发布来源。
   doctor
       检查服务、程序、数据、环境、Node.js 和最近备份是否就绪。
   prune <保留天数> --yes
@@ -642,6 +649,11 @@ case "$command_name" in
   status)
     [[ $# -eq 0 ]] || die 'status 不接受参数'
     status_install
+    ;;
+  check-health)
+    [[ $# -eq 0 ]] || die 'check-health 不接受参数'
+    require_service
+    check_installed_health
     ;;
   doctor)
     [[ $# -eq 0 ]] || die 'doctor 不接受参数'

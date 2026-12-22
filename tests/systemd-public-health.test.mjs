@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const updateScript = fileURLToPath(new URL('../deploy/systemd/update-openlabstock.sh', import.meta.url));
 
-test('systemd status only passes when configured endpoints report the installed release', { skip: process.platform !== 'linux' }, async (t) => {
+test('systemd status and first-install health check both require the installed release', { skip: process.platform !== 'linux' }, async (t) => {
   const sandbox = await mkdtemp(join(tmpdir(), 'openlabstock-health-'));
   t.after(() => rm(sandbox, { recursive: true, force: true }));
   const bin = join(sandbox, 'bin');
@@ -17,7 +17,7 @@ test('systemd status only passes when configured endpoints report the installed 
   const provenance = join(app, 'src/server/release-provenance.json');
   await mkdir(bin);
   await mkdir(join(app, 'src/server'), { recursive: true });
-  // Only status is run. Stub systemd and pass the updater's root guard without sudo.
+  // These are read-only checks. Stub systemd and pass the updater's root guard without sudo.
   await writeFile(join(bin, 'id'), '#!/bin/sh\nprintf "0\\n"\n', { mode: 0o700 });
   await writeFile(join(bin, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   const version = '2026.12.22-r1';
@@ -33,9 +33,9 @@ test('systemd status only passes when configured endpoints report the installed 
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  async function run(publicUrl = `${origin}/public`) {
+  async function run(publicUrl = `${origin}/public`, command = 'status') {
     return new Promise((resolve, reject) => {
-      execFile('bash', [updateScript, 'status'], {
+      execFile('bash', [updateScript, command], {
         timeout: 20_000,
         env: {
           PATH: `${bin}:${process.env.PATH}`, OPENLABSTOCK_APP_DIR: app,
@@ -52,19 +52,26 @@ test('systemd status only passes when configured endpoints report the installed 
   }
 
   assert.equal((await run()).code, 0);
+  const checkInstall = (publicUrl) => run(publicUrl, 'check-health');
+  assert.equal((await checkInstall()).code, 0);
   publicBody = JSON.stringify({ ok: true, version: '2026.12.21-r1' });
   let result = await run();
   assert.equal(result.code, 1, result.output);
   assert.match(result.output, /公网健康检查失败/);
+  assert.equal((await checkInstall()).code, 1);
   publicBody = JSON.stringify({ ok: true, version, build: { ...build, sourceCommit: 'b'.repeat(40) } });
   assert.equal((await run()).code, 1);
+  assert.equal((await checkInstall()).code, 1);
   publicBody = '<html>HTTP 200 from the wrong service</html>';
   assert.equal((await run()).code, 1);
+  assert.equal((await checkInstall()).code, 1);
   assert.equal((await run('')).code, 0);
+  assert.equal((await checkInstall('')).code, 0);
   local = JSON.stringify({ ok: true, version, build: { ...build, sourceCommit: 'b'.repeat(40) } });
   result = await run('');
   assert.equal(result.code, 1, result.output);
   assert.match(result.output, /本机健康检查失败/);
+  assert.equal((await checkInstall('')).code, 1);
   await rm(provenance);
   local = JSON.stringify({ ok: true, version });
   publicBody = local;
