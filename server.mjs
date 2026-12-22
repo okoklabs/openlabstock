@@ -30,6 +30,7 @@ import {
 } from './packages/core/src/domain/inventory/expiry.mjs';
 import {
   balancesForUnit,
+  inventoryOverview,
   inventorySummary,
   inventoryUnitDisplayLabel,
   inventoryUnitPayload,
@@ -1418,7 +1419,7 @@ function recentlyUsedMaterialIds(store, user, limit = 20) {
 function formatBootstrap(store, user, observedAtMs = Date.now()) {
   const operationalMaterials = store.materials.filter((material) => material.active);
   const visibleMaterials = canManageInventory(user) ? store.materials : operationalMaterials;
-  const inventorySummaries = new Map(visibleMaterials.map((material) => [material.id, inventorySummary(store, material.id, observedAtMs)]));
+  const { summaries: inventorySummaries, expiryAlerts } = inventoryOverview(store, visibleMaterials, observedAtMs);
   const visibleMaterialPayload = visibleMaterials.map((material) => ({
     ...material,
     availableQuantity: material.trackingMode === 'quantity' ? material.quantity : inventorySummaries.get(material.id)?.sharedUsable ?? 0,
@@ -1433,24 +1434,11 @@ function formatBootstrap(store, user, observedAtMs = Date.now()) {
   const monthRecords = effectiveTransactions.filter((record) => new Date(record.occurredAt) >= monthStart);
   const monthInbound = monthRecords.filter((record) => record.type === 'in');
   const monthOutbound = monthRecords.filter((record) => record.type === 'out');
-  const availableQuantityFor = (material) => material.trackingMode === 'quantity'
-    ? material.quantity
-    : inventorySummary(store, material.id, observedAtMs).sharedUsable;
-  const lowStockMaterials = operationalMaterials.filter((material) => availableQuantityFor(material) <= material.safetyStock);
-  const outOfStockMaterials = operationalMaterials.filter((material) => availableQuantityFor(material) <= 0);
-  const positiveLowStockMaterials = lowStockMaterials.filter((material) => availableQuantityFor(material) > 0);
+  const lowStockMaterials = visibleMaterialPayload.filter((material) =>
+    material.active && material.availableQuantity <= material.safetyStock);
+  const outOfStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity <= 0);
+  const positiveLowStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity > 0);
   const alertPreferences = store.settings.alertPreferences ?? defaultSettings.alertPreferences;
-  const expiryAlerts = store.inventoryUnits
-    .filter((unit) => unit.active && totalForUnit(store, unit.id) > 0 && visibleMaterials.some((material) => material.id === unit.materialId))
-    .map((unit) => {
-      const material = store.materials.find((candidate) => candidate.id === unit.materialId);
-      const expiry = inventoryExpiryInfo(unit.expiryDate, observedAtMs, material?.expiryWarningDays);
-      return material && ['expiring', 'expired'].includes(expiry.status)
-        ? { materialId: material.id, materialName: material.name, inventoryUnitId: unit.id, inventoryUnitLabel: inventoryUnitDisplayLabel(unit), expiryDate: expiry.expiryDate, status: expiry.status, daysRemaining: expiry.daysRemaining, quantity: totalForUnit(store, unit.id), unit: material.unit }
-        : null;
-    })
-    .filter(Boolean)
-    .sort((left, right) => (left.status === 'expired' ? 0 : 1) - (right.status === 'expired' ? 0 : 1) || (left.daysRemaining ?? 0) - (right.daysRemaining ?? 0));
   const dashboardStockMaterials = [
     ...(alertPreferences.showOutOfStock ? outOfStockMaterials : []),
     ...(alertPreferences.showLowStock ? positiveLowStockMaterials : []),

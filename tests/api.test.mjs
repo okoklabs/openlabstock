@@ -1464,6 +1464,13 @@ test('批次有效期会提醒、排除可用量并阻止过期出库', async ()
     assert.equal(normalUnit.response.status, 201, JSON.stringify(normalUnit.payload));
     assert.equal(normalUnit.payload.unit.expiry.status, 'normal');
     const bootstrapWithNormal = await request('/api/bootstrap', { session: owner, origin });
+    const afterRestock = bootstrapWithNormal.payload;
+    assert.equal(afterRestock.materials.find((material) => material.id === materialId).availableQuantity, 4);
+    assert.equal(afterRestock.stats.dashboard.outOfStock, bootstrapWithExpired.payload.stats.dashboard.outOfStock - 1);
+    assert.equal(afterRestock.stats.lowStock, bootstrapWithExpired.payload.stats.lowStock - 1);
+    assert.equal(afterRestock.stats.normalStock, bootstrapWithExpired.payload.stats.normalStock + 1);
+    assert.equal(afterRestock.stats.warningCount, expectedWarningMaterialCount);
+    assert.equal(afterRestock.expiryAlerts.find((alert) => alert.inventoryUnitId === expiredUnit.payload.unit.id).quantity, 1);
     assert.equal(bootstrapWithNormal.payload.expiryAlerts.some((alert) => alert.inventoryUnitId === normalUnit.payload.unit.id), false);
     const updatedMaterial = await request(`/api/materials/${materialId}`, {
       method: 'PATCH', session: owner, origin,
