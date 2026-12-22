@@ -145,7 +145,7 @@ export function warehouseReceiverContract(test, openFixture) {
     assert.equal((await warehouse.readLedger(id)).length, before.length + 1);
   });
 
-  test('warehouse receiver contract: credentials, receipts and stock do not cross warehouse boundaries', async (t) => {
+  test('warehouse receiver contract: credentials, receipts, member directories and stock stay within the assigned warehouse', async (t) => {
     const first = await openFixture(t);
     const second = await openFixture(t);
     const id = await first.seedMaterial(2);
@@ -161,10 +161,33 @@ export function warehouseReceiverContract(test, openFixture) {
     assert.equal(await first.readBalance(id), 2);
     assert.equal((await send(first, operation)).body.state, 'applied');
     assert.equal((await baseline(second, operation.operationId)).status, 409);
-    const secondSnapshot = await baseline(second);
-    assert.equal(secondSnapshot.status, 200);
-    assert.ok(!secondSnapshot.body.baseline.inventory.materials.some((item) => item.id === id));
+
+    // The operation ID alone does not identify a receipt. Both devices can
+    // submit that ID for their own warehouse without seeing or replaying the other result.
+    const secondOperation = upload(second, { operationId: operation.operationId, registration: withdrawal(otherId) });
+    const secondReceipt = await send(second, secondOperation);
+    assert.equal(secondReceipt.status, 200);
+    assert.equal(secondReceipt.body.state, 'applied');
+    assert.deepEqual(await send(second, secondOperation), secondReceipt);
+
+    for (const [own, other, materialId, foreignMaterialId, quantity] of [
+      [first, second, id, otherId, 1],
+      [second, first, otherId, id, 2],
+    ]) {
+      const result = await baseline(own, operation.operationId);
+      assert.equal(result.status, 200);
+      assert.equal(result.body.afterOperation, operation.operationId);
+      const { members, groups, inventory } = result.body.baseline;
+      assert.equal(members.find((row) => row.id === own.member.id)?.group_id, own.member.groupId);
+      assert.equal(members.some((row) => row.id === other.member.id), false);
+      assert.equal(groups.some((row) => row.id === own.member.groupId), true);
+      assert.equal(groups.some((row) => row.id === other.member.groupId), false);
+      assert.ok(members.every((row) => Object.keys(row).sort().join(',') === 'active,group_id,id,name'),
+        'routine sync sends member identity for warehouse registration, not account or credential fields');
+      assert.equal(inventory.materials.some((item) => item.id === foreignMaterialId), false);
+      assert.equal(inventory.materials.find((item) => item.id === materialId)?.quantity, quantity);
+    }
     assert.equal(await first.readBalance(id), 1);
-    assert.equal(await second.readBalance(otherId), 3);
+    assert.equal(await second.readBalance(otherId), 2);
   });
 }
