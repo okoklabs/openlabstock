@@ -8,6 +8,11 @@ The first start asks you to create the local warehouse-admin password. Internet
 access is not required. Inventory data and backups stay in:
 %LOCALAPPDATA%\OpenLabStock\Warehouse\
 
+To keep an existing local ledger, choose 「下次启动使用联网账本」 under
+「仓库同步」 and use Stop OpenLabStock before restarting. The second ledger
+uses the connected subfolder and a separate password. Backups and password
+recovery target only the active ledger. Resolve pending uploads before switching back.
+
 If you forget the local owner password, use Stop OpenLabStock, then open
 「重置本机管理员密码」 from the OpenLabStock Start menu folder. The tool backs
 up local data before issuing a temporary password. This requires access to the

@@ -96,6 +96,18 @@ try {
     } | Out-Null
     $defaultTerminal = Invoke-WebRequest -Uri "$baseUrl/warehouse/" -NoProxy -SkipHttpErrorCheck
     if ($defaultTerminal.StatusCode -ne 200) { throw 'The default launch should make shared registration available from Settings.' }
+    Send-InventoryCommand -route 'warehouse-sync/settings' -session $session -body @{ action = 'workspace'; next = 'connected' } | Out-Null
+    Stop-Portable
+    Start-Portable
+    $connected = Open-AdminSession
+    $selection = Invoke-RestMethod -Uri "$baseUrl/api/warehouse-sync/settings" -NoProxy -WebSession $connected
+    if ($selection.workspace.active -ne 'connected' -or !$selection.canInitialize) { throw 'Expected a separate empty connected workspace.' }
+    Send-InventoryCommand -route 'warehouse-sync/settings' -session $connected -body @{ action = 'workspace'; next = 'local' } | Out-Null
+    & $runtime (Join-Path $root.FullName 'launcher.mjs') --backup
+    $connectedBackups = Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/connected/backups'
+    if ($LASTEXITCODE -ne 0 -or @(Get-ChildItem -LiteralPath $connectedBackups -Filter '*.sqlite').Count -ne 1) {
+        throw 'Backup must target the current workspace until restart.'
+    }
     Stop-Portable
     Start-Portable -Warehouse
     $session = Open-AdminSession
