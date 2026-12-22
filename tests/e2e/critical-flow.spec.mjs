@@ -1,10 +1,14 @@
 import { expect, test } from '@playwright/test';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { freePort } from '../../scripts/test-http-port.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import QRCode from 'qrcode';
+import { installTestCamera } from './warehouse-test-camera.mjs';
 
 const rootDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 let baseUrl;
@@ -407,10 +411,12 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   const panel = await openWarehouseSync(page, testInfo);
   await expect(panel).toContainText('服务器拒绝连接，已暂停');
   await expect(panel).toContainText('核对登记机配对信息');
+  await expect(panel).toContainText('处理后才会按顺序上传后续记录');
   await expect(panel).toContainText('只同步按总数量登记的耗材');
   await panel.screenshot({ path: testInfo.outputPath('sync-paused.png') });
   await panel.getByRole('button', { name: '测试连接' }).click();
-  await expect(panel).toContainText('约 18 秒后自动重试');
+  await expect(panel).toContainText('约 18 秒后自动重试连接');
+  await expect(panel).toContainText('请先核对未同步的登记');
   await expect(panel).toContainText('服务器暂时不可用 · 待同步 1 笔 · 需管理员核对 1 笔');
   expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy();
   await panel.getByRole('link', { name: '核对未同步的登记' }).click();
@@ -438,6 +444,11 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
 
 test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', async ({ page }, testInfo) => {
   await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      value: () => Promise.reject(new DOMException('camera permission denied in test', 'NotAllowedError')),
+    });
+  });
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
   expect(owner.ok()).toBeTruthy();
   await page.goto(baseUrl);
@@ -506,6 +517,10 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await expect(page.locator('#member-name')).toHaveText(member.name);
   await expect(purpose).toBeHidden();
   const scanner = page.getByLabel('扫码或查找物品');
+  await expect(page.getByRole('button', { name: '用摄像头扫码' })).toBeVisible();
+  await page.getByRole('button', { name: '用摄像头扫码' }).click();
+  await expect(page.locator('#camera-tools-panel')).toBeVisible();
+  await expect(page.locator('#camera-status')).toContainText('没有摄像头权限');
   await scanner.fill('https://previous.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d');
   await scanner.press('Enter');
   await expect(page.getByRole('status')).toContainText('本机找不到此标签');
@@ -566,6 +581,265 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await expect(page.locator('#cart li')).toHaveCount(0);
   const afterIdle = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   expect(afterIdle.transactionTotal).toBe(afterIn.transactionTotal);
+});
+
+test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 1366, height: 768 });
+  const { width, height } = page.viewportSize();
+  const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
+  expect(owner.ok()).toBeTruthy();
+  const trackedResult = await page.request.post(`${baseUrl}/api/materials`, {
+    data: { name: '摄像头测试耗材', category: '验收', unit: '盒', trackingMode: 'tracked' },
+  });
+  expect(trackedResult.ok()).toBeTruthy();
+  const { material: tracked } = await trackedResult.json();
+  const { statuses } = await (await page.request.get(`${baseUrl}/api/inventory-units?materialId=${tracked.id}`)).json();
+  const unitResult = await page.request.post(`${baseUrl}/api/inventory-units`, {
+    data: { materialId: tracked.id, unitType: 'lot', label: '摄像头测试批次', capacity: 3, counterparty: '验收用合成入库',
+      balances: [{ statusId: statuses.find((status) => status.usable).id, accessScope: 'shared', quantity: 3 }] },
+  });
+  expect(unitResult.ok()).toBeTruthy();
+  const { unit } = await unitResult.json();
+  const before = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  const cameraMember = await page.request.post(`${baseUrl}/api/users`, {
+    data: { name: '摄像头验收成员', username: 'camera-fixture', password: 'test-camera-fixture', role: 'member', groupId: before.groups[0].id },
+  });
+  expect(cameraMember.ok()).toBeTruthy();
+  const { user: member } = await cameraMember.json();
+  const memberCard = '00007136';
+  const material = before.materials.find((item) => item.trackingMode === 'quantity' && item.quantity >= 2);
+  expect(material).toBeTruthy();
+  await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
+  const { show, lastTrack } = await installTestCamera(page);
+  await page.goto(`${baseUrl}/warehouse/?setup=1`);
+  await selectWarehouseMember(page, member.username);
+  await page.getByLabel('读取卡号').fill(memberCard);
+  await page.getByRole('button', { name: '保存绑定' }).click();
+  await expect(page.locator('#card-status')).toContainText('已绑定一张卡');
+  await page.goto(`${baseUrl}/warehouse/`);
+  const start = page.getByRole('button', { name: '用摄像头扫码' });
+  const stop = page.getByRole('button', { name: '关闭摄像头' });
+  const review = page.getByRole('button', { name: '核对清单' });
+  const cameraStatus = page.locator('#camera-status');
+  const badge = page.getByLabel('个人码或卡号');
+  const rows = page.locator('#cart li');
+  const preview = page.locator('#camera-preview');
+  const authenticate = async () => {
+    await badge.fill(memberCard);
+    await badge.press('Enter');
+    await expect(page.locator('#member-name')).toHaveText(member.name);
+    await expect(page.locator('#member-group')).not.toBeEmpty();
+  };
+
+  await expect(start).toBeHidden();
+  await authenticate();
+  await expect.poll(lastTrack).toBeUndefined();
+  await start.click();
+  await expect(preview).toBeVisible();
+  await expect(review).toBeHidden();
+  // This exact old label was missed by the default ZXing finder at its upright
+  // orientation. It must still decode and reach the local catalog's 404 path.
+  const difficultLabel = 'https://former.example.test/?material=031984fc-1eb6-408f-8dc6-2df01becc72d';
+  await show(difficultLabel);
+  await expect(cameraStatus).toContainText('本机找不到此标签');
+  await expect(rows).toHaveCount(0);
+  const scaleSensitiveLabel = 'https://another.example.test/?material=f8f3dfb4-40ff-48ee-b86d-d3bc473f6ac4';
+  const resolvedScaledLabel = page.waitForResponse((response) => new URL(response.url()).searchParams.get('code') === scaleSensitiveLabel);
+  await show(scaleSensitiveLabel);
+  expect((await resolvedScaledLabel).status()).toBe(404);
+  await expect(rows).toHaveCount(0);
+  await show(`https://former.example.test/?material=${material.id}`);
+  await expect(rows).toHaveCount(1);
+  await expect(cameraStatus).toContainText(`已添加 ${material.name}`);
+  await expect(review).toBeVisible();
+  await show(`https://former.example.test/?unit=${unit.id}`);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.last()).toContainText('摄像头测试批次');
+  await show(`https://another.example.test/?material=${material.id}`);
+  await expect(cameraStatus).toContainText('已在清单里');
+  await expect(page.getByLabel(`${material.name}数量`)).toHaveValue('1');
+  await expect(stop).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  if (testInfo.project.name === 'desktop') {
+    await expect(preview).toBeInViewport({ ratio: 0.99 });
+    await expect(page.getByRole('button', { name: '确认出库' })).toBeInViewport();
+  }
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+    const shot = testInfo.outputPath(`warehouse-camera-${width}x${height}.png`);
+    await page.screenshot({ path: shot, fullPage: true });
+    await testInfo.attach('warehouse-camera', { path: shot, contentType: 'image/png' });
+  }
+  const afterScan = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(afterScan.transactionTotal).toBe(before.transactionTotal);
+  await review.press('Enter');
+  await expect(preview).toBeHidden();
+  await expect.poll(lastTrack).toBe('ended');
+  const cartTitle = page.getByRole('heading', { name: '登记清单' });
+  await expect(cartTitle).toBeFocused();
+  await expect(cartTitle).toBeInViewport();
+  await expect(rows).toHaveCount(2);
+  const afterReview = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(afterReview.transactionTotal).toBe(before.transactionTotal);
+  await page.getByLabel('去向', { exact: true }).fill('摄像头登记测试工位');
+  await page.getByRole('button', { name: '确认出库' }).click();
+  await expect(page.locator('#notice')).toHaveText('2 项出库登记已保存在这台电脑。');
+  const after = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(after.transactionTotal).toBe(before.transactionTotal + 2);
+  expect(after.materials.find((item) => item.id === material.id).quantity).toBe(material.quantity - 1);
+  const afterUnit = await (await page.request.get(`${baseUrl}/api/inventory-units?unitId=${unit.id}`)).json();
+  expect(afterUnit.units[0].quantity).toBe(2);
+  expect(after.transactions.slice(0, 2).map((record) => record.userId)).toEqual([member.id, member.id]);
+
+  await authenticate();
+  await start.click();
+  await expect(preview).toBeVisible();
+  await page.getByRole('button', { name: '结束 / 换人' }).click();
+  await expect(badge).toBeVisible();
+  await expect.poll(lastTrack).toBe('ended');
+  await expect(rows).toHaveCount(0);
+
+  await authenticate();
+  await page.evaluate(() => { window.warehouseTestCamera.defer = true; });
+  await start.click();
+  await expect.poll(lastTrack).toBe('live');
+  await page.getByRole('button', { name: '取消打开摄像头' }).click();
+  await page.evaluate(() => window.warehouseTestCamera.grant());
+  await expect.poll(lastTrack).toBe('ended');
+  await expect(preview).toBeHidden();
+  await expect(start).toBeVisible();
+
+  await page.evaluate(() => { window.warehouseTestCamera.defer = false; });
+  await start.click();
+  await expect(preview).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Reflect.deleteProperty(document, 'hidden');
+  });
+  await expect(preview).toBeHidden();
+  await expect.poll(lastTrack).toBe('ended');
+
+  await page.clock.install();
+  await page.getByRole('button', { name: '结束 / 换人' }).click();
+  await authenticate();
+  await start.click();
+  await expect(preview).toBeVisible();
+  await page.clock.fastForward(125_000);
+  await expect(badge).toBeVisible();
+  await expect.poll(lastTrack).toBe('ended');
+  await expect(rows).toHaveCount(0);
+});
+
+test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账一次', async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', '仓库登记机的服务器联验只运行桌面视口');
+  test.setTimeout(60_000);
+  const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
+  let terminal;
+  let offline = false;
+  const receipts = [];
+  const relay = createServer(async (incoming, outgoing) => {
+    if (offline) return outgoing.destroy();
+    const target = new URL(center.url + incoming.url);
+    const upload = incoming.method === 'POST' && target.pathname === '/api/warehouse-sync/receive';
+    if (!upload && !(incoming.method === 'GET' && target.pathname === '/api/warehouse-sync/baseline')) {
+      return outgoing.writeHead(404).end();
+    }
+    try {
+      const chunks = [];
+      for await (const chunk of incoming) chunks.push(chunk);
+      const response = await fetch(target, { method: incoming.method, body: upload ? Buffer.concat(chunks) : undefined,
+        headers: { Authorization: incoming.headers.authorization, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(5_000) });
+      const body = await response.text();
+      if (upload && response.ok) {
+        receipts.push(JSON.parse(body));
+        if (receipts.length === 1) return outgoing.destroy(); // Commit succeeded; the reply never arrived.
+      }
+      outgoing.writeHead(response.status, { 'Content-Type': 'application/json' }).end(body);
+    } catch {
+      outgoing.destroy();
+    }
+  });
+  try {
+    relay.listen(0, '127.0.0.1');
+    await once(relay, 'listening');
+    const relayOrigin = `http://127.0.0.1:${relay.address().port}`;
+    expect((await request.post(`${center.url}/api/login`, {
+      data: { username: 'admin', password: 'admin123' },
+    })).ok()).toBeTruthy();
+    const settings = '/api/warehouse-sync/settings';
+    const codeResult = await request.post(center.url + settings, { data: { action: 'pairing-code', origin: relayOrigin } });
+    expect(codeResult.ok()).toBeTruthy();
+    const { code } = await codeResult.json();
+    const initialPassword = 'warehouse-demo-123';
+    terminal = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', INITIAL_ADMIN_PASSWORD: initialPassword });
+    expect((await page.request.post(`${terminal.url}/api/login`, {
+      data: { username: 'warehouse-admin', password: initialPassword },
+    })).ok()).toBeTruthy();
+    const paired = await page.request.post(terminal.url + settings, { data: { action: 'pair', code } });
+    expect(paired.ok()).toBeTruthy();
+    const centerStock = async () => (await request.get(`${center.url}/api/bootstrap`)).json();
+    const localStock = async () => (await page.request.get(`${terminal.url}/api/bootstrap`)).json();
+    const before = await centerStock();
+    const group = before.groups[0];
+    const material = before.materials.find((item) => item.trackingMode === 'quantity' && item.quantity >= 2);
+    expect(material).toBeTruthy();
+    const added = await request.post(`${center.url}/api/users`, {
+      data: { name: '联网后新增成员', username: 'camera-sync-member', password: 'camera-sync-fixture', role: 'member', groupId: group.id },
+    });
+    expect(added.ok()).toBeTruthy();
+    const { user } = await added.json();
+    const status = async () => (await page.request.get(`${terminal.url}/api/warehouse/sync-status`)).json();
+    await expect.poll(async () => {
+      const response = await page.request.get(`${terminal.url}/api/warehouse/members`);
+      return (await response.json()).members.some(({ id }) => id === user.id);
+    }, { timeout: 15_000 }).toBe(true);
+
+    await page.context().route('**/*', (route) => new URL(route.request().url()).origin === terminal.url ? route.continue() : route.abort());
+    const { show } = await installTestCamera(page);
+    await page.goto(`${terminal.url}/warehouse/?setup=1`);
+    // Synced members receive a local-only username; search by their display name.
+    await selectWarehouseMember(page, user.name);
+    const card = '00007326';
+    await page.getByLabel('读取卡号').fill(card);
+    await page.getByRole('button', { name: '保存绑定' }).click();
+    await expect(page.locator('#card-status')).toContainText('已绑定一张卡');
+    offline = true;
+    await expect.poll(status, { timeout: 15_000 }).toMatchObject({ connection: 'unreachable', pending: 0 });
+
+    await page.goto(`${terminal.url}/warehouse/`);
+    const badge = page.getByLabel('个人码或卡号');
+    await badge.fill(card);
+    await badge.press('Enter');
+    await expect(page.locator('#member-name')).toHaveText(user.name);
+    await expect(page.locator('#member-group')).toHaveText(group.name);
+    await page.getByRole('button', { name: '用摄像头扫码' }).click();
+    await expect(page.locator('#camera-preview')).toBeVisible();
+    await show(`https://former.example.test/?material=${material.id}`);
+    await expect(page.locator('#cart li')).toHaveCount(1);
+    expect((await localStock()).transactionTotal).toBe(0);
+    await page.getByRole('button', { name: '核对清单' }).click();
+    await page.getByLabel('去向', { exact: true }).fill('仓库扫码同步测试');
+    await page.getByRole('button', { name: '确认出库' }).click();
+    await expect(page.locator('#notice')).toContainText('已保存在这台电脑，等待自动同步到服务器');
+    await expect.poll(status).toMatchObject({ pending: 1, applied: 0 });
+    expect((await centerStock()).transactionTotal).toBe(before.transactionTotal);
+
+    offline = false;
+    await expect.poll(status, { timeout: 20_000 }).toMatchObject({ pending: 0, applied: 1, conflict: 0 });
+    expect(receipts).toHaveLength(2);
+    expect(receipts[0]).toMatchObject({ state: 'applied' });
+    expect(receipts[1]).toEqual(receipts[0]);
+    const after = await centerStock();
+    expect(after.transactionTotal).toBe(before.transactionTotal + 1);
+    expect(after.materials.find(({ id }) => id === material.id).quantity).toBe(material.quantity - 1);
+    expect(after.transactions[0]).toMatchObject({ userId: user.id, groupId: group.id, groupName: group.name });
+    expect((await localStock()).transactionTotal).toBe(1);
+  } finally {
+    const relayClosed = relay.listening ? new Promise((resolve) => relay.close(resolve)) : undefined;
+    relay.closeAllConnections();
+    await Promise.all([relayClosed, terminal?.stop(), center.stop()]);
+  }
 });
 
 test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交库存', async ({ page }, testInfo) => {
@@ -640,6 +914,8 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await page.keyboard.press('Tab');
   const quantity = page.locator('#cart input[type=number]');
   await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: '用摄像头扫码' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(quantity).toBeFocused();
   await page.keyboard.press('ArrowUp');
@@ -728,6 +1004,8 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   const manualQuantity = page.getByLabel(`${query}数量`);
   await expect(manualQuantity).toHaveValue('1');
   await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: '用摄像头扫码' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(manualQuantity).toBeFocused();
   await page.keyboard.press('Enter');

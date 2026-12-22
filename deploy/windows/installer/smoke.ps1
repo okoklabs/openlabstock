@@ -283,8 +283,12 @@ try {
     Install-OpenLabStock -Setup $candidate -Upgrade
     $recoveryShortcut = Join-Path $shortcuts '重置本机管理员密码.lnk'
     if (!(Test-Path -LiteralPath $recoveryShortcut -PathType Leaf)) { throw 'Missing owner recovery Start menu shortcut.' }
-    $recoveryCommand = (New-Object -ComObject WScript.Shell).CreateShortcut($recoveryShortcut).TargetPath
-    if ($recoveryCommand -ne (Join-Path $installPath 'Reset Password.cmd') -or !(Test-Path -LiteralPath $recoveryCommand -PathType Leaf)) {
+    $recoveryLink = (New-Object -ComObject WScript.Shell).CreateShortcut($recoveryShortcut)
+    $recoveryCommand = Join-Path $installPath 'Reset Password.cmd'
+    $expectedRecoveryArguments = '/d /c ""{0}""' -f $recoveryCommand
+    $systemCmd = @('System32', 'SysWOW64') | ForEach-Object { Join-Path $env:SystemRoot "$_\cmd.exe" }
+    if ($recoveryLink.TargetPath -notin $systemCmd -or $recoveryLink.Arguments -ne $expectedRecoveryArguments -or
+        !(Test-Path -LiteralPath $recoveryCommand -PathType Leaf)) {
         throw 'The Start menu recovery shortcut does not target the installed recovery command.'
     }
     Start-OpenLabStock -ExpectedSetup $candidate
