@@ -4,6 +4,7 @@ dist/
 .astro/
 data/
 backups/
+/backup-exports/
 .env
 .env.*
 !.env.example

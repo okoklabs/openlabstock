@@ -104,18 +104,18 @@ test('systemd installer isolates configurable instances', () => {
   assert.match(readme, /openlabstock-a-backup\.timer/);
 });
 
-test('docker update has an automatic image recovery path', () => {
+test('docker update backs up a project-scoped image and can recover without a build or pull', () => {
   const docker = readFileSync(dockerPath, 'utf8');
   const compose = readFileSync(path.join(rootDir, 'compose.yaml'), 'utf8');
   const dockerExample = readFileSync(path.join(rootDir, '.env.docker.example'), 'utf8');
-  assert.match(docker, /docker image tag "\$current_id" openlabstock:rollback/);
-  assert.match(docker, /if docker image inspect openlabstock:rollback/);
-  assert.match(docker, /rollback_install/);
-  assert.match(docker, /previous_image_version/);
+  assert.match(docker, /rollback_tag\(\)[\s\S]*?compose config[\s\S]*?sha256sum/);
+  assert.match(docker, /save_rollback_image "\$image_id" "\$previous_tag"[\s\S]*?build_image; then/);
+  assert.match(docker, /if rollback_install; then/);
+  assert.match(docker, /sha256sum --check --status "\$archive\.sha256" < "\$archive"[\s\S]*?docker image load --input "\$archive"/);
+  assert.match(docker, /compose up -d --force-recreate --no-build --pull never --wait \|\| return 1/);
   assert.match(docker, /release_tag\(\)/);
-  assert.match(docker, /replace_env OPENLABSTOCK_IMAGE_TAG "\$\(release_tag\)"/);
-  assert.match(docker, /tag:-local/);
-  assert.match(docker, /replace_env OPENLABSTOCK_IMAGE_VERSION "\$previous_image_version"/);
+  assert.match(docker, /replace_env OPENLABSTOCK_IMAGE_VERSION "\$\(package_version\)" OPENLABSTOCK_IMAGE_TAG "\$\(release_tag\)"/);
+  assert.doesNotMatch(docker, /openlabstock:rollback(?:\s|["'])/);
   assert.match(docker, /自动恢复更新前镜像/);
   assert.match(compose, /OPENLABSTOCK_IMAGE_TAG:-local/);
   assert.match(dockerExample, /OPENLABSTOCK_IMAGE_TAG=local/);
