@@ -238,7 +238,7 @@ try {
     $initialInstaller = if ($previous) { $previous } else { $candidate }
     Write-Output '[smoke] clean per-user install'
     Install-OpenLabStock -Setup $initialInstaller
-    $shortcuts = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenLabStock'
+    $shortcuts = Join-Path $programsPath 'OpenLabStock'
     foreach ($shortcut in @('OpenLabStock.lnk', 'Stop OpenLabStock.lnk', 'Backup OpenLabStock.lnk')) {
         if (!(Test-Path -LiteralPath (Join-Path $shortcuts $shortcut) -PathType Leaf)) { throw "Missing Start menu shortcut: $shortcut." }
     }
@@ -285,11 +285,16 @@ try {
     if (!(Test-Path -LiteralPath $recoveryShortcut -PathType Leaf)) { throw 'Missing owner recovery Start menu shortcut.' }
     $recoveryLink = (New-Object -ComObject WScript.Shell).CreateShortcut($recoveryShortcut)
     $recoveryCommand = Join-Path $installPath 'Reset Password.cmd'
-    $expectedRecoveryArguments = '/d /c ""{0}""' -f $recoveryCommand
-    $systemCmd = @('System32', 'SysWOW64') | ForEach-Object { Join-Path $env:SystemRoot "$_\cmd.exe" }
-    if ($recoveryLink.TargetPath -notin $systemCmd -or $recoveryLink.Arguments -ne $expectedRecoveryArguments -or
-        !(Test-Path -LiteralPath $recoveryCommand -PathType Leaf)) {
-        throw 'The Start menu recovery shortcut does not target the installed recovery command.'
+    $recoveryTarget = [Environment]::ExpandEnvironmentVariables($recoveryLink.TargetPath)
+    $windowsPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows).TrimEnd('\') + '\'
+    $recoveryArguments = $recoveryLink.Arguments
+    $commandMatch = [regex]::Match($recoveryArguments, '^/d\s+/c\s+"{1,2}([^"\r\n]+\\Reset Password\.cmd)"{1,2}\s*$', 'IgnoreCase')
+    if (!$recoveryTarget -or !$recoveryTarget.StartsWith($windowsPath, [StringComparison]::OrdinalIgnoreCase) -or
+        [IO.Path]::GetFileName($recoveryTarget) -ne 'cmd.exe' -or !$commandMatch.Success -or
+        !(Test-Path -LiteralPath $recoveryTarget -PathType Leaf) -or
+        !(Test-Path -LiteralPath $commandMatch.Groups[1].Value -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $commandMatch.Groups[1].Value).Hash -ne (Get-FileHash -LiteralPath $recoveryCommand).Hash) {
+        throw "Invalid recovery shortcut: target='$recoveryTarget', arguments='$recoveryArguments'."
     }
     Start-OpenLabStock -ExpectedSetup $candidate
     $launcherPidPath = Join-Path $profile 'OpenLabStock\Warehouse\launcher.pid'
@@ -319,8 +324,27 @@ try {
 
     Write-Output '[smoke] recover the local owner through the installed recovery command'
     $priorSession = $session
-    $reset = ('Y' | & $recoveryCommand 2>&1) -join [Environment]::NewLine
-    $resetExit = $LASTEXITCODE
+    # Execute the command line from the actual .lnk without re-quoting it in PowerShell.
+    $resetCommand = [Diagnostics.ProcessStartInfo]::new($recoveryTarget, $recoveryArguments)
+    $resetCommand.WorkingDirectory = $installPath
+    $resetCommand.UseShellExecute = $false
+    $resetCommand.CreateNoWindow = $true
+    $resetCommand.RedirectStandardInput = $true
+    $resetCommand.RedirectStandardOutput = $true
+    $resetCommand.RedirectStandardError = $true
+    $resetCommand.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $resetProcess = [Diagnostics.Process]::Start($resetCommand)
+    try {
+        $resetOutput = $resetProcess.StandardOutput.ReadToEndAsync()
+        $resetError = $resetProcess.StandardError.ReadToEndAsync()
+        $resetProcess.StandardInput.WriteLine('Y')
+        $resetProcess.StandardInput.Close()
+        $resetExit = Wait-SmokeProcess $resetProcess 45000 'Owner password recovery shortcut'
+        $reset = $resetOutput.GetAwaiter().GetResult()
+        $null = $resetError.GetAwaiter().GetResult()
+    } finally {
+        $resetProcess.Dispose()
+    }
     $temporaryPassword = [regex]::Match($reset, '临时密码：([A-Za-z0-9]+)').Groups[1].Value
     if ($resetExit -ne 0 -or !$temporaryPassword) { throw 'Installed recovery did not produce a temporary password.' }
     if (@(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File).Count -lt 2) { throw 'Installed recovery did not preserve the previous backup and create a fresh one.' }
