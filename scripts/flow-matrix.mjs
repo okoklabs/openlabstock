@@ -3,6 +3,7 @@ import { appendFileSync } from 'node:fs';
 const projects = ['desktop', 'tablet-900x1200', 'mobile-390x844'];
 const desktopOnly = new Set(['receipt', 'keyboard', 'sidebar']);
 const flows = {
+  stocktake: '微量盘差登记',
   restore: '单机密码帮助与备份换机', pair: '空白机配对', login: '登录与扫码确认',
   hid: '键盘扫码与旧标签', sync: '同步状态与复核', manual: '离线个人码与手工登记',
   camera: '模拟摄像头连续扫码', receipt: '成员下发与丢回执防重', keyboard: '绑卡与键盘出入库',

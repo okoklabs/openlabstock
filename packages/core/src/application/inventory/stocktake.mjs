@@ -1,9 +1,12 @@
 import { addQuantity } from '../../domain/inventory/quantity.mjs';
 
+export function stocktakeQuantitiesEqual(scopeType, left, right) {
+  if (left == null || right == null) return false;
+  return scopeType === 'inventory_unit' ? Math.abs(left - right) <= 1e-9 : left === right;
+}
+
 export function stocktakeDiffers(item, counted = item.countedQuantity) {
-  return item.scopeType === 'inventory_unit'
-    ? Math.abs(counted - item.expectedQuantity) > 1e-9
-    : counted !== item.expectedQuantity;
+  return !stocktakeQuantitiesEqual(item.scopeType, counted, item.expectedQuantity);
 }
 
 // Plan the entire batch without mutating the transaction's inventory view.
@@ -27,14 +30,14 @@ export function planStocktakeCompletion({ stocktake, currentStore, user, group, 
     const hasDifference = stocktakeDiffers(item);
     if (hasDifference && !item.reason) return { ok: false, error: `“${item.materialName}”存在差异，请先填写原因` };
     if (item.scopeType === 'inventory_unit') {
-      if (Math.abs(item.currentQuantity - item.countedQuantity) > 1e-9) {
+      if (!stocktakeQuantitiesEqual(item.scopeType, item.currentQuantity, item.countedQuantity)) {
         return { ok: false, error: `“${item.materialName} · ${item.inventoryUnitLabel}”当前仍为 ${item.currentQuantity} ${item.materialUnit}；请先在库存明细中逐根修正到实盘数量 ${item.countedQuantity}` };
       }
       if (hasDifference && !item.resolutionNote) return { ok: false, error: `“${item.materialName} · ${item.inventoryUnitLabel}”有差异，请填写处理说明` };
       resolutions.push({ itemId: item.id, material: null, transaction: null });
       continue;
     }
-    if (item.currentQuantity !== item.expectedQuantity) {
+    if (!stocktakeQuantitiesEqual(item.scopeType, item.currentQuantity, item.expectedQuantity)) {
       return { ok: false, error: `“${item.materialName}”盘点期间库存已从 ${item.expectedQuantity} 变为 ${item.currentQuantity} ${item.materialUnit}，请重新建立盘点任务复核` };
     }
     const difference = addQuantity(item.countedQuantity, -item.currentQuantity);

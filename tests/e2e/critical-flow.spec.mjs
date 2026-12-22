@@ -1110,6 +1110,40 @@ test('记录列表的耗材标识在桌面、平板和手机端保持统一策�
   }
 });
 
+test('普通耗材微小盘差显示原因并保留精确差额', { tag: '@flow-stocktake' }, async ({ page }, testInfo) => {
+  const app = await startApp();
+  try {
+    await page.goto(app.url);
+    await page.locator('#login-username').fill('admin');
+    await page.locator('#login-password').fill('admin123');
+    await page.locator('[data-login-form] button[type="submit"]').click();
+    await expect(page.locator('body')).toHaveClass(/auth-ready/);
+    const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
+    await page.locator(nav + ' [data-view-target="inventory"]').click();
+    await page.locator('[data-inventory-more]').click();
+    await page.locator('[data-inventory-action="stocktake"]').click();
+    await page.locator('[data-stocktake-create-open]').click();
+    const created = page.waitForResponse((res) => res.url().endsWith('/api/stocktakes') && res.request().method() === 'POST');
+    await page.locator('[data-stocktake-create-form] button[type="submit"]').click();
+    const { stocktake } = await (await created).json();
+    const item = stocktake.items.find((row) => row.scopeType === 'material' && Number.isInteger(row.expectedQuantity));
+    const button = page.locator('[data-stocktake-count-item="' + item.id + '"]');
+    await button.click();
+    const field = page.locator('#stocktake-counted-quantity');
+    const reason = page.locator('#stocktake-difference-reason');
+    await field.fill(String(item.expectedQuantity));
+    await expect(reason).toBeHidden();
+    await field.fill(item.expectedQuantity + '.0000000001');
+    await expect(reason).toBeVisible();
+    await expect(reason).toHaveJSProperty('required', true);
+    await reason.fill('实盘复核');
+    await page.locator('[data-stocktake-count-form] button[type="submit"]').click();
+    await expect(page.locator('.stocktake-item-row').filter({ has: button }).locator('.variance strong')).toHaveText('+0.0000000001');
+  } finally {
+    await app.stop();
+  }
+});
+
 test('管理员可为每种耗材独立设置临期提醒天数', { tag: '@flow-expiry' }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
