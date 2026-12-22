@@ -752,7 +752,11 @@ import '../styles/team-workspace.css';
       .maintenance-status-card span { color: var(--muted); font-size: 12px; }
       .maintenance-status-card strong { min-width: 0; overflow-wrap: anywhere; color: var(--ink); font-size: 15px; font-weight: 700; }
       .maintenance-status-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; }
-      .maintenance-status-warning .maintenance-status-card { border-color: #e4c48a; background: #fffaf0; }
+      .maintenance-status-card.maintenance-status-warning { border-color: #e4c48a; background: #fffaf0; }
+      .windows-update { border-top: 1px solid var(--line); padding-top: 16px; font-size: 14px; }
+      .windows-update .button { flex: none; }
+      .windows-update .field-hint { margin: 4px 0; }
+      .windows-update a { color: var(--primary); text-underline-offset: 3px; }
       .database-backup-actions { display: grid; gap: 16px; margin-top: 16px; }
       .database-backup-actions > .button { justify-self: start; }
       .database-restore { min-width: 0; border-top: 1px solid var(--line); }

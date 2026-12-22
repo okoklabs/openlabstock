@@ -273,6 +273,26 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
     await expect(settings.locator('[data-automatic-backup]')).toContainText('保留 14 天');
     await selectSettingsCategory(settings, 'maintenance');
     await expect(settings.locator('[data-maintenance-observed]')).toContainText('首次运行');
+    await expect(settings.locator('.maintenance-status-warning')).toHaveCount(0);
+    const check = settings.getByRole('button', { name: '检查更新' });
+    const message = settings.locator('[data-update-message]');
+    const download = settings.locator('[data-update-link]');
+    let attempts = 0;
+    await page.route('**/api/admin/maintenance-status?scope=windows-update', route => {
+      attempts++;
+      if (attempts === 1) return route.fulfill({ status: 503, json: { error: '未联网' } });
+      return route.fulfill({ json: { tag: '20301223-r10', available: attempts === 2, preview: true } });
+    });
+    await check.click();
+    await expect(message).toContainText('本机登记不受影响');
+    await check.click();
+    await expect(message).toContainText('预览版 20301223-r10');
+    await expect(download).toBeVisible();
+    await expect(download).toHaveAttribute('href', 'https://github.com/okoklabs/openlabstock/releases/tag/20301223-r10');
+    await settings.locator('.modal').screenshot({ path: testInfo.outputPath('windows-update.png') });
+    await check.click();
+    await expect(message).toContainText('当前没有更新');
+    await expect(download).toBeHidden();
   } finally { await app.stop(); }
 });
 

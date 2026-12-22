@@ -5752,11 +5752,43 @@ function ensureMaintenanceStatusPanel() {
     </div>
     <div class="maintenance-status-footer">
       <span class="field-hint" role="status" data-maintenance-observed>打开后读取状态</span>
-      <button class="button" type="button" data-maintenance-refresh>重新检查</button>
+      <button class="button" type="button" data-maintenance-refresh>刷新状态</button>
+    </div>
+    <div class="maintenance-status-footer windows-update" data-windows-update hidden>
+      <div><strong>Windows 版更新</strong>
+        <p class="field-hint" role="status" data-update-message>手动连接 GitHub 检查，不会自动安装。</p>
+        <a data-update-link hidden target="_blank" rel="noopener noreferrer">查看版本与下载</a>
+      </div>
+      <button class="button" type="button" data-update-check>检查更新</button>
     </div>`;
   const sectionIcon = cloneButtonIcon('[data-open-settings]');
   if (sectionIcon) $('.settings-section-icon', maintenanceStatusPanel)?.append(sectionIcon);
   accountPanel.before(maintenanceStatusPanel);
+  const update = $<HTMLButtonElement>('[data-update-check]', maintenanceStatusPanel)!;
+  const icon = cloneButtonIcon('[data-download-records]');
+  if (icon) update.prepend(icon);
+  const message = $('[data-update-message]', maintenanceStatusPanel)!;
+  const link = $<HTMLAnchorElement>('[data-update-link]', maintenanceStatusPanel)!;
+  update.addEventListener('click', async () => {
+    update.disabled = true;
+    link.hidden = true;
+    message.textContent = '正在检查 GitHub 发行版本…';
+    try {
+      const result = await api<{ tag: string; available: boolean; preview: boolean }>('/api/admin/maintenance-status?scope=windows-update');
+      if (!/^\d{8}-r[1-9]\d*$/.test(result.tag)) throw new Error();
+      message.textContent = result.available
+        ? `发现${result.preview ? '预览版' : '新版'} ${result.tag}。请先备份账本，再下载对应的安装包或便携包。`
+        : '当前没有更新的 Windows 版本。';
+      if (result.available) {
+        link.href = 'https://github.com/okoklabs/openlabstock/releases/tag/' + result.tag;
+        link.hidden = false;
+      }
+    } catch {
+      message.textContent = '无法确认最新版本，请联网后重试。本机登记不受影响。';
+    } finally {
+      update.disabled = false;
+    }
+  });
 
   $<HTMLButtonElement>('[data-maintenance-refresh]', maintenanceStatusPanel)?.addEventListener('click', () => { void loadMaintenanceStatus(true); });
 }
@@ -5764,6 +5796,7 @@ function ensureMaintenanceStatusPanel() {
 async function loadMaintenanceStatus(force = false) {
   const panel = maintenanceStatusPanel;
   if (!panel || !state || !canManageMembers(state.user)) return;
+  $('[data-windows-update]', panel)!.hidden = !state.settings.workspaceLabel || isTeamWorkspace;
   const refresh = $<HTMLButtonElement>('[data-maintenance-refresh]', panel)!;
   if (refresh.disabled) return;
   const observed = $('[data-maintenance-observed]', panel)!;
@@ -5781,7 +5814,8 @@ async function loadMaintenanceStatus(force = false) {
       schema.textContent = 'PostgreSQL';
       database.textContent = result.database.connection === 'ok' ? '正常' : '需要处理';
       observed.textContent = checkedAt;
-      panel.classList.toggle('maintenance-status-warning', !result.ok);
+      database.parentElement?.classList.toggle('maintenance-status-warning', !result.ok);
+      backup.parentElement?.classList.remove('maintenance-status-warning');
     } else {
       schema.textContent = `v${result.schemaVersion}`;
       database.textContent = result.ok ? '正常' : '需要处理';
@@ -5792,7 +5826,9 @@ async function loadMaintenanceStatus(force = false) {
       observed.textContent = result.automaticBackup
         ? automaticBackupText(result.automaticBackup)
         : `${checkedAt} · 运行 ${formatAge(result.uptimeSeconds)}`;
-      panel.classList.toggle('maintenance-status-warning', !result.ok || result.backup.status !== 'ok' || Boolean(result.automaticBackup?.failed));
+      database.parentElement?.classList.toggle('maintenance-status-warning', !result.ok);
+      backup.parentElement?.classList.toggle('maintenance-status-warning', Boolean(result.automaticBackup?.failed)
+        || (result.backup.status !== 'ok' && !(result.automaticBackup && result.backup.status === 'missing')));
     }
     if (force) toast('系统状态已刷新');
   } catch {
@@ -5801,7 +5837,8 @@ async function loadMaintenanceStatus(force = false) {
     database.textContent = '无法确认';
     if (!isTeamWorkspace) backup.textContent = '无法确认';
     observed.textContent = '系统状态读取失败，请重新检查。';
-    panel.classList.add('maintenance-status-warning');
+    database.parentElement?.classList.add('maintenance-status-warning');
+    backup.parentElement?.classList.remove('maintenance-status-warning');
   } finally {
     refresh.disabled = false;
   }

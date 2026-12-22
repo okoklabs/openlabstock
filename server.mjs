@@ -5,6 +5,7 @@ import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import { portableWorkspace } from './src/server/portable-workspace.mjs';
 import { createPortableBackup } from './src/server/portable-backup.mjs';
+import { windowsUpdateChecker } from './src/server/windows-update.mjs';
 import { fileURLToPath } from 'node:url';
 import { openStorage, validateBackupDatabase } from './storage.mjs';
 import { createSqliteMutations, quantityRepository } from './src/server/sqlite-mutations.mjs';
@@ -171,6 +172,7 @@ if (!Number.isInteger(databaseUploadMaxBytes) || databaseUploadMaxBytes < 1_000_
 }
 let storage;
 const { enqueueMutation, withStorageMutation } = createSqliteMutations(() => storage, requestStorage);
+const checkWindowsUpdate = workspace ? windowsUpdateChecker(appVersion) : null;
 const automaticBackup = workspace ? createPortableBackup({
   dataDir, backupDir, enqueueMutation, canRun: () => !maintenanceMode,
 }) : null;
@@ -2099,6 +2101,14 @@ async function handleApi(request, response, url) {
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以查看系统状态' });
+    if (url.searchParams.get('scope') === 'windows-update') {
+      if (!checkWindowsUpdate) return sendJson(response, 404, { error: '仅 Windows 本地版可检查更新' });
+      try {
+        return sendJson(response, 200, await checkWindowsUpdate());
+      } catch {
+        return sendJson(response, 503, { error: '无法确认最新版本，请联网后重试。' });
+      }
+    }
     if (url.searchParams.get('scope') === 'automatic-backup') {
       if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以查看自动备份详情' });
       return sendJson(response, 200, { automaticBackup: await automaticBackup?.status() ?? null });
