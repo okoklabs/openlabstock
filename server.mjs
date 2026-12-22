@@ -17,6 +17,7 @@ import { createLoginProtection, loginAccountAttemptKey } from './src/server/logi
 import { executeQuantityImport } from './packages/core/src/application/inventory/execute-quantity-import.mjs';
 import { executeQuantityRegistration } from './packages/core/src/application/inventory/quantity-registration.mjs';
 import { createStockCorrection, executeQuantityCorrection, parseStockCorrection } from './packages/core/src/application/inventory/stock-correction.mjs';
+import { recentlyUsedMaterialIds } from './packages/core/src/domain/inventory/activity.mjs';
 import { addQuantity, planQuantityMovement } from './packages/core/src/domain/inventory/quantity.mjs';
 import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
 import { readTransactionsResponse } from './src/server/transaction-read.mjs';
@@ -1391,31 +1392,6 @@ function transactionTrend(transactions) {
   return months.map(({ key: _key, ...month }) => month);
 }
 
-function recentlyUsedMaterialIds(store, user, limit = 20) {
-  const activeMaterialIds = new Set(store.materials.filter((material) => material.active).map((material) => material.id));
-  const correctedTransactionIds = new Set(store.transactions.map((record) => record.correctionOfId).filter(Boolean));
-  const correctedInventoryEventIds = new Set(store.inventoryEvents.map((event) => event.correctionOfId).filter(Boolean));
-  const activities = [
-    ...store.transactions
-      .filter((record) => record.userId === user.id && record.type === 'out' && record.sourceType !== 'inventory_adjustment'
-        && !record.correctionOfId && !correctedTransactionIds.has(record.id) && record.operation !== 'dispose')
-      .map((record) => ({ materialId: record.materialId, occurredAt: record.occurredAt })),
-    ...store.inventoryEvents
-      .filter((event) => event.userId === user.id && ['use', 'state_change', 'access_change', 'transfer'].includes(event.eventType)
-        && !correctedInventoryEventIds.has(event.id))
-      .map((event) => ({ materialId: event.materialId, occurredAt: event.occurredAt })),
-  ].sort((left, right) => new Date(right.occurredAt) - new Date(left.occurredAt));
-  const result = [];
-  const seen = new Set();
-  for (const activity of activities) {
-    if (!activeMaterialIds.has(activity.materialId) || seen.has(activity.materialId)) continue;
-    seen.add(activity.materialId);
-    result.push(activity.materialId);
-    if (result.length >= limit) break;
-  }
-  return result;
-}
-
 function formatBootstrap(store, user, observedAtMs = Date.now()) {
   const operationalMaterials = store.materials.filter((material) => material.active);
   const visibleMaterials = canManageInventory(user) ? store.materials : operationalMaterials;
@@ -1464,7 +1440,7 @@ function formatBootstrap(store, user, observedAtMs = Date.now()) {
     expiryAlerts,
     transactions: transactions.slice(0, bootstrapTransactionLimit),
     transactionTotal: transactions.length,
-    recentlyUsedMaterialIds: recentlyUsedMaterialIds(store, user),
+    recentlyUsedMaterialIds: recentlyUsedMaterialIds(operationalMaterials, effectiveTransactions, store.inventoryEvents, user.id),
     stats: {
       items: operationalMaterials.length,
       categories: new Set(operationalMaterials.map((material) => material.category)).size,
