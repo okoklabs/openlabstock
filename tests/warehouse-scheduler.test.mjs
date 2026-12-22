@@ -1,11 +1,73 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { listenForTest } from '../scripts/test-http-port.mjs';
 import test from 'node:test';
 import fc from 'fast-check';
 import { createWarehouseScheduler } from '../src/server/warehouse-scheduler.mjs';
 import { pullWarehouseBaseline, receiveWarehouseOperation, uploadWarehouseHead } from '../src/server/warehouse-sync.mjs';
 
 const terminal = () => ({ mode: 'terminal', warehouseId: 'a', deviceId: 'desk', destination: 'http://127.0.0.1/' });
+
+test('busy receiver delays both directions, respects its clock and never acknowledges an unsent row', async t => {
+  const calls = [];
+  const receiver = createServer((request, response) => {
+    calls.push(request.method);
+    request.resume();
+    response.writeHead(request.method === 'POST' ? 429 : 503, {
+      Date: 'Thu, 01 Jan 1970 00:00:00 GMT',
+      'Retry-After': request.method === 'POST' ? '120' : 'Thu, 01 Jan 1970 00:01:30 GMT',
+    });
+    response.end('busy');
+  });
+  const port = await listenForTest(receiver);
+  t.after(() => receiver.close());
+  const config = { ...terminal(), destination: 'http://127.0.0.1:' + port + '/' };
+  let time = 0;
+  let pending = false;
+  const view = { warehouseSync: {
+    lastOperation: () => '', baselineRevision: () => '', needsMemberDirectoryRefresh: () => false,
+    head: () => pending ? { operationId: 'a', state: 'pending', payload: '{}' } : null,
+  } };
+  const worker = createWarehouseScheduler({
+    now: () => time, random: () => 0,
+    upload: (v, c) => uploadWarehouseHead(v, c, assert.fail),
+    pull: (v, c) => pullWarehouseBaseline(v, c, assert.fail),
+  });
+  const tick = () => worker.tick(view, config);
+  await tick();
+  assert.deepEqual(worker.snapshot(), { connection: 'serverBusy', retryInSeconds: 90 });
+  pending = true;
+  time = 89999;
+  await tick();
+  assert.deepEqual(calls, ['GET']);
+  time++;
+  await tick();
+  assert.equal(worker.snapshot().retryInSeconds, 120);
+  time += 119999;
+  await tick();
+  assert.deepEqual(calls, ['GET', 'POST']);
+  worker.resume();
+  await tick();
+  assert.deepEqual(calls, ['GET', 'POST', 'POST']);
+});
+
+test('retry hints are bounded, staggered and cannot bypass local delays or authentication pauses', async t => {
+  const view = { warehouseSync: { head: () => ({ state: 'pending', payload: '{}' }) } };
+  let response;
+  t.mock.method(globalThis, 'fetch', async () => response);
+  for (const [status, hint, expected] of [
+    [429, '12', 15], [503, '9999999999999', 900], [503, '0', 2],
+    [429, '-1', 2], [503, '0.5', 2], [503, 'not a date', 2],
+    [503, 'Thu, 01 Jan 1970 00:00:00 GMT', 2], [403, '300', null], [409, '300', 60],
+  ]) {
+    response = new Response('busy', { status, headers: { 'Retry-After': hint } });
+    const worker = createWarehouseScheduler({ now: () => 0, random: () => 0.5, upload: uploadWarehouseHead });
+    await worker.tick(view, terminal());
+    assert.equal(worker.snapshot().retryInSeconds, expected, hint);
+    assert.equal(response.bodyUsed, true);
+  }
+});
 
 test('manual resume during a slow rejection does not stall or overlap the next upload', async () => {
   const config = terminal();

@@ -52,7 +52,7 @@ export function createWarehouseScheduler({ upload, pull, canRun = () => true, no
     }
     // A successful manual connection test supersedes an older request's cooldown.
     if (epoch !== generation) return;
-    connection = result ?? 'attention';
+    connection = result?.connection ?? result ?? 'attention';
     if (result === 'online') {
       failures = retryAt = 0;
       pullAt = pending ? 0 : now() + 5_000;
@@ -63,7 +63,11 @@ export function createWarehouseScheduler({ upload, pull, canRun = () => true, no
     } else {
       // Equal jitter keeps simultaneous reconnects apart even at the cap.
       const ceiling = Math.min(60_000, 2_000 * 2 ** Math.min(failures++, 5));
-      retryAt = now() + ceiling * (1 + random()) / 2;
+      const jitter = random();
+      const localDelay = ceiling * (1 + jitter) / 2;
+      // Spread workers even when many terminals received the same server deadline.
+      const hintedDelay = result?.retryAfterMs ? Math.min(900_000, result.retryAfterMs + jitter * 5000) : 0;
+      retryAt = now() + Math.max(localDelay, hintedDelay);
     }
   }
 
