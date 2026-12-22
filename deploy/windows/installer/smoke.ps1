@@ -283,7 +283,12 @@ try {
     Install-OpenLabStock -Setup $candidate -Upgrade
     $recoveryShortcut = Join-Path $shortcuts '重置本机管理员密码.lnk'
     if (!(Test-Path -LiteralPath $recoveryShortcut -PathType Leaf)) { throw 'Missing owner recovery Start menu shortcut.' }
-    $recoveryLink = (New-Object -ComObject WScript.Shell).CreateShortcut($recoveryShortcut)
+    # WScript.Shell can return a blank link when the filename is not representable
+    # in the system ANSI code page. Read the actual installed bytes under an ASCII
+    # filename instead, without modifying the localized Start menu shortcut.
+    $recoveryLinkCopy = Join-Path $scratch.FullName 'owner-recovery.lnk'
+    Copy-Item -LiteralPath $recoveryShortcut -Destination $recoveryLinkCopy
+    $recoveryLink = (New-Object -ComObject WScript.Shell).CreateShortcut($recoveryLinkCopy)
     $recoveryCommand = Join-Path $installPath 'Reset Password.cmd'
     $recoveryTarget = [Environment]::ExpandEnvironmentVariables($recoveryLink.TargetPath)
     $windowsPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows).TrimEnd('\') + '\'
