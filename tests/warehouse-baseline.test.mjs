@@ -7,7 +7,7 @@ import test from 'node:test';
 import fc from 'fast-check';
 import { openStorage } from '../storage.mjs';
 import { diffBaseline, restoreBaseline } from '../packages/contracts/src/warehouse/baseline.mjs';
-import { pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
+import { commitWarehouseBaseline, pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
 
 const pairing = () => ({ warehouseId: 'a', deviceId: 'desk' });
 const sample = (quantity = 1) => ({
@@ -90,7 +90,7 @@ test('terminal validates changes before committing and recovers from a bad patch
   });
   const pull = async () => {
     let committed = false;
-    assert.equal(await pullWarehouseBaseline(view, client, (cursor, target, rows, review, expected) => {
+    assert.equal(await pullWarehouseBaseline(view, client, ({ afterOperation: cursor, revision: target, baseline: rows, expectedRevision: expected }) => {
       assert.equal(expected, revision);
       assert.equal(cursor, '');
       assert.deepEqual(rows, target === revision ? null : sample(quantity));
@@ -150,7 +150,7 @@ test('a previously paired terminal refreshes the directory and scope at the same
     query = url.searchParams;
     return Response.json(warehouseBaselineEnvelope(server, query, '', sample(), { inventoryUnitSync }));
   });
-  assert.equal(await pullWarehouseBaseline(view, config, (_cursor, revision, baseline, _review, expectedRevision, _delta, _base, scope) => {
+  assert.equal(await pullWarehouseBaseline(view, config, ({ revision, baseline, expectedRevision, inventoryUnitSync: scope }) => {
     assert.equal(expectedRevision, full.revision);
     assert.equal(revision, expectedRevision);
     assert.deepEqual(baseline, sample());
@@ -161,7 +161,7 @@ test('a previously paired terminal refreshes the directory and scope at the same
   assert.equal(query.has('revision'), false);
   assert.equal(query.has('initialize'), false);
   inventoryUnitSync = true;
-  assert.equal(await pullWarehouseBaseline(view, config, (_cursor, _revision, baseline, _review, _expected, _delta, _base, scope) => {
+  assert.equal(await pullWarehouseBaseline(view, config, ({ baseline, inventoryUnitSync: scope }) => {
     assert.equal(baseline, null);
     assert.equal(scope, true);
     return true;
@@ -186,8 +186,8 @@ test('inventory-unit support is explicit even when the snapshot has not changed'
   });
   for (declared of [false, true, undefined]) {
     let applied = false;
-    assert.equal(await pullWarehouseBaseline(view, config, (...args) => {
-      assert.equal(args[7], declared ?? null);
+    assert.equal(await pullWarehouseBaseline(view, config, ({ inventoryUnitSync }) => {
+      assert.equal(inventoryUnitSync, declared ?? null);
       applied = true;
       return true;
     }), 'online');
@@ -221,7 +221,9 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
       const setup = { ...base, members: [{ ...base.members[0], username: 'member' }] };
       storage.writeView.warehouseSync.initialize('revision-1', setup, 'owner-1', { salt: 'salt', passwordHash: 'hash' });
     } else {
-      assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-1', base, ''), true);
+      assert.equal(storage.writeView.warehouseSync.applyBaseline({
+        afterOperation: '', revision: 'revision-1', baseline: base, expectedRevision: '',
+      }), true);
     }
     storage.commitWrite();
 
@@ -235,8 +237,22 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     next.inventory.materials[0].updated_at = '2026-01-02T00:00:00.000Z';
     const changes = diffBaseline(base, next);
     storage.beginWrite();
-    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-2', next, 'revision-1', changes, base), true);
+    const update = {
+      afterOperation: '', revision: 'revision-2', baseline: next, expectedRevision: 'revision-1',
+      deltaChanges: changes, baseBaseline: base, reviewVersion: 2, inventoryUnitSync: true,
+    };
+    assert.equal(commitWarehouseBaseline(storage.writeView.warehouseSync, update), true);
     storage.commitWrite();
+
+    const metadata = observer.prepare("SELECT key, value FROM metadata WHERE key LIKE 'warehouse_sync_%' ORDER BY key");
+    const committed = metadata.all();
+    assert.ok(committed.some(row => row.key === 'warehouse_sync_last_success' && Date.parse(row.value)));
+    storage.beginWrite();
+    assert.equal(commitWarehouseBaseline(storage.writeView.warehouseSync, {
+      ...update, reviewVersion: 1, inventoryUnitSync: false,
+    }), false);
+    storage.commitWrite();
+    assert.deepEqual(metadata.all(), committed);
     assert.equal(observer.prepare('SELECT quantity FROM materials WHERE id = ?').get('material-1').quantity, 3);
     assert.equal(observer.prepare('SELECT quantity FROM materials WHERE id = ?').get('material-3').quantity, 9);
     assert.equal(observer.prepare('SELECT name FROM users WHERE id = ?').get('owner-1').name, 'Owner');
@@ -249,7 +265,10 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     const corrected = structuredClone(next);
     corrected.inventory.materials[0].quantity = 2;
     storage.beginWrite();
-    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-2b', corrected, 'revision-2', diffBaseline(next, corrected), next), true);
+    assert.equal(storage.writeView.warehouseSync.applyBaseline({
+      afterOperation: '', revision: 'revision-2b', baseline: corrected, expectedRevision: 'revision-2',
+      deltaChanges: diffBaseline(next, corrected), baseBaseline: next,
+    }), true);
     storage.commitWrite();
     assert.equal(observer.prepare('SELECT name FROM users WHERE id = ?').get('member-1').name, 'Member');
     assert.equal(observer.prepare('SELECT active FROM users WHERE id = ?').get('owner-1').active, 1);
@@ -257,7 +276,10 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     changedMetadata.inventory.materials[0].name = 'Renamed';
     const fallbackChanges = diffBaseline(corrected, changedMetadata);
     storage.beginWrite();
-    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-3', changedMetadata, 'revision-2b', fallbackChanges, corrected), true);
+    assert.equal(storage.writeView.warehouseSync.applyBaseline({
+      afterOperation: '', revision: 'revision-3', baseline: changedMetadata, expectedRevision: 'revision-2b',
+      deltaChanges: fallbackChanges, baseBaseline: corrected,
+    }), true);
     storage.commitWrite();
     assert.equal(observer.prepare('SELECT name FROM materials WHERE id = ?').get('material-1').name, 'Renamed');
     assert.equal(observer.prepare('SELECT count(*) AS count FROM sessions WHERE token_hash = ?').get('local-session').count, 1);
@@ -265,7 +287,10 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     const disabled = structuredClone(changedMetadata);
     disabled.members[0].active = 0;
     storage.beginWrite();
-    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-4', disabled, 'revision-3', diffBaseline(changedMetadata, disabled), changedMetadata), true);
+    assert.equal(storage.writeView.warehouseSync.applyBaseline({
+      afterOperation: '', revision: 'revision-4', baseline: disabled, expectedRevision: 'revision-3',
+      deltaChanges: diffBaseline(changedMetadata, disabled), baseBaseline: changedMetadata,
+    }), true);
     storage.commitWrite();
     assert.equal(observer.prepare('SELECT active FROM users WHERE id = ?').get('member-1').active, 0);
     assert.equal(observer.prepare('SELECT count(*) AS count FROM sessions WHERE token_hash = ?').get('local-session').count, 0);
@@ -278,7 +303,9 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     observer.exec("DELETE FROM metadata WHERE key = 'warehouse_sync_member_directory'");
     assert.equal(storage.readView.warehouseSync.needsMemberDirectoryRefresh(), true);
     storage.beginWrite();
-    assert.equal(storage.writeView.warehouseSync.applyBaseline('', 'revision-4', legacy, 'revision-4'), true);
+    assert.equal(storage.writeView.warehouseSync.applyBaseline({
+      afterOperation: '', revision: 'revision-4', baseline: legacy, expectedRevision: 'revision-4',
+    }), true);
     storage.commitWrite();
     assert.equal(storage.readView.warehouseSync.needsMemberDirectoryRefresh(), false);
     const newcomer = observer.prepare('SELECT username, role, active, length(password_hash) AS hash_length FROM users WHERE id = ?').get(newId);

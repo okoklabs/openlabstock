@@ -44,7 +44,7 @@ import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejec
 import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
 import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import {
-  authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, getWarehouseBaseline, newWarehouseReceiver,
+  authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, commitWarehouseBaseline, getWarehouseBaseline, newWarehouseReceiver,
   normalizeWarehouseRegistration, pullWarehouseBaseline, queueWarehouseOperation, readWarehousePairingCode,
   queueWarehouseRegistration, readWarehouseSyncConfig, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead, warehouseSyncOverview,
   readInventoryUnitSync, warehousePairingCode, warehouseRegistrationRequestId, warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath, warehouseSyncSettingsPath, warehouseSyncStatus,
@@ -3558,13 +3558,7 @@ const warehouseScheduler = createWarehouseScheduler({
   upload: (view, config) => uploadWarehouseHead(view, config,
     (...args) => withStorageMutation((write) => acknowledgeWarehouse(write, ...args))),
   pull: (view, config) => pullWarehouseBaseline(view, config,
-    (afterOperation, revision, baseline, reviewVersion, expectedRevision, deltaChanges, baseBaseline, inventoryUnitSync) => withStorageMutation((write) => {
-      if (!write.warehouseSync.applyBaseline(afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline)) return false;
-      write.warehouseSync.markReviewCapability(reviewVersion);
-      write.warehouseSync.saveInventoryUnitSync(inventoryUnitSync);
-      write.warehouseSync.markSyncSuccess(new Date().toISOString());
-      return true;
-    })),
+    (update) => withStorageMutation((write) => commitWarehouseBaseline(write.warehouseSync, update))),
 });
 const warehouseSyncTimer = setInterval(() => {
   warehouseScheduler.tick(storage.readView, warehouseSyncConfig);

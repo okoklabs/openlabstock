@@ -191,7 +191,7 @@ export function warehouseSyncWriter(database, clearSnapshot) {
     saveInventoryUnitSync: (supported) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_inventory_units', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE metadata.value <> excluded.value`)
       .run(supported === true ? '1' : supported === false ? '0' : ''),
-    applyBaseline(afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline) {
+    applyBaseline({ afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline }) {
       const reader = warehouseSyncReader(database);
       if (reader.head() || reader.lastOperation() !== afterOperation || reader.baselineRevision() !== expectedRevision) return false;
       if (expectedRevision === revision && !reader.needsMemberDirectoryRefresh()) return true;
