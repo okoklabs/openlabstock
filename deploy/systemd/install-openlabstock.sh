@@ -23,7 +23,7 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S%z')" "$*"; }
 need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令：$1"; }
 
 [[ "$(id -u)" == 0 ]] || die '首次安装需要 root 或 sudo。'
-for command_name in systemctl curl sha256sum tar awk grep sed install mktemp find stat getent readlink groupadd useradd id od seq journalctl tr sleep rm chmod chown date; do need "$command_name"; done
+for command_name in systemctl curl sha256sum tar awk grep sed install mktemp find stat getent readlink groupadd useradd id od journalctl tr sleep rm chmod chown date; do need "$command_name"; done
 [[ -x "$NODE_BIN" ]] || die '找不到 Node.js。请先安装 Node.js >= 22.12.0。'
 
 PACKAGE=''
@@ -236,8 +236,7 @@ EOF
 fi
 
 STAGING="$(mktemp -d "$(dirname "$APP_DIR")/.${SERVICE_NAME}-install.XXXXXX")"
-cleanup() { [[ -z "$STAGING" ]] || rm -rf -- "$STAGING"; }
-trap cleanup EXIT
+trap '[[ -z "$STAGING" ]] || rm -rf -- "$STAGING"' EXIT
 tar -xzf "$PACKAGE" -C "$STAGING" --no-same-owner
 chown -R root:root "$STAGING"
 chmod -R a+rX "$STAGING"
@@ -293,10 +292,13 @@ systemctl daemon-reload
 systemctl enable "$SERVICE_NAME.service" >/dev/null
 systemctl start "$SERVICE_NAME.service"
 HEALTH_URL="http://127.0.0.1:${PORT}/api/health"
-for attempt in $(seq 1 30); do
+for ((attempt=1; attempt<=30; attempt++)); do
   if body="$(curl --silent --show-error --fail --max-time 3 "$HEALTH_URL" 2>/dev/null)" && "$NODE_BIN" -e 'const p=JSON.parse(process.argv[1]); if (p.ok !== true || p.version !== process.argv[2]) process.exit(1)' "$body" "$CURRENT_VERSION"; then
+    if ! OPENLABSTOCK_HEALTH_URL="$HEALTH_URL" OPENLABSTOCK_PUBLIC_HEALTH_URL="$PUBLIC_HEALTH_URL" \
+      OPENLABSTOCK_NODE_BIN="$NODE_BIN" bash "$UPDATE_SCRIPT" check-health; then
+      die "服务已安装，但发布健康检查未通过。修正本机服务或 HTTPS 代理后，请重查健康状态；服务器管理员可在 $ENV_FILE 中查看尚未更换的初始密码。"
+    fi
     log "安装完成，健康检查通过：$CURRENT_VERSION"
-    if [[ -n "$PUBLIC_HEALTH_URL" ]]; then curl --fail --show-error --max-time 10 "$PUBLIC_HEALTH_URL" >/dev/null || die "公网健康检查失败：$PUBLIC_HEALTH_URL"; fi
     if (( GENERATED_PASSWORD )); then
       printf '\n首次系统所有者密码（只显示这一次）：%s\n' "$INITIAL_PASSWORD"
       printf '登录后请立即修改密码，并从 %s 删除 INITIAL_ADMIN_PASSWORD。\n' "$ENV_FILE"

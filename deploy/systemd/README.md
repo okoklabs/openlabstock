@@ -120,6 +120,15 @@ sudo bash deploy/systemd/install-openlabstock.sh \
 
 首次安装会自动生成稳定的 `INSTANCE_ID`，供未来实例管理和健康观测区分不同部署；也可以显式指定，例如 `--instance-id lab-a-prod`。更新和回滚不会改变已有实例标识。需要在同一 VPS 运行多个实例时，使用上一节的实例专属参数，不要复用默认目录、端口或服务名。
 
+首次安装若指定 `--public-health-url`，本机和公网健康接口都必须返回安装包的版本与发布来源。旧服务或普通网页即使返回 HTTP 200，也不会误报成功。检查失败时保留已安装服务和数据库，修正服务或反向代理后重查，不要重新安装：
+
+```bash
+sudo env OPENLABSTOCK_PUBLIC_HEALTH_URL=https://lab.example.org/api/health \
+  /usr/local/sbin/openlabstock-update check-health
+```
+
+服务器管理员可从实例的环境文件取回尚未更换的初始密码。自定义实例要使用自己的更新入口。
+
 ## 更新
 
 ```bash
