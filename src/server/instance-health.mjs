@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -13,6 +15,17 @@ export function normalizeInstanceId(value) {
   return instanceId;
 }
 
+export async function backupDigest(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex').toUpperCase();
+}
+
+export function latestUsableBackup(manual, automatic) {
+  return automatic?.status === 'ok' && (manual.status !== 'ok' || automatic.createdAt > manual.createdAt)
+    ? automatic : manual;
+}
+
 function missingBackup() {
   return { status: 'missing', createdAt: null, ageSeconds: null, bytes: null, schemaVersion: null, sha256: null };
 }
@@ -21,7 +34,7 @@ function invalidBackup(status, createdAt = null) {
   return { status, createdAt, ageSeconds: null, bytes: null, schemaVersion: null, sha256: null };
 }
 
-export async function readLatestBackupStatus(backupDir, nowMs = Date.now(), { includeFilename = false } = {}) {
+export async function readLatestBackupStatus(backupDir, nowMs = Date.now(), { includeFilename = false, includeManifest = false } = {}) {
   let entries;
   try {
     entries = await readdir(backupDir, { withFileTypes: true });
@@ -70,6 +83,7 @@ export async function readLatestBackupStatus(backupDir, nowMs = Date.now(), { in
   const ageSeconds = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
   return {
     ...(includeFilename ? { filename: expectedDatabase } : {}),
+    ...(includeManifest ? { manifest } : {}),
     status: databaseStat.isFile() && databaseStat.size === bytes ? 'ok' : 'size_mismatch',
     createdAt,
     ageSeconds,

@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { backupDigest } from '../src/server/instance-health.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -46,7 +47,7 @@ try {
     const schemaVersion = Number(backup.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value ?? 0);
     if (!Number.isInteger(schemaVersion) || schemaVersion < 1) throw new Error('备份缺少有效的数据库结构版本');
     const bytes = (await stat(temporaryPath)).size;
-    const sha256 = createHash('sha256').update(await readFile(temporaryPath)).digest('hex').toUpperCase();
+    const sha256 = await backupDigest(temporaryPath);
     manifest = {
       format: 1,
       createdAt: new Date().toISOString(),

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { randomUUID, createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { backupDigest as digest } from './instance-health.mjs';
 import { copyFile, mkdir, readFile, rename, unlink, writeFile, realpath, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -21,12 +21,6 @@ export async function selectBackupFolder() {
   const { stdout } = await promisify(execFile)(program, ['-NoProfile', '-STA', '-Command', script],
     { windowsHide: true, timeout: 120000, encoding: 'utf8' });
   return stdout;
-}
-
-async function digest(file) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
-  return hash.digest('hex').toUpperCase();
 }
 
 export function createBackupCopy({ backupDir, isActiveOwner }) {
