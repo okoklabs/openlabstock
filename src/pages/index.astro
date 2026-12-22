@@ -45,6 +45,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import FirstLedger from '../components/FirstLedger.astro';
 import '../styles/team-workspace.css';
 ---
 
@@ -160,6 +161,7 @@ import '../styles/team-workspace.css';
       }
 
       .view { display: none; }
+      [data-first-ledger]:not([hidden]) ~ * { display: none !important; }
       .view.active { display: block; animation: fade-in .2s ease-out; }
       @keyframes fade-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
       .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 25px; }
@@ -1412,6 +1414,7 @@ import '../styles/team-workspace.css';
 
         <main class="content">
           <section class="view active" data-view="dashboard">
+            <FirstLedger />
             <div class="page-heading dashboard-heading">
               <div><h1>库存总览</h1><p data-dashboard-greeting>这里是实验室耗材管理系统的实时库存情况。</p></div>
               <div class="heading-actions dashboard-heading-actions">

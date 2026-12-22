@@ -169,14 +169,34 @@ try {
     if (!$restoredIdentity.sessionId -or $restoredIdentity.name -ne $identity.name) { throw 'Portable backup did not restore the card binding.' }
     $blocked = ('Y' | & $resetCommand 2>&1) -join [Environment]::NewLine
     if ($LASTEXITCODE -eq 0 -or $blocked -notmatch '请先停止 OpenLabStock') { throw 'Recovery must refuse while the application is running.' }
+    for ($attempt = 0; $attempt -lt 50; $attempt++) {
+        $status = Invoke-RestMethod -Uri "$baseUrl/api/admin/maintenance-status?scope=automatic-backup" -NoProxy -WebSession $session
+        if (!$status.automaticBackup.running -and $status.automaticBackup.status -eq 'ok') { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if ($status.automaticBackup.status -ne 'ok') { throw 'Restored ledger automatic backup failed.' }
     Stop-Portable
     $cancel = ('N' | & $resetCommand 2>&1) -join [Environment]::NewLine
     if ($LASTEXITCODE -ne 0 -or $cancel -notmatch '已取消') { throw 'Recovery did not cancel safely.' }
     $recoveryBackups = Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/backups'
+    $automatic = Join-Path $recoveryBackups 'automatic'
+    $manifests = @(Get-ChildItem -LiteralPath $automatic -Filter '*.sqlite.json' -File)
+    if ($manifests.Count -ne 1) { throw 'Expected one automatic backup on first launch of the restored database.' }
+    $verified = Get-Content -LiteralPath $manifests[0].FullName -Raw | ConvertFrom-Json
+    if ($verified.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $automatic $verified.database)).Hash) {
+        throw 'Automatic backup differs from its manifest.'
+    }
+    # Preserve the automatic snapshot while simulating an unwritable destination in the isolated test profile.
+    $savedBackups = Join-Path $scratch.FullName 'saved-test-backups'
+    if (!(Resolve-Path -LiteralPath $recoveryBackups).ProviderPath.StartsWith($scratch.FullName + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Unexpected backup test path.'
+    }
+    Move-Item -LiteralPath $recoveryBackups -Destination $savedBackups
     New-Item -Path $recoveryBackups -ItemType File | Out-Null
     $failedBackup = ('Y' | & $resetCommand 2>&1) -join [Environment]::NewLine
     if ($LASTEXITCODE -eq 0 -or $failedBackup -notmatch '未重置密码' -or $failedBackup -match '临时密码：') { throw 'Recovery must not reset the password when backups fail.' }
     Remove-Item -LiteralPath $recoveryBackups
+    Move-Item -LiteralPath $savedBackups -Destination $recoveryBackups
     Start-Portable
     $previousSession = Open-AdminSession
     Stop-Portable

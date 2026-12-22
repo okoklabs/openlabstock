@@ -1887,6 +1887,10 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(maintenanceAdmin.payload.database.integrity, 'ok');
   assert.equal(maintenanceAdmin.payload.database.foreignKeys, true);
   assert.equal(maintenanceAdmin.payload.backup.status, 'missing');
+  const autoStatus = '/api/admin/maintenance-status?scope=automatic-backup';
+  assert.equal((await request(autoStatus)).response.status, 401);
+  assert.equal((await request(autoStatus, { session: member })).response.status, 403);
+  assert.deepEqual((await request(autoStatus, { session: admin })).payload, { automaticBackup: null });
   const sessionDuration = await request('/api/login', { method: 'POST', body: { username: 'admin', password: 'admin123' } });
   assert.match(sessionDuration.response.headers.get('set-cookie') ?? '', /Max-Age=1296000/);
 

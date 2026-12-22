@@ -21,6 +21,7 @@ OpenLabStock Windows x64 仓库试点
 每台登记电脑使用同一个 Windows 用户运行，组员在网页里使用各自的账号。
 
 SQLite 与备份位于 %LOCALAPPDATA%\OpenLabStock\Warehouse\ 下的 data 和 backups。
+运行期间每天自动备份当前账本，快照保存在该账本的 backups/automatic，保留 14 天。「系统设置 → 数据管理」可查看状态。
 双击 Backup OpenLabStock.cmd 可生成一致性备份。将备份复制到仓库电脑之外留存。
 忘记本机系统所有者密码：先在启动窗口按 Ctrl+C 停止服务，再用同一个 Windows 账号双击 Reset Password.cmd。
 确认后工具会先备份，再显示账号和临时密码。重启并登录后立即更新密码；库存和流水不受影响。普通成员请联系管理员重置密码。

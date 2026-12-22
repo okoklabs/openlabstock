@@ -80,7 +80,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = { firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -3308,8 +3308,31 @@ function renderNotifications() {
   list.innerHTML = [...expiryItems, ...lowItems].join('') || '<div class="empty-note">当前没有库存或有效期预警</div>';
 }
 
+let dismissedLedgerOwner = '';
+function renderFirstLedger(current: Bootstrap) {
+  const guide = $('[data-first-ledger]')!;
+  guide.hidden = !current.firstLedger || !current.user.isOwner || isTeamWorkspace || dismissedLedgerOwner === current.user.id;
+  if (guide.hidden) return;
+  const connected = current.firstLedger === 'connected';
+  $('[data-ledger-intro]', guide)!.textContent = connected
+    ? '原本机账本已保留。请先连接服务器，再开始登记。'
+    : '这台电脑上的账本还是空的。选择库存数据的来源。';
+  $$('[data-first-inbound], [data-first-import], [data-first-restore]', guide).forEach((item) => { item.hidden = connected; });
+}
+$('[data-first-skip]')?.addEventListener('click', () => {
+  if (!state) return;
+  dismissedLedgerOwner = state.user.id;
+  renderFirstLedger(state);
+  const title = $('.dashboard-heading h1')!;
+  title.tabIndex = -1;
+  title.focus();
+});
+$('[data-first-import]')?.addEventListener('click', () => openModal(importModal));
+$('[data-first-restore]')?.addEventListener('click', () => openSettings('restore'));
+
 function renderDashboard() {
   if (!state) return;
+  renderFirstLedger(state);
   $('[data-stat-items]')!.textContent = formatNumber(state.stats.items);
   const dashboard = state.stats.dashboard ?? {
     outOfStock: 0,
@@ -4355,7 +4378,7 @@ function setTransactionType(type: 'in' | 'out') {
   updateMaterialSelection();
 }
 
-$$<HTMLButtonElement>('[data-open-modal]').forEach((button) => button.addEventListener('click', () => {
+$$<HTMLButtonElement>('[data-open-modal], [data-first-inbound]').forEach((button) => button.addEventListener('click', () => {
   setTransactionType(button.dataset.openModal === 'out' ? 'out' : 'in');
   const date = $<HTMLInputElement>('#material-date');
   if (date && !date.value) date.value = localDateTimeValue();
@@ -5276,7 +5299,7 @@ function ensureWarehouseSyncModal() {
     return button;
   };
 
-  async function loadPanel() {
+  async function loadPanel(showPairing = false) {
     window.clearTimeout(timer);
     const request = ++generation;
     workspacePanel.hidden = true;
@@ -5397,7 +5420,7 @@ function ensureWarehouseSyncModal() {
         heading.textContent = config.workspace?.active === 'connected' ? '联网账本' : '单机工作台';
         intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。多人轮流操作时，可从侧栏进入「仓库登记」，手动输入或扫码。';
         disclosure.hidden = false;
-        connection.open = false;
+        connection.open = showPairing;
         explanation.hidden = false;
         if (config.workspace?.active === 'connected') {
           connection.open = true;
@@ -5441,12 +5464,14 @@ function ensureWarehouseSyncModal() {
     }
   }
 
-  $('[data-open-warehouse-sync]')?.addEventListener('click', () => {
+  const openSync = (showPairing: boolean) => {
     if (!warehouseSettingsMode()) return;
     setMobileDrawer(false);
     openModal(warehouseSyncModal);
-    void loadPanel();
-  });
+    void loadPanel(showPairing);
+  };
+  $('[data-open-warehouse-sync]')?.addEventListener('click', () => openSync(false));
+  $('[data-first-pair]')?.addEventListener('click', () => openSync(true));
 }
 
 let resetDatabaseRestore = () => {};
@@ -5521,6 +5546,7 @@ function ensureDatabaseBackupPanel() {
     <div class="settings-section-heading"><span class="settings-section-icon" aria-hidden="true"></span><div>
       <h3>备份数据</h3><p>备份包含库存、出入库流水、账号和设置。请另存一份到其他设备或受控存储。</p>
     </div></div>
+    <p class="field-hint" data-automatic-backup hidden aria-live="polite"></p>
     <div class="database-backup-actions">
       <button class="button" type="button" data-download-database><span>下载完整备份</span></button>
       <details class="database-restore">
@@ -5655,6 +5681,7 @@ function ensureDatabaseBackupPanel() {
 }
 
 type MaintenanceStatusBase = { format: 1; ok: boolean; observedAt: string; version: string };
+type AutomaticBackupStatus = { failed: boolean; running: boolean; status: string; createdAt: string | null };
 type MaintenanceStatus = MaintenanceStatusBase & ({
   mode: 'shared';
   database: { connection: 'ok' };
@@ -5662,9 +5689,33 @@ type MaintenanceStatus = MaintenanceStatusBase & ({
   mode?: never;
   schemaVersion: number;
   uptimeSeconds: number;
+  automaticBackup?: AutomaticBackupStatus;
   database: { integrity: string; foreignKeys: boolean; bytes: number | null };
   backup: { status: string; createdAt: string | null; ageSeconds: number | null; bytes: number | null; schemaVersion: number | null; sha256: string | null };
 });
+
+function automaticBackupText(info: AutomaticBackupStatus) {
+  if (info.failed || !['missing', 'ok'].includes(info.status)) {
+    return '自动备份异常，请检查磁盘空间和目录权限。系统会在 15 分钟内重试，建议先下载完整备份。';
+  }
+  if (info.running) return '正在备份当前账本…';
+  const last = info.createdAt ? '最近自动备份：' + formatExportTime(info.createdAt) : '首次运行约 15 分钟后自动备份';
+  return last + '。运行期间每天备份当前账本，保留 14 天。';
+}
+
+async function loadAutomaticBackupStatus() {
+  const text = $('[data-automatic-backup]');
+  if (!text) return;
+  text.hidden = true;
+  if (!state?.user.isOwner || !state.settings.workspaceLabel || isTeamWorkspace) return;
+  const owner = state.user.id;
+  const message = await api<{ automaticBackup: AutomaticBackupStatus | null }>('/api/admin/maintenance-status?scope=automatic-backup')
+    .then((result) => result.automaticBackup ? automaticBackupText(result.automaticBackup) : '')
+    .catch(() => '无法读取自动备份状态，请到「系统状态」重新检查。');
+  if (state?.user.id !== owner || !state.user.isOwner) return;
+  text.textContent = message;
+  text.hidden = !message;
+}
 
 function formatBytes(bytes: number | null) {
   if (!Number.isFinite(bytes)) return '未知';
@@ -5738,8 +5789,10 @@ async function loadMaintenanceStatus(force = false) {
       backup.textContent = result.backup.status === 'ok'
         ? `${formatAge(result.backup.ageSeconds)} · ${formatBytes(result.backup.bytes)}`
         : backupLabels[result.backup.status as keyof typeof backupLabels] ?? '无法读取';
-      observed.textContent = `${checkedAt} · 运行 ${formatAge(result.uptimeSeconds)}`;
-      panel.classList.toggle('maintenance-status-warning', !result.ok || result.backup.status !== 'ok');
+      observed.textContent = result.automaticBackup
+        ? automaticBackupText(result.automaticBackup)
+        : `${checkedAt} · 运行 ${formatAge(result.uptimeSeconds)}`;
+      panel.classList.toggle('maintenance-status-warning', !result.ok || result.backup.status !== 'ok' || Boolean(result.automaticBackup?.failed));
     }
     if (force) toast('系统状态已刷新');
   } catch {
@@ -5768,7 +5821,7 @@ function syncSettingsPanels() {
   selectSettingsPanel(activeSettingsPanel);
 }
 
-function openSettings(preferredPanel: 'default' | 'account' = 'default') {
+function openSettings(preferredPanel: 'default' | 'account' | 'restore' = 'default') {
   if (!state) return;
   setMobileDrawer(false);
   const appName = $<HTMLInputElement>('#settings-app-name');
@@ -5812,7 +5865,13 @@ function openSettings(preferredPanel: 'default' | 'account' = 'default') {
   showSettingsList = mobileDrawerMedia.matches && preferredPanel === 'default';
   settingsContent.scrollTop = 0;
   settingsTabs.scrollTop = 0;
-  selectSettingsPanel(preferredPanel === 'account' ? 'account' : canManageMembers(state.user) ? 'lab' : 'account');
+  if (preferredPanel === 'restore' && state.user.isOwner && workspaceProfile?.backupRestore) {
+    selectSettingsPanel('data');
+    $<HTMLDetailsElement>('.database-restore')!.open = true;
+    void loadAutomaticBackupStatus();
+  } else {
+    selectSettingsPanel(preferredPanel === 'account' ? 'account' : canManageMembers(state.user) ? 'lab' : 'account');
+  }
   openModal(settingsModal);
 }
 
@@ -5824,6 +5883,7 @@ settingsButtons.forEach((button) => button.addEventListener('click', () => {
   selectSettingsPanel(button.dataset.settingsTab as SettingsPanel);
   if (!settingsBack.hidden) settingsBack.focus();
   if (activeSettingsPanel === 'maintenance') void loadMaintenanceStatus();
+  if (activeSettingsPanel === 'data') void loadAutomaticBackupStatus();
 }));
 settingsTabs.addEventListener('keydown', (event) => {
   if (mobileDrawerMedia.matches) return;
