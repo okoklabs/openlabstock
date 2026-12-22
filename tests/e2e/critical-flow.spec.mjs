@@ -501,7 +501,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   const operationId = '17c8971b-caf2-4d27-a0a8-d9843e91477d';
   await page.route('**/api/warehouse/status', (route) => route.fulfill({ json: { sync: status } }));
   await page.route('**/api/warehouse/sync-status', (route) => route.fulfill({ json: {
-    ...status, warehouseId: 'warehouse-a', deviceId: 'terminal-a', lastSyncAt: '2026-12-09T10:00:00.000Z',
+    ...status, connection: 'serverBusy', retryInSeconds: 90, warehouseId: 'warehouse-a', deviceId: 'terminal-a', lastSyncAt: '2026-12-09T10:00:00.000Z',
     blocked: { reason, operationId, occurredAt: '2026-12-09T09:00:00.000Z', direction: 'out', itemCount: 1,
       canReduce: true, canVoid: true, lines: [{ name: materialName, quantity: 3, unit: '盒', balance: 2 }] },
   } }));
@@ -539,7 +539,8 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await expect(panel).toContainText('服务器暂时不可用 · 待同步 1 笔 · 需管理员核对 1 笔');
   expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy();
   await panel.getByRole('link', { name: '核对未同步的登记' }).click();
-  await expect(page.locator('#sync-review-summary')).toHaveText('服务器已连接 · 待同步 1 笔 · 需管理员核对 1 笔 · 已同步到服务器 1 笔');
+  await expect(page.locator('#sync-review-summary')).toHaveText('服务器暂时不可用 · 待同步 1 笔 · 需管理员核对 1 笔 · 已同步到服务器 1 笔');
+  await expect(page.locator('#sync-review-advice')).toContainText('约 90 秒后自动重试连接');
   const details = page.locator('#sync-conflict');
   await expect(details).toContainText('这笔登记未同步，没有改动服务器库存。');
   await expect(details).toContainText(`服务器未接收的原因：${reason}`);
@@ -550,15 +551,41 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await action.selectOption('reduce');
   await expect(page.getByLabel('实际出入库数量')).toBeVisible();
   await expect(details).toContainText('按差额更正本机库存');
+  const quantity = page.getByLabel('实际出入库数量');
+  await quantity.fill('0');
   await action.selectOption('void');
-  await expect(page.getByLabel('实际出入库数量')).toBeHidden();
+  await expect(quantity).toBeHidden();
+  await expect(quantity).toBeDisabled({ timeout: 1500 });
   await expect(details).toContainText('仅在实物没有出入库时作废');
+  const submitted = [];
+  await page.route('**/api/warehouse/sync-retry', route => {
+    submitted.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ...status, conflict: 0, awaitingReview: true } });
+  });
+  await page.getByLabel('核对说明').fill('实物领用两盒');
+  await page.getByRole('button', { name: '提交作废' }).click();
+  const confirmation = page.getByRole('dialog');
+  await expect(confirmation).toContainText('本机库存加回 3 盒');
+  await confirmation.getByRole('button', { name: '取消' }).click();
+  expect(submitted).toHaveLength(0);
+  await action.selectOption('reduce');
+  await quantity.fill('3');
+  expect(await quantity.evaluate(el => el.checkValidity())).toBe(false);
+  await quantity.fill('2');
+  await expect(page.locator('#sync-effect')).toContainText('本机库存加回 1 盒');
+  await details.screenshot({ path: testInfo.outputPath('review-effect.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   if (testInfo.project.name === 'desktop') {
     const image = testInfo.outputPath('warehouse-sync-review.png');
     await page.screenshot({ path: image, fullPage: true });
     await testInfo.attach('warehouse-sync-review', { path: image, contentType: 'image/png' });
   }
+  await page.getByRole('button', { name: '提交调减' }).click();
+  await expect(confirmation).toContainText('改为 2 盒');
+  await confirmation.getByRole('button', { name: '确认调减' }).click();
+  await expect(page.locator('#sync-last-success')).toContainText('等待服务器确认');
+  await expect(page.locator('#sync-review-advice')).toBeHidden();
+  expect(submitted).toEqual([{ action: 'reduce', quantity: 2, note: '实物领用两盒', operationId, attempt: 0 }]);
 });
 
 test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', { tag: '@flow-manual' }, async ({ page }, testInfo) => {
