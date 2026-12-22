@@ -3870,6 +3870,7 @@ async function loadBootstrap() {
   const nextState = await api<Bootstrap>('/api/bootstrap');
   if (generation !== bootstrapGeneration) return;
   applyWorkspaceProfile(nextState.build);
+  $('[data-local-password-recovery]')?.toggleAttribute('hidden', isTeamWorkspace || !nextState.settings.loginUsername);
   if (isTeamWorkspace && nextState.user.accountManagedBy === 'fine') {
     ownerSessionNotice = requestedNotice;
     if (ownerSessionNotice !== readOwnerSessionNotice()) {
@@ -3916,6 +3917,7 @@ async function initialize() {
     }
     const result = await api<{ build: unknown; settings: LabSettings; version: string }>('/api/public-settings');
     applyWorkspaceProfile(result.build);
+    $('[data-local-password-recovery]')?.toggleAttribute('hidden', isTeamWorkspace || !result.settings.loginUsername);
     if (!isTeamWorkspace) {
       renderBranding(result.settings);
       renderVersion(result.version);

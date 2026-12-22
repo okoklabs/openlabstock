@@ -1,11 +1,13 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
 const host = '127.0.0.1';
 const port = Number(process.env.OPENLABSTOCK_PORTABLE_PORT ?? 4388);
@@ -153,6 +155,25 @@ async function waitForApp(version, token) {
   throw new Error('启动后的本机健康检查超时。请重新打开启动程序。');
 }
 
+async function recoverOwner() {
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  let answer;
+  try {
+    console.log('将备份本机数据库，然后重置系统所有者密码并结束该账号的旧登录会话。');
+    console.log('库存、流水和成员资料不会清空。临时密码只显示在这个窗口。');
+    answer = await prompt.question('输入 Y 并按回车确认，直接回车取消：');
+  } finally {
+    prompt.close();
+  }
+  if (answer.trim().toUpperCase() !== 'Y') {
+    console.log('已取消，未修改本机密码。');
+    return;
+  }
+  const backup = spawnSync(process.execPath, [fileURLToPath(new URL('scripts/backup.mjs', app)), '--keep-existing'], { stdio: 'inherit' });
+  if (backup.status !== 0) throw new Error('备份未成功，未重置密码。请检查磁盘空间和本机数据目录权限。');
+  await import(new URL('scripts/reset-owner-password.mjs', app));
+}
+
 async function main() {
   if (process.platform !== 'win32' || !path.isAbsolute(process.env.LOCALAPPDATA ?? '')) {
     throw new Error('请在 Windows 用户会话中启动 OpenLabStock。');
@@ -163,6 +184,7 @@ async function main() {
   const databasePath = path.join(dataDir, 'labstock.sqlite');
   process.env.DATA_DIR = dataDir;
   process.env.BACKUP_DIR = backupDir;
+  const resetOwner = process.argv.includes('--reset-owner-password');
 
   if (process.argv.includes('--backup')) {
     if (!await initialized(databasePath)) throw new Error('请先启动并初始化 OpenLabStock。');
@@ -170,14 +192,27 @@ async function main() {
     return;
   }
 
+  if (resetOwner && !await initialized(databasePath)) {
+    throw new Error('当前 Windows 用户下没有已初始化的 OpenLabStock。请切换回平时启动软件的 Windows 账号。');
+  }
   await mkdir(dataDir, { recursive: true });
   const lock = new DatabaseSync(path.join(base, 'launcher.sqlite'));
   try {
     lock.exec('BEGIN EXCLUSIVE');
   } catch (error) {
     lock.close();
+    if (error.errcode === 5 && resetOwner) throw new Error('请先停止 OpenLabStock，再打开密码恢复工具。仅关闭浏览器不会停止服务。');
     if (error.errcode === 5) throw new Error(`OpenLabStock 已经启动或正在启动。请返回原窗口，或在浏览器打开 ${url}`);
     throw error;
+  }
+  if (resetOwner) {
+    try {
+      await checkPort();
+      await recoverOwner();
+    } finally {
+      lock.close();
+    }
+    return;
   }
   await checkPort();
 

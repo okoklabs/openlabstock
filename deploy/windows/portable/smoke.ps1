@@ -77,10 +77,14 @@ try {
     $root = Get-Item -LiteralPath (Join-Path $scratch.FullName $zip.BaseName)
     $releaseProvenance = Get-Content -LiteralPath (Join-Path $root.FullName 'app\src\server\release-provenance.json') -Raw | ConvertFrom-Json
     $runtime = Join-Path $root.FullName 'runtime/node.exe'
+    $resetCommand = Join-Path $root.FullName 'Reset Password.cmd'
+    if (!(Test-Path -LiteralPath $resetCommand -PathType Leaf)) { throw 'Missing Windows password recovery command.' }
     $env:LOCALAPPDATA = Join-Path $scratch.FullName 'profile'
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
     $env:OPENLABSTOCK_PORTABLE_PORT = [string]$testPort
     $env:OPENLABSTOCK_SOURCE_COMMIT = $null
+    $missingProfile = ('' | & $resetCommand 2>&1) -join [Environment]::NewLine
+    if ($LASTEXITCODE -eq 0 -or $missingProfile -notmatch '没有已初始化') { throw 'Recovery must reject an uninitialized Windows profile.' }
     Start-Portable
     $session = Open-AdminSession
     $material = (Send-InventoryCommand -route 'materials' -session $session -body @{
@@ -150,8 +154,37 @@ try {
     }
     $restoredIdentity = Send-InventoryCommand -route 'warehouse/identify' -session $session -body @{ code = $cardNumber }
     if (!$restoredIdentity.sessionId -or $restoredIdentity.name -ne $identity.name) { throw 'Portable backup did not restore the card binding.' }
+    $blocked = ('Y' | & $resetCommand 2>&1) -join [Environment]::NewLine
+    if ($LASTEXITCODE -eq 0 -or $blocked -notmatch '请先停止 OpenLabStock') { throw 'Recovery must refuse while the application is running.' }
+    Stop-Portable
+    $cancel = ('N' | & $resetCommand 2>&1) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0 -or $cancel -notmatch '已取消') { throw 'Recovery did not cancel safely.' }
+    $recoveryBackups = Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/backups'
+    New-Item -Path $recoveryBackups -ItemType File | Out-Null
+    $failedBackup = ('Y' | & $resetCommand 2>&1) -join [Environment]::NewLine
+    if ($LASTEXITCODE -eq 0 -or $failedBackup -notmatch '未重置密码' -or $failedBackup -match '临时密码：') { throw 'Recovery must not reset the password when backups fail.' }
+    Remove-Item -LiteralPath $recoveryBackups
+    Start-Portable
+    $previousSession = Open-AdminSession
+    Stop-Portable
+    $recovery = ('Y' | & $resetCommand 2>&1) -join [Environment]::NewLine
+    $resetExit = $LASTEXITCODE
+    $temporaryPassword = [regex]::Match($recovery, '临时密码：([A-Za-z0-9]+)').Groups[1].Value
+    if ($resetExit -ne 0 -or !$temporaryPassword -or $recovery -notmatch '登录账号：warehouse-admin') { throw 'Packaged password recovery did not produce credentials.' }
+    $recoveryBackup = @(Get-ChildItem -LiteralPath $recoveryBackups -Filter '*.sqlite' -File)
+    if ($recoveryBackup.Count -ne 1) { throw 'Expected one pre-recovery backup.' }
+    $recoveryManifest = Get-Content -LiteralPath "$($recoveryBackup[0].FullName).json" -Raw | ConvertFrom-Json
+    if ($recoveryManifest.integrity -ne 'ok' -or $recoveryManifest.sha256 -ne (Get-FileHash -LiteralPath $recoveryBackup[0].FullName).Hash) { throw 'Recovery backup verification failed.' }
+    Start-Portable
+    $staleSession = Invoke-WebRequest -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $previousSession -SkipHttpErrorCheck
+    $oldLogin = Invoke-WebRequest -Uri "$baseUrl/api/login" -NoProxy -Method Post -ContentType 'application/json' -Headers @{ Origin = $baseUrl } -Body (@{username = 'warehouse-admin'; password = $password} | ConvertTo-Json) -SkipHttpErrorCheck
+    if ($staleSession.StatusCode -ne 401 -or $oldLogin.StatusCode -ne 401) { throw 'Recovery left the old password or session usable.' }
+    $password = $temporaryPassword
+    $session = Open-AdminSession
+    $recovered = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session
+    if ($recovered.transactionTotal -ne 2 -or ($recovered.materials | Where-Object id -eq $material.id).quantity -ne 5) { throw 'Password recovery changed inventory or history.' }
     $result = $true
-    Write-Output 'Verified Windows portable ZIP: startup, card binding, warehouse registration, deduplication, restart, backup and restore.'
+    Write-Output 'Verified Windows portable ZIP: startup, card binding, warehouse registration, deduplication, restart, backup and restore, and data-safe owner password recovery.'
 } finally {
     Stop-Portable
     $env:LOCALAPPDATA = $previousProfile
