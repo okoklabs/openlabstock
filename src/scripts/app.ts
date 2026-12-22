@@ -87,7 +87,9 @@ const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode =
 const $$ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => [...root.querySelectorAll<T>(selector)];
 const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character] ?? character);
 const initial = (name: string) => [...name.trim()][0] || '员';
-const formatNumber = (value: number) => new Intl.NumberFormat('zh-CN').format(value);
+const stockNumber = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 17 });
+const formatNumber = (value: number) => Math.abs(value) > 0 && Math.abs(value) < 1e-12
+  ? String(value) : stockNumber.format(value);
 const exportPrefix = () => (state?.settings.appName.trim() || 'OpenLabStock').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 50);
 const formatTime = (value: string | null) => {
   if (!value) return '尚未登录';
@@ -1626,10 +1628,8 @@ function openInventoryOperation(unit: InventoryUnit, balance: InventoryBalance |
   const quantity = $<HTMLInputElement>('#inventory-operation-quantity');
   if (quantity) {
     quantity.value = String(balance ? Math.min(1, balance.quantity) : 1);
-    if (isTeamWorkspace && balance) {
-      quantity.max = String(balance.quantity);
-      quantity.min = String(Math.min(0.000001, balance.quantity));
-    }
+    if (isTeamWorkspace && balance) quantity.max = String(balance.quantity);
+    else quantity.removeAttribute('max');
   }
   const status = $<HTMLSelectElement>('#inventory-operation-status');
   if (status && isTeamWorkspace) {
@@ -2506,7 +2506,6 @@ function consumeInventoryLink() {
   }
   if (material.active) scannedInventoryLink = { parameter: 'material', id: materialId };
   openTransactionForMaterial(material, 'out');
-  if (!isTeamWorkspace) toast(`已通过二维码打开“${material.name}”`);
 }
 
 function recordActionCell(actions: string[]) {
@@ -2921,9 +2920,7 @@ function openAuditDetail(item: AuditLog) {
 
 const stocktakeStatusLabel: Record<StocktakeStatus, string> = { open: '未完成', completed: '已完成', cancelled: '已取消' };
 const stocktakeStatusClass: Record<StocktakeStatus, string> = { open: 'ok', completed: 'ok', cancelled: 'archived' };
-const stocktakeNumber = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 17 });
-const formatStocktakeNumber = (value: number) => Math.abs(value) > 0 && Math.abs(value) < 1e-12
-  ? String(value) : stocktakeNumber.format(value);
+const formatStocktakeNumber = formatNumber;
 
 function updateStocktakeSummary(detail: StocktakeDetail) {
   const summary: Stocktake = { ...detail };
@@ -4399,6 +4396,20 @@ function createStockRequestId(): string {
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+// HTML min is inclusive. Zero is valid for a count or safety threshold, never for a movement.
+for (const id of ['material-quantity', 'inventory-operation-quantity', 'unit-quantity', 'correction-quantity']) {
+  const input = document.getElementById(id) as HTMLInputElement | null;
+  if (!input) continue;
+  input.form?.addEventListener('submit', (event) => {
+    if (input.disabled || input.valueAsNumber > 0) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    input.setCustomValidity('请输入大于 0 的数量');
+    input.reportValidity();
+    input.setCustomValidity('');
+  }, true);
 }
 
 $<HTMLFormElement>('[data-transaction-form]')?.addEventListener('submit', async (event) => {

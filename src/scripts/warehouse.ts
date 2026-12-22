@@ -314,6 +314,7 @@ function drawCart() {
     label.textContent = '数量';
     const quantity = document.createElement('input');
     quantity.type = 'number';
+    quantity.inputMode = 'decimal';
     quantity.min = '0';
     quantity.step = 'any';
     quantity.required = true;
