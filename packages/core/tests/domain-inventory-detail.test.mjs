@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   balancesForUnit,
+  inventoryOverview,
   inventorySummary,
   inventoryUnitDisplayLabel,
   inventoryUnitPayload,
@@ -36,6 +37,31 @@ test('inventory labels, status ordering, and unit balance selection are determin
     'status-a', 'status-b', 'status-inactive',
   ]);
   assert.deepEqual(balancesForUnit(store, 'unit-1'), [store.inventoryUnitBalances[0]]);
+});
+
+test('overview matches individual summaries and only alerts for visible, active, nonempty units', () => {
+  const store = emptyStore();
+  const now = Date.UTC(2026, 0, 1, 12);
+  store.materials = ['a', 'b', 'hidden', 'empty'].map((id) => ({ id, name: id, expiryWarningDays: 2, unit: '瓶' }));
+  store.inventoryStatuses = store.materials.map(({ id }) => ({ id, materialId: id, active: true, usable: true }));
+  const add = (id, materialId, expiryDate, active, quantities) => {
+    store.inventoryUnits.push({ id, materialId, expiryDate, active, label: id });
+    for (const quantity of quantities) {
+      store.inventoryUnitBalances.push({ inventoryUnitId: id, statusId: materialId, quantity, accessScope: 'shared' });
+    }
+  };
+  add('soon', 'a', '2026-01-03', true, [2, 3]);
+  add('no-date', 'a', '', true, [4]);
+  add('expired', 'b', '2025-12-31', true, [1]);
+  add('inactive', 'b', '2025-12-31', false, [100]);
+  add('hidden', 'hidden', '2025-12-31', true, [100]);
+  add('zero', 'a', '2025-12-31', true, []);
+  add('later', 'b', '2026-01-04', true, [2]);
+  const visible = store.materials.filter(({ id }) => id !== 'hidden');
+  const { summaries, expiryAlerts } = inventoryOverview(store, visible, now);
+  assert.deepEqual(summaries, new Map(visible.map(({ id }) => [id, inventorySummary(store, id, now)])));
+  assert.deepEqual(expiryAlerts.map(({ inventoryUnitId, quantity, status }) => [inventoryUnitId, quantity, status]),
+    [['expired', 1, 'expired'], ['soon', 5, 'expiring']]);
 });
 
 test('inventory summary counts only active units and separates usability, access, and expiry', () => {

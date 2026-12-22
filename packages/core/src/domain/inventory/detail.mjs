@@ -69,6 +69,46 @@ export function inventorySummary(store, materialId, nowMs = Date.now()) {
   };
 }
 
+// Index one read snapshot only. Detail and dashboard keep the same stock rules.
+export function inventoryOverview(store, materials, nowMs = Date.now()) {
+  const byMaterial = new Map(materials.map((material) => [material.id, {
+    materials: [material], inventoryStatuses: [], inventoryUnits: [], inventoryUnitBalances: [],
+  }]));
+  for (const status of store.inventoryStatuses) byMaterial.get(status.materialId)?.inventoryStatuses.push(status);
+  const byUnit = new Map();
+  for (const unit of store.inventoryUnits) {
+    const group = byMaterial.get(unit.materialId);
+    if (!group || !unit.active) continue;
+    group.inventoryUnits.push(unit);
+    byUnit.set(unit.id, group);
+  }
+  const totals = new Map();
+  for (const balance of store.inventoryUnitBalances) {
+    const id = balance.inventoryUnitId;
+    const group = byUnit.get(id);
+    if (!group) continue;
+    group.inventoryUnitBalances.push(balance);
+    totals.set(id, (totals.get(id) ?? 0) + balance.quantity);
+  }
+  const summaries = new Map();
+  for (const [id, group] of byMaterial) summaries.set(id, inventorySummary(group, id, nowMs));
+  const expiryAlerts = [];
+  for (const unit of store.inventoryUnits) {
+    const quantity = totals.get(unit.id);
+    if (!(quantity > 0) || !unit.expiryDate) continue;
+    const [material] = byUnit.get(unit.id).materials;
+    const expiry = inventoryExpiryInfo(unit.expiryDate, nowMs, material.expiryWarningDays);
+    if (expiry.status !== 'expiring' && expiry.status !== 'expired') continue;
+    expiryAlerts.push({
+      materialId: material.id, materialName: material.name, inventoryUnitId: unit.id,
+      inventoryUnitLabel: inventoryUnitDisplayLabel(unit), expiryDate: expiry.expiryDate,
+      status: expiry.status, daysRemaining: expiry.daysRemaining, quantity, unit: material.unit,
+    });
+  }
+  expiryAlerts.sort((left, right) => left.daysRemaining - right.daysRemaining);
+  return { summaries, expiryAlerts };
+}
+
 export function inventoryUnitPayload(store, unit, nowMs = Date.now()) {
   const material = store.materials.find((candidate) => candidate.id === unit.materialId);
   const expiryWarningDays = normalizeExpiryWarningDays(material?.expiryWarningDays);
