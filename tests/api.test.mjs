@@ -2262,6 +2262,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   const afterInventory = await request('/api/bootstrap', { session: admin });
   const afterInventoryTransactions = await request('/api/transactions', { session: admin });
   assert.equal(afterInventory.payload.transactions.length, 30);
+  assert.deepEqual(afterInventory.payload.transactions, afterInventoryTransactions.payload.transactions.slice(0, 30));
   assert.equal(afterInventory.payload.transactionTotal, afterInventoryTransactions.payload.total);
   assert.ok(afterInventoryTransactions.payload.total > afterInventory.payload.transactions.length);
   const filter = afterInventory.payload.materials.find((material) => material.name === '测试滤膜');
@@ -2276,6 +2277,9 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.ok(afterInventoryTransactions.payload.transactions.some((record) => record.note === 'Excel 导入期初库存' && record.sourceType === 'inventory_adjustment'));
   assert.equal(afterInventory.payload.materials.find((material) => material.id === singleStock.payload.material.id).quantity, 0);
   const concurrentExport = await request('/api/transactions?mode=export', { session: admin });
+  assert.deepEqual(afterInventory.payload.materialStats, concurrentExport.payload.materialStats);
+  assert.deepEqual(afterInventory.payload.inventorySummaries, concurrentExport.payload.inventorySummaries);
+  assert.equal(afterInventory.payload.materialStats.find((item) => item.materialId === correctedId).currentUnit.totalOut, 2);
   const singleStockLedger = concurrentExport.payload.transactions.filter((record) => record.materialId === singleStock.payload.material.id);
   assert.equal(singleStockLedger.reduce((quantity, record) => quantity + (record.type === 'in' ? record.quantity : -record.quantity), 0), 0);
   assert.equal(singleStockLedger.filter((record) => record.note === '并发竞争领用').length, 1);
@@ -2320,6 +2324,8 @@ test('完整的耗材、权限和成员管理流程', async () => {
     assert.equal(writeDuringBootstrap.response.status, 201, JSON.stringify(writeDuringBootstrap.payload));
     const snapshotMaterial = bootstrapDuringWrite.payload.materials.find((material) => material.id === bootstrapWriteMaterial.payload.material.id);
     const snapshotLedger = bootstrapDuringWrite.payload.transactions.filter((record) => record.materialId === bootstrapWriteMaterial.payload.material.id);
+    const stats = bootstrapDuringWrite.payload.materialStats.find((item) => item.materialId === snapshotMaterial.id).currentUnit;
+    assert.equal(stats.totalIn - stats.totalOut, snapshotMaterial.quantity);
     assert.equal(
       snapshotLedger.reduce((quantity, record) => quantity + (record.type === 'in' ? record.quantity : -record.quantity), 0),
       snapshotMaterial.quantity,

@@ -1,7 +1,9 @@
 import { effectiveMovements } from '../../packages/core/src/domain/inventory/activity.mjs';
 
 export function effectiveStockTransactions(transactions) {
-  return Array.from(effectiveMovements(transactions), ({ record, remaining }) => ({ ...record, effectiveQuantity: remaining }));
+  // Consumers read effectiveQuantity ?? quantity. Only partial corrections need an override.
+  return Array.from(effectiveMovements(transactions), ({ record, remaining }) =>
+    remaining === record.quantity ? record : { ...record, effectiveQuantity: remaining });
 }
 
 export function materialTransactionStats(materials, transactions) {
