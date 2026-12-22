@@ -156,7 +156,17 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
   .confirm-actions { flex-wrap: nowrap; }
 }
 .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-block: 1rem; }
-.member-select { margin-top: 1rem; }
+.member-picker { margin-top: 1rem; }
+.member-search-field { position: relative; }
+.member-search-field svg { position: absolute; inset: 50% auto auto .7rem; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.member-search-field input:not([type="radio"]) { padding-inline-start: 2.25rem; }
+.member-search-field input::placeholder { color: var(--muted); font-weight: 400; }
+#member-matches { margin-top: .45rem; }
+#member-results { max-block-size: 15rem; overflow-y: auto; margin: 0 -.25rem; padding: .3rem .25rem; }
+#member-results button { display: grid; gap: .1rem; }
+#member-results button[aria-current="true"] { border-color: var(--accent); color: var(--accent); }
+#member-results small, #selected-member-account { color: var(--muted); font-size: .875rem; font-weight: 400; }
+#member-selection { padding: .55rem .7rem; margin-top: .65rem; border-radius: .5rem; background: #e7f3ef; overflow-wrap: anywhere; }
 .credential-section { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 1.2rem; }
 .credential-section h3 { font-size: 1.1rem; }
 .credential-section form { margin-top: .75rem; }

@@ -5,6 +5,11 @@ on:
     tags:
       - '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-r[1-9]*'
   workflow_dispatch:
+    inputs:
+      rehearse_exact_upgrade:
+        description: 'Validate the previous published installer against the existing candidate artifact'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,8 +19,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  exact-windows-upgrade-rehearsal:
+    if: github.repository == 'okoklabs/openlabstock' && github.event_name == 'workflow_dispatch' && inputs.rehearse_exact_upgrade
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the exact candidate smoke-test script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 6c7c02a47b58e0e2e2ae9b56ff53429326a2f6c3
+          persist-credentials: false
+      - name: Download the already-tested installer from its CI run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50937124838
+          name: windows-installer
+          path: rehearsal/candidate
+      - name: Download the previous published installer and verify both binaries
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previous = 'OpenLabStock-Setup-windows-x64-20261221-r1.exe'
+          $candidate = 'OpenLabStock-Setup-windows-x64-20261222-r1.exe'
+          gh release download 20261221-r1 --repo $env:GITHUB_REPOSITORY --dir rehearsal/previous --pattern $previous --pattern "$previous.sha256"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the previous published installer.' }
+          if ((Get-FileHash -LiteralPath "rehearsal/previous/$previous").Hash -ne 'd52dc42390514302eaad61c146996ea730023036f190d17a5a40425d3f88e447') {
+            throw 'Previous installer does not match the published SHA-256.'
+          }
+          if ((Get-FileHash -LiteralPath "rehearsal/candidate/$candidate").Hash -ne '0cfffc6621e16654afd398480f1e15596b1196bbfa463610fdd1dcbe43728d87') {
+            throw 'Candidate installer does not match run 50937124838.'
+          }
+      - name: Upgrade an installation from the previous published release
+        shell: pwsh
+        run: |
+          ./deploy/windows/installer/smoke.ps1 `
+            -Installer 'rehearsal/candidate/OpenLabStock-Setup-windows-x64-20261222-r1.exe' `
+            -PreviousInstaller 'rehearsal/previous/OpenLabStock-Setup-windows-x64-20261221-r1.exe'
+
   build:
-    if: github.repository == 'okoklabs/openlabstock'
+    if: github.repository == 'okoklabs/openlabstock' && !inputs.rehearse_exact_upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:

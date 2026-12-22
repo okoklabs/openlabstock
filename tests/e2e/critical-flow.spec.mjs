@@ -65,6 +65,11 @@ async function readBootstrap(page) {
   });
 }
 
+async function selectWarehouseMember(page, username) {
+  await page.getByRole('searchbox', { name: '查找成员' }).fill(username);
+  await page.locator('#member-results').getByText(username, { exact: true }).click();
+}
+
 test.beforeAll(async () => {
   demoApp = await startApp();
   baseUrl = demoApp.url;
@@ -348,7 +353,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 1024, height: 600 });
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
   expect(owner.ok()).toBeTruthy();
-  const status = { enabled: true, connection: 'unreachable', pending: 2, conflict: 0, applied: 0, voided: 0 };
+  const status = { enabled: true, connection: 'unreachable', pending: 2, conflict: 0, applied: 0, voided: 0, inventoryUnitSync: false };
   const materialName = '超长耗材名称'.repeat(16);
   const reason = '成员的课题组已变更，请核对原登记。';
   const operationId = '17c8971b-caf2-4d27-a0a8-d9843e91477d';
@@ -362,6 +367,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await page.goto(`${baseUrl}/warehouse/`);
   const indicator = page.locator('#sync-indicator');
   await expect(indicator).toHaveText('暂时连不上服务器 · 待同步 2 笔');
+  await expect(page.locator('#inventory-sync-scope')).toContainText('按批次、单件或格位管理的物品，请在库存服务器上登记');
   Object.assign(status, { connection: 'online', pending: 1, conflict: 1, applied: 1 });
   await page.reload();
   await expect(indicator).toHaveText('服务器已连接 · 待同步 1 笔 · 需管理员核对 1 笔');
@@ -382,6 +388,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   const panel = await openWarehouseSync(page, testInfo);
   await expect(panel).toContainText('服务器拒绝连接，已暂停');
   await expect(panel).toContainText('核对登记机配对信息');
+  await expect(panel).toContainText('只同步按总数量登记的耗材');
   await panel.screenshot({ path: testInfo.outputPath('sync-paused.png') });
   await panel.getByRole('button', { name: '测试连接' }).click();
   await expect(panel).toContainText('约 18 秒后自动重试');
@@ -427,14 +434,21 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   const testConnection = warehouseSettings.getByRole('button', { name: '测试连接' });
   await expect(testConnection).toBeVisible();
   await expect(warehouseSettings.getByRole('button', { name: '连接并初始化' })).toHaveCount(0);
+  let inventoryUnitSync;
   await page.route('**/api/warehouse-sync/settings', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     expect(route.request().postDataJSON().action).toBe('test');
-    await route.fulfill({ json: { origin: 'https://inventory.example.org', materials: 4, members: 6 } });
+    await route.fulfill({ json: { origin: 'https://inventory.example.org', materials: 4, members: 6, inventoryUnitSync } });
   });
   await warehouseSettings.getByLabel('配对码').fill('OLS1.test-pairing-code');
   await testConnection.click();
   await expect(warehouseSettings.getByRole('status')).toContainText('测试通过，尚未初始化 · 4 项耗材 · 6 位成员');
+  await expect(warehouseSettings.locator('[data-sync-scope]')).toContainText('服务器未说明是否同步库存单元');
+  inventoryUnitSync = false;
+  await warehouseSettings.getByLabel('配对码').fill('OLS1.other-test-pairing-code');
+  await expect(warehouseSettings.locator('[data-sync-scope]')).toBeHidden();
+  await testConnection.click();
+  await expect(warehouseSettings.locator('[data-sync-scope]')).toContainText('只同步按总数量登记的耗材');
   if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
     const image = testInfo.outputPath('warehouse-standalone-settings.png');
     await page.screenshot({ path: image });
@@ -459,7 +473,7 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   const member = directory.members.find((entry) => entry.username === 'student');
   const material = before.materials.find((entry) => entry.trackingMode === 'quantity' && entry.quantity > 2);
   await page.goto(`${baseUrl}/warehouse/?setup=1`);
-  await page.getByLabel('成员', { exact: true }).selectOption(member.id);
+  await selectWarehouseMember(page, member.username);
   await expect(purpose).toBeHidden();
   await page.getByRole('button', { name: '发放或补发' }).click();
   await expect(page.locator('#issued-code')).toHaveText(/^OLS1[A-F0-9]{32}$/);
@@ -545,7 +559,7 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   const material = before.materials.find((entry) => entry.trackingMode === 'quantity' && entry.quantity > 2);
   await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
   await page.goto(`${baseUrl}/warehouse/?setup=1`);
-  await page.getByLabel('成员', { exact: true }).selectOption(member.id);
+  await selectWarehouseMember(page, member.username);
   const cardField = page.getByLabel('读取卡号');
   await cardField.focus();
   await page.keyboard.type(memberCard);
@@ -989,10 +1003,85 @@ test('普通成员打开系统设置时只显示个人账号面板', async ({ pa
   await expect(dialog.locator('[data-settings-back]')).toBeHidden();
   await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', true);
   await expect(page.locator('[data-open-warehouse-sync]')).toHaveJSProperty('hidden', true);
+  await expect(page.locator('[data-manage-warehouse-badges]')).toHaveJSProperty('hidden', true);
   const maintenance = await page.request.get(`${baseUrl}/api/admin/maintenance-status`);
   expect(maintenance.status()).toBe(403);
 });
 
+
+test('个人码与卡片可找同名成员，换人后不会显示上一位的二维码或卡号', async ({ page }, testInfo) => {
+  const base = await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  expect(base.ok()).toBeTruthy();
+  const { groups } = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  const name = '王明';
+  for (const username of ['card_fixture_a', 'card_fixture_b']) {
+    const created = await page.request.post(baseUrl + '/api/users', {
+      headers: { Origin: baseUrl },
+      data: { username, name, password: 'warehouse-fixture-password', role: 'member', groupId: groups[0].id },
+    });
+    expect(created.ok()).toBeTruthy();
+  }
+  await page.goto(baseUrl + '/?view=members');
+  const members = page.locator('[data-view="members"]');
+  await expect(members.getByRole('heading', { name: '成员管理' })).toBeVisible();
+  await members.getByRole('link', { name: '个人码与卡片' }).click();
+  const search = page.getByRole('searchbox', { name: '查找成员' });
+  const selected = page.locator('#member-selection');
+  const choices = page.locator('#member-results button');
+  const issue = page.getByRole('button', { name: '发放或补发' });
+  await expect(search).toBeVisible();
+  await expect(issue).toBeHidden();
+  await search.fill('王明');
+  await expect(page.locator('#member-count')).toHaveText('2 位匹配成员');
+  await search.press('ArrowDown');
+  await expect(choices.nth(0)).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(choices.nth(1)).toBeFocused();
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) await page.screenshot({ path: testInfo.outputPath('warehouse-member-search.png') });
+  await page.keyboard.press('Enter');
+  await expect(selected).toContainText('账号：card_fixture_b');
+  const card = page.getByLabel('读取卡号');
+  await card.fill('00001847');
+  await issue.click();
+  await expect(page.locator('#issued')).toBeVisible();
+  await search.fill('no-such-member');
+  await expect(page.locator('#member-empty')).toHaveText('没有匹配的成员。试试其他姓名或账号。');
+  await expect(page.locator('#issued-code')).toBeEmpty();
+  await expect(card).toHaveValue('');
+  await expect(issue).toBeHidden();
+
+  await search.fill('CARD_FIXTURE_A');
+  await expect(choices).toHaveCount(1);
+  await choices.first().click();
+  await expect(selected).toContainText('账号：card_fixture_a');
+  const allowReply = Promise.withResolvers();
+  const badgeRequest = Promise.withResolvers();
+  await page.route('**/api/warehouse/badge', async (route) => {
+    try {
+      const response = await route.fetch();
+      badgeRequest.resolve(response.status());
+      await allowReply.promise;
+      await route.fulfill({ response });
+    } catch (error) {
+      badgeRequest.reject(error);
+      await route.abort();
+    }
+  });
+  try {
+    await issue.click();
+    expect(await badgeRequest.promise).toBe(200);
+    await selectWarehouseMember(page, 'card_fixture_b');
+    await expect(selected).toContainText('账号：card_fixture_b');
+  } finally {
+    allowReply.resolve();
+  }
+  await expect(page.locator('#notice')).toContainText('当前已切换成员，未显示该二维码');
+  await expect(page.locator('#issued-code')).toBeEmpty();
+  await expect(card).toHaveValue('');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  await page.getByRole('link', { name: '前往成员管理' }).click();
+  await expect(members.getByRole('button', { name: '添加成员' })).toBeVisible();
+});
 
 test('密码更新后清空旧会话并引导成员重新登录', async ({ page }, testInfo) => {
   await page.goto(baseUrl);

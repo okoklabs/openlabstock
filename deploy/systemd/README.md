@@ -120,6 +120,15 @@ sudo bash deploy/systemd/install-openlabstock.sh \
 
 首次安装会自动生成稳定的 `INSTANCE_ID`，供未来实例管理和健康观测区分不同部署；也可以显式指定，例如 `--instance-id lab-a-prod`。更新和回滚不会改变已有实例标识。需要在同一 VPS 运行多个实例时，使用上一节的实例专属参数，不要复用默认目录、端口或服务名。
 
+首次安装若指定 `--public-health-url`，本机和公网健康接口都必须返回安装包的版本与发布来源。旧服务或普通网页即使返回 HTTP 200，也不会误报成功。检查失败时保留已安装服务和数据库，修正服务或反向代理后重查，不要重新安装：
+
+```bash
+sudo env OPENLABSTOCK_PUBLIC_HEALTH_URL=https://lab.example.org/api/health \
+  /usr/local/sbin/openlabstock-update check-health
+```
+
+服务器管理员可从实例的环境文件取回尚未更换的初始密码。自定义实例要使用自己的更新入口。
+
 ## 更新
 
 ```bash
@@ -132,7 +141,7 @@ sudo bash /opt/openlabstock/deploy/systemd/update-openlabstock.sh \
 
 备份、解包、切换或健康检查任一步失败时，脚本会自动恢复上一程序目录，重启服务，并将失败目录保留为 `*-failed-*` 供排查。失败不会删除数据库或旧版本。
 
-`OPENLABSTOCK_PUBLIC_HEALTH_URL` 可选。设置后本地检查通过还会额外检查公网 HTTPS 健康地址。
+`OPENLABSTOCK_PUBLIC_HEALTH_URL` 可选，指向本站的公网 HTTPS `/api/health`。设置后，本机和公网都必须返回 `ok: true` 与目标版本。如果程序包包含源码提交，两个端点还必须返回该提交。公网返回 200 但由旧应用响应（或返回了普通网页）时，不会误报更新成功；达到等待上限后将按上述流程回滚。`status` 也会区分本机和公网失败，并以非零退出。
 
 ## 独立备份
 

@@ -361,6 +361,41 @@ function Find-LatestRelease {
   return $candidates | Sort-Object ReleaseDate, Revision, SourcePriority -Descending | Select-Object -First 1
 }
 
+function Get-VerifiedUpdateArchive([string]$ArchivePath, [string]$ManifestPath) {
+  $archiveName = Split-Path -Leaf $ArchivePath
+  $manifestName = Split-Path -Leaf $ManifestPath
+  if ($archiveName -cnotmatch '^OpenLabStock-production-\d{8}-r[1-9]\d*\.tar\.gz$') {
+    throw '生产包名称必须符合 OpenLabStock-production-YYYYMMDD-rN.tar.gz。'
+  }
+  if ($manifestName -cne ($archiveName -replace '\.tar\.gz$', '.manifest.txt')) {
+    throw '发布清单名称必须与生产包版本一致。'
+  }
+  # Read the same manifest bytes for validation and the upload digest.
+  $manifestBytes = [IO.File]::ReadAllBytes($ManifestPath)
+  $manifestLines = [Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xfeff) -split '\r?\n'
+  $archiveLines = @($manifestLines | Where-Object { $_ -clike 'archive:*' })
+  $shaLines = @($manifestLines | Where-Object { $_ -clike 'sha256:*' })
+  if ($archiveLines.Count -ne 1 -or $archiveLines[0] -cne "archive: $archiveName") {
+    throw '发布清单的 archive 必须唯一且与生产包文件名一致。'
+  }
+  if ($shaLines.Count -ne 1 -or $shaLines[0] -cnotmatch '^sha256: ([a-fA-F0-9]{64})$') {
+    throw '发布清单必须包含唯一且有效的 sha256。'
+  }
+  $expectedSha256 = $shaLines[0].Substring('sha256: '.Length)
+  $archiveSha256 = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash
+  if ($archiveSha256 -ne $expectedSha256) {
+    throw '本机生产包的 SHA-256 与发布清单不一致，未上传。'
+  }
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  try {
+    $manifestSha256 = [BitConverter]::ToString($sha256.ComputeHash($manifestBytes)).Replace('-', '')
+  } finally {
+    $sha256.Dispose()
+  }
+  return @{ ArchiveName = $archiveName; ManifestName = $manifestName;
+    ArchiveSha256 = $archiveSha256.ToLowerInvariant(); ManifestSha256 = $manifestSha256.ToLowerInvariant() }
+}
+
 function Invoke-Update($Config) {
   $archiveInput = Read-Host '生产包路径（直接回车=使用本机最新版本；输入 BUILD=升版并重新构建）'
   $manifestInput = ''
@@ -393,10 +428,9 @@ function Invoke-Update($Config) {
       $manifestInput = (Resolve-Path -LiteralPath $manifestInput -ErrorAction Stop).Path
     }
   }
-  $archiveName = Split-Path -Leaf $archiveInput
-  $manifestName = Split-Path -Leaf $manifestInput
-  if ($archiveName -notmatch '^OpenLabStock-production-\d{8}-r\d+\.tar\.gz$') { Stop-WithMessage '生产包名称必须符合 OpenLabStock-production-YYYYMMDD-rN.tar.gz。' }
-  if ($manifestName -notmatch '^OpenLabStock-production-\d{8}-r\d+\.manifest\.txt$') { Stop-WithMessage '发布清单名称必须与生产包版本一致。' }
+  $verified = Get-VerifiedUpdateArchive $archiveInput $manifestInput
+  $archiveName = $verified.ArchiveName
+  $manifestName = $verified.ManifestName
   $id = [Guid]::NewGuid().ToString('N')
   $remoteDirectory = "/tmp/openlabstock-update-$id"
   $sshSession = New-SshSession ([int]$Config.port)
@@ -426,6 +460,9 @@ function Invoke-Update($Config) {
     $script = @"
 set -euo pipefail
 test "`$(id -u)" -eq 0 || { echo '服务器更新必须由 root 执行。' >&2; exit 1; }
+printf '%s  %s\n' $(Quote-Bash $verified.ArchiveSha256) $(Quote-Bash "$remoteDirectory/$archiveName") \
+  $(Quote-Bash $verified.ManifestSha256) $(Quote-Bash "$remoteDirectory/$manifestName") \
+  | sha256sum --check --status || { echo '服务器收到的生产包或清单摘要不符，未开始更新。' >&2; exit 1; }
 export OPENLABSTOCK_APP_DIR=$(Quote-Bash $Config.appDir)
 export OPENLABSTOCK_SERVICE_NAME=$(Quote-Bash $Config.serviceName)
 export OPENLABSTOCK_DATA_DIR=$(Quote-Bash $Config.dataDir)

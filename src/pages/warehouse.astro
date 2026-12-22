@@ -1,5 +1,5 @@
 ---
-import { ArrowDownToLine, ArrowUpFromLine, ScanLine } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, ScanLine, Search } from 'lucide-react';
 import '../styles/warehouse.css';
 ---
 <!doctype html>
@@ -25,6 +25,7 @@ import '../styles/warehouse.css';
         <div class="warehouse-purpose">
           <p>供成员在仓库共用电脑上轮流登记出入库。记录保存在本机，断网也能登记。</p>
           <p>用手机或个人电脑？请到<a href="/">工作台</a>直接入库或领用。</p>
+          <p id="inventory-sync-scope" hidden></p>
         </div>
       </div>
       <p id="notice" class="notice" role="status" aria-live="polite"></p>
@@ -125,7 +126,20 @@ import '../styles/warehouse.css';
 
       <section id="setup" aria-labelledby="setup-title" hidden>
         <div class="cart-heading"><h2 id="setup-title">个人码与卡片</h2><a href="/warehouse/">打开登记终端</a></div>
-        <div class="input-label member-select"><label for="member-select">成员</label><select id="member-select" required></select></div>
+        <div class="member-picker">
+          <div class="input-label">
+            <label for="member-search">查找成员</label>
+            <div class="member-search-field"><Search size={18} aria-hidden="true" /><input id="member-search" type="search" placeholder="输入姓名或账号" maxlength="120" autocomplete="off" aria-controls="member-results" /></div>
+          </div>
+          <details id="member-matches" hidden>
+            <summary><span id="member-count" role="status"></span></summary>
+            <ul id="member-results" class="item-results" aria-label="可选择的成员"></ul>
+          </details>
+          <p id="member-empty" class="hint" role="status" hidden></p>
+          <p class="hint"><span id="member-source"></span> <a href="/?view=members">前往成员管理</a></p>
+          <p id="member-selection" tabindex="-1" hidden>已选： <strong id="selected-member-name"></strong> <span id="selected-member-account"></span></p>
+        </div>
+        <div id="member-credentials" hidden>
         <div class="credential-section">
         <h3>已有校园卡 / NFC 卡</h3>
         <p id="card-status" class="hint" aria-live="polite">先选择成员。</p>
@@ -145,6 +159,7 @@ import '../styles/warehouse.css';
           <canvas id="badge-qr" role="img" aria-label="成员个人二维码"></canvas>
           <p><code id="issued-code"></code></p>
           <button id="hide-badge" type="button">隐藏个人码</button>
+        </div>
         </div>
         </div>
       </section>
