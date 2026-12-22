@@ -19,6 +19,7 @@ import { executeQuantityRegistration } from './packages/core/src/application/inv
 import { createStockCorrection, executeQuantityCorrection, parseStockCorrection } from './packages/core/src/application/inventory/stock-correction.mjs';
 import { monthlyActivity, recentlyUsedMaterialIds } from './packages/core/src/domain/inventory/activity.mjs';
 import { addQuantity, planQuantityMovement } from './packages/core/src/domain/inventory/quantity.mjs';
+import { needsStockAlert } from './packages/core/src/domain/inventory/stock-alert.mjs';
 import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
 import { readTransactionsResponse } from './src/server/transaction-read.mjs';
 import { stocktakeResponse } from './src/server/stocktake-api.mjs';
@@ -1416,8 +1417,7 @@ function formatBootstrap(store, user, observedAtMs, history) {
   const transactionTotal = history
     ? (allRecords ? history.transactions.length : history.transactions.filter(visible).length)
     : transactions.length;
-  const lowStockMaterials = materials.filter((material) =>
-    material.active && material.availableQuantity <= material.safetyStock);
+  const lowStockMaterials = materials.filter(needsStockAlert);
   const outOfStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity <= 0);
   const positiveLowStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity > 0);
   const dashboardStockMaterials = [

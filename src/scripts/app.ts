@@ -1,5 +1,6 @@
 import { stocktakeQuantitiesEqual } from '../../packages/core/src/application/inventory/stocktake.mjs';
 import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { compareStockAlerts, needsStockAlert } from '../../packages/core/src/domain/inventory/stock-alert.mjs';
 import { detectMobileKeyboard, measureMobileViewport } from './mobile-viewport.mjs';
 import { buildRecordPageUrl, createRecordPageState, DEFAULT_RECORD_PAGE_SIZE, recordRangeStart } from './record-page.mjs';
 import { terminalStateConfirmation } from './inventory-operation.mjs';
@@ -792,7 +793,7 @@ document.addEventListener('pointerdown', (event) => {
 
 function stockStatus(material: Material) {
   if (!material.active) return 'archived';
-  return material.availableQuantity <= material.safetyStock ? 'low' : 'ok';
+  return needsStockAlert(material) ? 'low' : 'ok';
 }
 
 function materialExpiryStatus(material: Material): 'normal' | 'expiring' | 'expired' | 'none' {
@@ -807,8 +808,13 @@ function expiryDescription(expiry: ExpiryInfo) {
   return expiry.expiryDate ? `${expiry.expiryDate} 到期` : '未设置有效期';
 }
 
+function stockAlertLabel(material: Material) {
+  if (material.availableQuantity === 0) return '无可用库存';
+  return material.availableQuantity === material.safetyStock ? '已到安全线' : '低于安全线';
+}
+
 function lowStockMaterials() {
-  return state?.materials.filter((material) => stockStatus(material) === 'low').sort((a, b) => (a.availableQuantity / Math.max(1, a.safetyStock)) - (b.availableQuantity / Math.max(1, b.safetyStock))) ?? [];
+  return state?.materials.filter(needsStockAlert).sort(compareStockAlerts) ?? [];
 }
 
 function currentAlertPreferences(): AlertPreferences {
@@ -917,7 +923,7 @@ function renderMaterials() {
   if (lowSubtitle) lowSubtitle.textContent = lowMaterials.length ? `共 ${lowMaterials.length} 种耗材需要补货，列表可滚动查看` : '当前没有需要显示的补货预警';
   const lowBody = $('[data-low-stock-body]');
   if (lowBody) {
-    lowBody.innerHTML = lowMaterials.length ? lowMaterials.map((material) => `<tr><td><div class="stock-item"><span class="item-avatar">${escapeHtml(initial(material.name))}</span><span><strong>${escapeHtml(material.name)}</strong><span>${escapeHtml(material.category)}${material.spec ? ` · ${escapeHtml(material.spec)}` : ''}</span></span></div></td><td class="stock-number stock-low">${formatNumber(material.availableQuantity)} ${escapeHtml(material.unit)}</td><td>${formatNumber(material.safetyStock)} ${escapeHtml(material.unit)}</td><td><span class="status-chip low">${material.availableQuantity === 0 ? '开放库存耗尽' : '低于安全线'}</span></td></tr>`).join('') : '<tr><td colspan="4" class="empty-note">当前没有需要显示的补货预警</td></tr>';
+    lowBody.innerHTML = lowMaterials.length ? lowMaterials.map((material) => `<tr><td><div class="stock-item"><span class="item-avatar">${escapeHtml(initial(material.name))}</span><span><strong>${escapeHtml(material.name)}</strong><span>${escapeHtml(material.category)}${material.spec ? ` · ${escapeHtml(material.spec)}` : ''}</span></span></div></td><td class="stock-number stock-low">${formatNumber(material.availableQuantity)} ${escapeHtml(material.unit)}</td><td>${formatNumber(material.safetyStock)} ${escapeHtml(material.unit)}</td><td><span class="status-chip low">${stockAlertLabel(material)}</span></td></tr>`).join('') : '<tr><td colspan="4" class="empty-note">当前没有需要显示的补货预警</td></tr>';
   }
 
   renderMaterialOptions();
@@ -3300,7 +3306,7 @@ function renderNotifications() {
   if (sidebarNote) sidebarNote.textContent = warningMaterialIds.size ? `${warningMaterialIds.size} 个品类需要关注库存或有效期。` : '库存与有效期均无预警。';
   const list = $('[data-notification-list]');
   if (!list) return;
-  const lowItems = lowMaterials.map((material) => `<div class="notification-item"><span>${escapeHtml(initial(material.name))}</span><div><strong>${escapeHtml(material.name)}</strong><small>低于安全库存 ${formatNumber(material.safetyStock)} ${escapeHtml(material.unit)}</small></div><b>${formatNumber(material.availableQuantity)} ${escapeHtml(material.unit)}</b></div>`);
+  const lowItems = lowMaterials.map((material) => `<div class="notification-item"><span>${escapeHtml(initial(material.name))}</span><div><strong>${escapeHtml(material.name)}</strong><small>${stockAlertLabel(material)} · 安全库存 ${formatNumber(material.safetyStock)} ${escapeHtml(material.unit)}</small></div><b>${formatNumber(material.availableQuantity)} ${escapeHtml(material.unit)}</b></div>`);
   const expiryItems = expiryAlerts.map((alert) => `<div class="notification-item expiry-${escapeHtml(alert.status)}"><span>${escapeHtml(initial(alert.materialName))}</span><div><strong>${escapeHtml(alert.materialName)} · ${escapeHtml(alert.inventoryUnitLabel)}</strong><small>${escapeHtml(alert.status === 'expired' ? '已过期，请处置' : `即将到期 · ${alert.expiryDate}（剩 ${alert.daysRemaining} 天）`)}</small></div><b>${formatNumber(alert.quantity)} ${escapeHtml(alert.unit)}</b></div>`);
   list.innerHTML = [...expiryItems, ...lowItems].join('') || '<div class="empty-note">当前没有库存或有效期预警</div>';
 }
@@ -6587,7 +6593,7 @@ $<HTMLButtonElement>('[data-download-inventory]')?.addEventListener('click', asy
     if (!currentSnapshot) return;
     const XLSX = await loadXlsx();
     const operationalMaterials = currentSnapshot.materials.filter((material) => material.active);
-    const lowStock = operationalMaterials.filter((material) => material.availableQuantity <= material.safetyStock);
+    const lowStock = operationalMaterials.filter(needsStockAlert);
     const importableMaterials = operationalMaterials.filter((material) => material.trackingMode === 'quantity');
     const categories = [...new Set(operationalMaterials.map((material) => material.category))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
     const statsByMaterial = new Map(currentSnapshot.materialStats.map((item) => [item.materialId, item]));
@@ -6619,7 +6625,7 @@ $<HTMLButtonElement>('[data-download-inventory]')?.addEventListener('click', asy
       ['分类', '耗材品类', '库存预警'],
       ...categories.map((category) => {
         const materials = operationalMaterials.filter((material) => material.category === category);
-        return [category, materials.length, materials.filter((material) => material.availableQuantity <= material.safetyStock).length];
+        return [category, materials.length, materials.filter(needsStockAlert).length];
       }),
     ]);
     categoryStats['!cols'] = [{ wch: 24 }, { wch: 12 }, { wch: 12 }];
@@ -6675,7 +6681,7 @@ $<HTMLButtonElement>('[data-download-inventory]')?.addEventListener('click', asy
           material.expiryWarningDays,
           material.trackingMode === 'quantity' ? '普通数量' : material.trackingMode === 'stateful' ? '按状态统计' : '按库存单元追踪',
           material.active ? '使用中' : '已归档',
-          material.active ? (material.availableQuantity <= material.safetyStock ? '库存预警' : '库存正常') : '不参与日常库存',
+          material.active ? (needsStockAlert(material) ? '库存预警' : '库存正常') : '不参与日常库存',
           material.trackingMode === 'quantity' ? '未启用批次有效期' : summary?.expired ? '有过期批次' : summary?.expiring ? '有临期批次' : '无临期或过期库存',
           summary?.expired ?? 0,
           summary?.expiring ?? 0,
