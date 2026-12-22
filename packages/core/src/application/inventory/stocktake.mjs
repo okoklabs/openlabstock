@@ -2,7 +2,11 @@ import { addQuantity } from '../../domain/inventory/quantity.mjs';
 
 export function stocktakeQuantitiesEqual(scopeType, left, right) {
   if (left == null || right == null) return false;
-  return scopeType === 'inventory_unit' ? Math.abs(left - right) <= 1e-9 : left === right;
+  if (left === right) return true;
+  if (scopeType !== 'inventory_unit') return false;
+  // Match SQLite's stocktake summary. Never round a nonzero balance down to zero.
+  const tolerance = Math.min(1e-9, Number.EPSILON * Math.max(Math.abs(left), Math.abs(right)));
+  return Math.abs(left - right) <= tolerance;
 }
 
 export function stocktakeDiffers(item, counted = item.countedQuantity) {

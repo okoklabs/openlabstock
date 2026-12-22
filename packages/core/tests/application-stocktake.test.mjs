@@ -6,6 +6,8 @@ test('ordinary stocktakes compare exactly; tracked balances tolerate summation n
   assert.equal(stocktakeQuantitiesEqual('material', 1, 1.0000000001), false);
   assert.equal(stocktakeQuantitiesEqual('inventory_unit', 0.1 + 0.2, 0.3), true);
   assert.equal(stocktakeQuantitiesEqual('inventory_unit', 1, 1.000001), false);
+  assert.equal(stocktakeQuantitiesEqual('inventory_unit', 1, 1.0000000001), false);
+  assert.equal(stocktakeQuantitiesEqual('inventory_unit', 0, 1e-13), false);
   assert.equal(stocktakeQuantitiesEqual('material', null, null), false);
   assert.equal(stocktakeQuantitiesEqual('inventory_unit', null, 0), false);
 });

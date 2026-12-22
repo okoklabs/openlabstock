@@ -1023,12 +1023,18 @@ function balanceIdentity({ inventoryUnitId, statusId, accessScope, ownerUserId =
   return `${inventoryUnitId}|${statusId}|${accessScope}|${ownerUserId}|${positionCode}`;
 }
 
+function addUnitQuantity(current, delta) {
+  const next = addQuantity(current, delta);
+  if (next === null) throw Object.assign(new Error('库存单元数量无法精确记录，请检查数量和小数位数。'), { statusCode: 409 });
+  return next;
+}
+
 function upsertInventoryBalance(store, identity, delta) {
   const index = store.inventoryUnitBalances.findIndex((balance) => balanceIdentity(balance) === balanceIdentity(identity));
   const current = index >= 0 ? store.inventoryUnitBalances[index].quantity : 0;
-  const next = current + delta;
-  if (next < -1e-9) throw Object.assign(new Error(`库存单元数量不足，当前仅 ${current}`), { statusCode: 409 });
-  if (next <= 1e-9) {
+  const next = addUnitQuantity(current, delta);
+  if (next < 0) throw Object.assign(new Error(`库存单元数量不足，当前仅 ${current}`), { statusCode: 409 });
+  if (next === 0) {
     if (index >= 0) store.inventoryUnitBalances.splice(index, 1);
     return 0;
   }
@@ -1092,11 +1098,11 @@ function normalizedPositionCode(value) {
 function assertPositionBalance(store, identity, quantity, { ignoreIdentity = null } = {}) {
   const positionCode = String(identity.positionCode ?? '').trim();
   if (!positionCode) return;
-  if (Math.abs(Number(quantity) - 1) > 1e-9) {
+  if (Number(quantity) !== 1) {
     throw Object.assign(new Error('填写位置编号时，每个位置的数量必须为 1'), { statusCode: 400 });
   }
   const conflict = store.inventoryUnitBalances.find((balance) => {
-    if (balance.inventoryUnitId !== identity.inventoryUnitId || balance.positionCode !== positionCode || balance.quantity <= 1e-9) return false;
+    if (balance.inventoryUnitId !== identity.inventoryUnitId || balance.positionCode !== positionCode || balance.quantity <= 0) return false;
     return !ignoreIdentity || balanceIdentity(balance) !== balanceIdentity(ignoreIdentity);
   });
   if (conflict) {
@@ -1116,7 +1122,7 @@ function inventoryAnomaliesForStore(store, { materialId = '' } = {}) {
   for (const balance of store.inventoryUnitBalances) {
     const unit = unitById.get(balance.inventoryUnitId);
     const positionCode = String(balance.positionCode ?? '').trim();
-    if (!unit || !positionCode || balance.quantity <= 1e-9) continue;
+    if (!unit || !positionCode || balance.quantity <= 0) continue;
     const key = `${unit.id}|${positionCode}`;
     const group = groups.get(key) ?? { unit, positionCode, balances: [] };
     group.balances.push(balance);
@@ -1125,7 +1131,7 @@ function inventoryAnomaliesForStore(store, { materialId = '' } = {}) {
 
   const positionAnomalies = [...groups.values()].flatMap(({ unit, positionCode, balances }) => {
     const duplicate = balances.length > 1;
-    const invalidQuantities = balances.some((balance) => Math.abs(balance.quantity - 1) > 1e-9);
+    const invalidQuantities = balances.some((balance) => balance.quantity !== 1);
     if (!duplicate && !invalidQuantities) return [];
     const material = materialById.get(unit.materialId);
     return [{
@@ -1152,7 +1158,7 @@ function inventoryAnomaliesForStore(store, { materialId = '' } = {}) {
           positionCode,
           displayCode: inventoryUnitDisplayLabel(unit, positionCode),
           quantity: balance.quantity,
-          repairable: balance.quantity >= 1 - 1e-9 && Math.abs(balance.quantity - Math.round(balance.quantity)) <= 1e-9,
+          repairable: balance.quantity >= 1 && Number.isSafeInteger(balance.quantity),
         };
       }).sort((left, right) => left.statusName.localeCompare(right.statusName, 'zh-CN')
         || left.ownerName.localeCompare(right.ownerName, 'zh-CN')),
@@ -1210,11 +1216,11 @@ function inventoryAnomaliesForStore(store, { materialId = '' } = {}) {
 }
 
 function totalForUnit(store, unitId) {
-  return balancesForUnit(store, unitId).reduce((sum, balance) => sum + balance.quantity, 0);
+  return balancesForUnit(store, unitId).reduce((sum, balance) => addUnitQuantity(sum, balance.quantity), 0);
 }
 
 function assertUnitCapacity(store, unit, delta) {
-  if (unit.capacity > 0 && totalForUnit(store, unit.id) + delta > unit.capacity + 1e-9) {
+  if (unit.capacity > 0 && addUnitQuantity(totalForUnit(store, unit.id), delta) > unit.capacity) {
     throw Object.assign(new Error(`操作后数量将超过库存单元容量 ${unit.capacity}`), { statusCode: 409 });
   }
 }
@@ -1587,7 +1593,7 @@ async function registerInventoryUnit(response, store, user, unitId, input) {
     if (['use', 'out'].includes(operation) && expiry.status === 'expired') {
       return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit, fromPositionCode)}”已于 ${expiry.expiryDate} 过期，不能继续使用或出库；请先登记处置或选择其他批次` });
     }
-    if (fromPositionCode && (Math.abs(sourceBalance.quantity - 1) > 1e-9 || Math.abs(quantity - sourceBalance.quantity) > 1e-9)) {
+    if (fromPositionCode && (sourceBalance.quantity !== 1 || quantity !== 1)) {
       return sendJson(response, 409, { error: '按位置追踪的库存必须是一件且整条登记；旧数据异常请联系系统管理员处理' });
     }
     const firstUseStatus = operation === 'use' && fromStatus.code === 'new'
@@ -1607,7 +1613,7 @@ async function registerInventoryUnit(response, store, user, unitId, input) {
       && ['use', 'state_change', 'access_change', 'position_change'].includes(operation);
     if (requiresContainerPosition) {
       if (!targetPositionCode) return sendJson(response, 400, { error: '操作盒内单件时必须填写唯一位置或单件编号，例如 2-2' });
-      if (Math.abs(quantity - 1) > 1e-9) return sendJson(response, 400, { error: '操作盒内具体位置时数量必须为 1' });
+      if (quantity !== 1) return sendJson(response, 400, { error: '操作盒内具体位置时数量必须为 1' });
     }
     if (fromPositionCode && operation !== 'position_change' && targetPositionCode !== fromPositionCode) {
       return sendJson(response, 400, { error: '当前操作不能同时调整格位，请单独选择“调整格位”' });
@@ -2543,12 +2549,12 @@ async function handleApi(request, response, url) {
       positionCode: fromPositionCode,
     };
     const sourceBalance = store.inventoryUnitBalances.find((balance) => balanceIdentity(balance) === balanceIdentity(fromIdentity));
-    if (!sourceBalance || sourceBalance.quantity < 1 - 1e-9 || Math.abs(sourceBalance.quantity - Math.round(sourceBalance.quantity)) > 1e-9) {
+    if (!sourceBalance || sourceBalance.quantity < 1 || !Number.isSafeInteger(sourceBalance.quantity)) {
       return sendJson(response, 409, { error: '异常明细已变化或数量不足，请刷新后重试' });
     }
     const positionBalances = balancesForUnit(store, unit.id)
-      .filter((balance) => balance.positionCode === fromPositionCode && balance.quantity > 1e-9);
-    if (positionBalances.length < 2 && Math.abs(sourceBalance.quantity - 1) <= 1e-9) {
+      .filter((balance) => balance.positionCode === fromPositionCode && balance.quantity > 0);
+    if (positionBalances.length < 2 && sourceBalance.quantity === 1) {
       return sendJson(response, 409, { error: '该位置异常已经处理，请刷新库存明细' });
     }
 
@@ -2646,13 +2652,13 @@ async function handleApi(request, response, url) {
       if (!canManageInventory(user) && status.terminal) return sendJson(response, 403, { error: '不可用状态只能由库存管理员直接入库' });
       const positionCode = normalizedPositionCode(raw?.positionCode);
       const identity = { inventoryUnitId: '', statusId: status.id, accessScope: access.accessScope, ownerUserId: access.ownerUserId, positionCode };
-      if (positionCode && Math.abs(quantity - 1) > 1e-9) return sendJson(response, 400, { error: '填写位置编号时，每个位置的数量必须为 1' });
+      if (positionCode && quantity !== 1) return sendJson(response, 400, { error: '填写位置编号时，每个位置的数量必须为 1' });
       if (positionCode && balances.some((balance) => balance.positionCode === positionCode)) return sendJson(response, 409, { error: `位置“${positionCode}”在当前库存单元中重复` });
       const existing = balances.find((balance) => balanceIdentity(balance) === balanceIdentity(identity));
-      if (existing) existing.quantity += quantity;
+      if (existing) existing.quantity = addUnitQuantity(existing.quantity, quantity);
       else balances.push({ ...identity, quantity, status, owner: access.owner });
     }
-    const totalQuantity = balances.reduce((sum, balance) => sum + balance.quantity, 0);
+    const totalQuantity = balances.reduce((sum, balance) => addUnitQuantity(sum, balance.quantity), 0);
     if (capacity > 0 && totalQuantity > capacity) return sendJson(response, 400, { error: '库存单元数量不能超过容量' });
     const occurredAt = occurredAtFromInput(input.occurredAt);
     const now = new Date().toISOString();
@@ -2773,13 +2779,13 @@ async function handleApi(request, response, url) {
       if (!unit || !status) return sendJson(response, 409, { error: '原库存单元或状态已不存在，不能自动更正' });
       const access = validateAccessSource(store, original.accessScope === 'user' ? 'user' : 'shared', original.ownerUserId);
       const identity = { inventoryUnitId: unit.id, statusId: status.id, accessScope: access.accessScope, ownerUserId: access.ownerUserId, positionCode: normalizedPositionCode(original.positionCode) };
+      if (original.positionCode && quantity !== original.quantity) return sendJson(response, 409, { error: '按位置追踪的单件只能整笔更正' });
       if (correctionType === 'out') {
         const source = store.inventoryUnitBalances.find((balance) => balanceIdentity(balance) === balanceIdentity(identity));
         if (!source || source.quantity < quantity) return sendJson(response, 409, { error: '原入库库存已被后续使用或变更，当前无法自动冲销，请联系系统管理员处理' });
         if (!canUseInventoryBalance(user, source) && user.role !== 'admin') return sendJson(response, 403, { error: '该库存现已属于其他成员自用，不能自动冲销' });
         upsertInventoryBalance(store, identity, -quantity);
       } else {
-        if (original.positionCode && Math.abs(quantity - original.quantity) > 1e-9) return sendJson(response, 409, { error: '按位置追踪的单件只能整笔更正' });
         if (identity.accessScope === 'user' && identity.ownerUserId !== user.id && user.role !== 'admin') {
           return sendJson(response, 403, { error: '只有系统管理员可以通过更正把库存补回其他成员名下' });
         }

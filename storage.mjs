@@ -1203,7 +1203,9 @@ const stocktakeSummarySql = `
       SUM(CASE WHEN stocktake_items.counted_quantity IS NOT NULL THEN 1 ELSE 0 END) AS counted_count,
       SUM(CASE WHEN stocktake_items.counted_quantity IS NOT NULL
         AND ABS(stocktake_items.counted_quantity - stocktake_items.expected_quantity) >
-          CASE WHEN stocktake_items.scope_type = 'inventory_unit' THEN 0.000000001 ELSE 0 END
+          CASE WHEN stocktake_items.scope_type = 'inventory_unit'
+            THEN MIN(1e-9, ${Number.EPSILON} * MAX(ABS(stocktake_items.counted_quantity), ABS(stocktake_items.expected_quantity)))
+            ELSE 0 END
         THEN 1 ELSE 0 END) AS difference_count,
       SUM(CASE WHEN stocktake_items.adjustment_transaction_id <> '' THEN 1 ELSE 0 END) AS adjustment_count
     FROM stocktakes

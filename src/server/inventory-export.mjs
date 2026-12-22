@@ -1,4 +1,5 @@
 import { effectiveMovements } from '../../packages/core/src/domain/inventory/activity.mjs';
+import { addReportedQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 
 export function effectiveStockTransactions(transactions) {
   // Consumers read effectiveQuantity ?? quantity. Only partial corrections need an override.
@@ -19,11 +20,11 @@ export function materialTransactionStats(materials, transactions) {
     const unit = String(record.unit ?? '').trim() || '未标注';
     const unitStats = material.units.get(unit) ?? { unit, totalIn: 0, totalOut: 0, inRecords: 0, outRecords: 0 };
     if (record.type === 'in') {
-      unitStats.totalIn += record.effectiveQuantity ?? record.quantity;
+      unitStats.totalIn = addReportedQuantity(unitStats.totalIn, record.effectiveQuantity ?? record.quantity);
       unitStats.inRecords += 1;
       if (!material.lastInAt || record.occurredAt > material.lastInAt) material.lastInAt = record.occurredAt;
     } else {
-      unitStats.totalOut += record.effectiveQuantity ?? record.quantity;
+      unitStats.totalOut = addReportedQuantity(unitStats.totalOut, record.effectiveQuantity ?? record.quantity);
       unitStats.outRecords += 1;
       if (!material.lastOutAt || record.occurredAt > material.lastOutAt) material.lastOutAt = record.occurredAt;
     }
