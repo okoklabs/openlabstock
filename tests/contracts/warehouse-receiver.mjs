@@ -92,6 +92,28 @@ export function warehouseReceiverContract(test, openFixture) {
     assert.equal((await baseline(warehouse, operation.operationId)).status, 200);
   });
 
+  test('warehouse receiver contract: competing reviews commit only the winning decision', async (t) => {
+    const warehouse = await openFixture(t);
+    const id = await warehouse.seedMaterial(1);
+    const before = await warehouse.readLedger(id);
+    const operation = upload(warehouse, { registration: withdrawal(id, 2) });
+    assert.equal((await send(warehouse, operation)).body.state, 'conflict');
+    const decisions = [{ action: 'reduce', quantity: 0.5 }, { action: 'void' }].map((decision) => ({
+      ...operation, attempt: 1, review: { ...decision, note: '现场核对', reviewerId: randomUUID(),
+        reviewerName: '登记机管理员', reviewedAt: new Date().toISOString() },
+    }));
+    const results = await Promise.all(decisions.map((body) => send(warehouse, body)));
+    assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409]);
+    const winner = results.findIndex(({ status }) => status === 200);
+    assert.equal(results[winner].body.state, 'applied');
+    assert.deepEqual(results[winner].body.review, decisions[winner].review);
+    assert.deepEqual(await send(warehouse, decisions[winner]), results[winner]);
+    assert.equal((await send(warehouse, decisions[1 - winner])).status, 409);
+    const reduced = decisions[winner].review.action === 'reduce';
+    assert.equal(await warehouse.readBalance(id), reduced ? 0.5 : 1);
+    assert.equal((await warehouse.readLedger(id)).length, before.length + Number(reduced));
+  });
+
   test('warehouse receiver contract: a reduced withdrawal and a void are recorded once after review', async (t) => {
     const warehouse = await openFixture(t);
     const id = await warehouse.seedMaterial(1);

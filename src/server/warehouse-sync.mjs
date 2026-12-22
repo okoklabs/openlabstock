@@ -2,7 +2,9 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { normalizeInstanceId } from './instance-health.mjs';
 import { normalizeBatch } from './warehouse-terminal.mjs';
-import { checkWarehouseEnvelope, matchesWarehouseReceipt, sameReview } from '../../packages/contracts/src/warehouse/sync.mjs';
+import {
+  checkWarehouseEnvelope, matchesWarehouseReceipt, operationLines, sameReview, validConflictBalances,
+} from '../../packages/contracts/src/warehouse/sync.mjs';
 import { diffBaseline, isRegularBaseline, restoreBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
 
 const isId = (value) => typeof value === 'string' && materialIdPattern.test(value);
@@ -237,14 +239,6 @@ export function retryWarehouseConflict(view, config, input, actor, validateCorre
   return { receipt, note, action, attempt, review };
 }
 
-function operationLines({ batch, registration }) {
-  return batch?.lines ?? [{
-    id: registration.id,
-    kind: registration.kind === 'quantity' ? 'material' : 'unit',
-    quantity: registration.input.quantity,
-  }];
-}
-
 function reviewOptions(operation) {
   const lines = operationLines(operation);
   return { canVoid: lines.every(({ kind }) => kind === 'material'),
@@ -275,7 +269,8 @@ export function reviewedWarehouseContent({ batch, registration, review }) {
 function describeConflict(receipt, operation, store) {
   const materials = new Map(store.materials.map((item) => [item.id, item]));
   const units = new Map(store.inventoryUnits.map((unit) => [unit.id, unit]));
-  const balances = new Map((receipt.balances ?? []).map(({ id, quantity }) => [id, quantity]));
+  const entries = validConflictBalances(receipt.balances, operation) ? receipt.balances ?? [] : [];
+  const balances = new Map(entries.map(({ id, quantity }) => [id, quantity]));
   const lines = operationLines(operation).map((line) => {
     const unit = line.kind === 'unit' ? units.get(line.id) : undefined;
     const material = materials.get(unit?.materialId ?? line.id);
@@ -285,7 +280,7 @@ function describeConflict(receipt, operation, store) {
     };
   });
   const direction = operation.batch?.type ?? operation.registration.input.type ?? operation.registration.input.operation;
-  return { ...receipt, occurredAt: operation.occurredAt, direction, itemCount: lines.length, lines, ...reviewOptions(operation) };
+  return { ...receipt, balances: entries, occurredAt: operation.occurredAt, direction, itemCount: lines.length, lines, ...reviewOptions(operation) };
 }
 
 function centerConflictBalances(view, materialIds) {
@@ -495,7 +490,7 @@ export async function uploadWarehouseHead(view, config, acknowledge) {
     return 'unreachable';
   }
   if (!matchesWarehouseReceipt(receipt, { operationId: head.operationId, warehouseId: config.warehouseId,
-    deviceId: config.deviceId, attempt, batch: payload.batch, review }, isId)) return 'attention';
+    deviceId: config.deviceId, attempt, batch: payload.batch, registration: payload.registration, review }, isId)) return 'attention';
   await acknowledge(head, payload, receipt);
   return 'online';
 }
