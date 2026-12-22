@@ -17,7 +17,7 @@ import { createLoginProtection, loginAccountAttemptKey } from './src/server/logi
 import { executeQuantityImport } from './packages/core/src/application/inventory/execute-quantity-import.mjs';
 import { executeQuantityRegistration } from './packages/core/src/application/inventory/quantity-registration.mjs';
 import { createStockCorrection, executeQuantityCorrection, parseStockCorrection } from './packages/core/src/application/inventory/stock-correction.mjs';
-import { recentlyUsedMaterialIds } from './packages/core/src/domain/inventory/activity.mjs';
+import { monthlyActivity, recentlyUsedMaterialIds } from './packages/core/src/domain/inventory/activity.mjs';
 import { addQuantity, planQuantityMovement } from './packages/core/src/domain/inventory/quantity.mjs';
 import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
 import { readTransactionsResponse } from './src/server/transaction-read.mjs';
@@ -35,6 +35,7 @@ import {
   inventorySummary,
   inventoryUnitDisplayLabel,
   inventoryUnitPayload,
+  inventoryUnitPayloads,
   statusesForMaterial,
 } from './packages/core/src/domain/inventory/detail.mjs';
 import { latestUsableBackup, normalizeInstanceId, readLatestBackupStatus } from './src/server/instance-health.mjs';
@@ -1376,23 +1377,7 @@ function validatedTagIds(store, value, fallback = []) {
   return tagIds;
 }
 
-function transactionTrend(transactions) {
-  const now = new Date();
-  const months = Array.from({ length: 6 }, (_, index) => {
-    const date = new Date(now.getFullYear(), now.getMonth() - (5 - index), 1);
-    return { key: `${date.getFullYear()}-${date.getMonth()}`, label: `${date.getMonth() + 1}月`, in: 0, out: 0 };
-  });
-  const byMonth = new Map(months.map((month) => [month.key, month]));
-  transactions.forEach((record) => {
-    const date = new Date(record.occurredAt);
-    if (Number.isNaN(date.valueOf())) return;
-    const month = byMonth.get(`${date.getFullYear()}-${date.getMonth()}`);
-    if (month) month[record.type] += 1;
-  });
-  return months.map(({ key: _key, ...month }) => month);
-}
-
-function formatBootstrap(store, user, observedAtMs = Date.now()) {
+function inventorySnapshot(store, user, observedAtMs) {
   const operationalMaterials = store.materials.filter((material) => material.active);
   const visibleMaterials = canManageInventory(user) ? store.materials : operationalMaterials;
   const { summaries: inventorySummaries, expiryAlerts } = inventoryOverview(store, visibleMaterials, observedAtMs);
@@ -1400,21 +1385,31 @@ function formatBootstrap(store, user, observedAtMs = Date.now()) {
     ...material,
     availableQuantity: material.trackingMode === 'quantity' ? material.quantity : inventorySummaries.get(material.id)?.sharedUsable ?? 0,
   }));
+  const effectiveTransactions = effectiveStockTransactions(store.transactions);
+  const alertPreferences = store.settings.alertPreferences ?? defaultSettings.alertPreferences;
+  const inventory = {
+    settings: { ...publicSettings(store.settings), alertPreferences },
+    groups: [...store.groups].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name, 'zh-CN')),
+    directory: store.users.filter((candidate) => candidate.active).map(directoryUser).sort(compareUsersByName),
+    materials: [...visibleMaterialPayload].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')),
+    materialStats: materialTransactionStats(visibleMaterials, effectiveTransactions),
+    inventorySummaries: [...inventorySummaries.values()],
+    expiryAlerts,
+  };
+  return { inventory, operationalMaterials, effectiveTransactions };
+}
+
+function formatBootstrap(store, user, observedAtMs = Date.now()) {
+  const { inventory, operationalMaterials, effectiveTransactions } = inventorySnapshot(store, user, observedAtMs);
+  const { materials, expiryAlerts, settings: { alertPreferences } } = inventory;
+  const { trend, stats: monthlyStats } = monthlyActivity(effectiveTransactions, observedAtMs);
   const transactions = [...store.transactions]
     .filter((record) => canViewAllTransactions(user) || record.userId === user.id)
     .sort((a, b) => new Date(b.occurredAt) - new Date(a.occurredAt));
-  const monthStart = new Date();
-  monthStart.setDate(1);
-  monthStart.setHours(0, 0, 0, 0);
-  const effectiveTransactions = effectiveStockTransactions(store.transactions);
-  const monthRecords = effectiveTransactions.filter((record) => new Date(record.occurredAt) >= monthStart);
-  const monthInbound = monthRecords.filter((record) => record.type === 'in');
-  const monthOutbound = monthRecords.filter((record) => record.type === 'out');
-  const lowStockMaterials = visibleMaterialPayload.filter((material) =>
+  const lowStockMaterials = materials.filter((material) =>
     material.active && material.availableQuantity <= material.safetyStock);
   const outOfStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity <= 0);
   const positiveLowStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity > 0);
-  const alertPreferences = store.settings.alertPreferences ?? defaultSettings.alertPreferences;
   const dashboardStockMaterials = [
     ...(alertPreferences.showOutOfStock ? outOfStockMaterials : []),
     ...(alertPreferences.showLowStock ? positiveLowStockMaterials : []),
@@ -1429,15 +1424,9 @@ function formatBootstrap(store, user, observedAtMs = Date.now()) {
     version: appVersion,
     build: currentBuildInfo(),
     user: publicUser(user),
-    settings: { ...publicSettings(store.settings), alertPreferences },
-    groups: [...store.groups].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name, 'zh-CN')),
+    ...inventory,
     tags: [...store.tags].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN-u-co-pinyin')),
-    directory: store.users.filter((candidate) => candidate.active).map(directoryUser).sort(compareUsersByName),
     members: canManageMembers(user) ? store.users.map(publicUser).sort(compareUsersByName) : [],
-    materials: [...visibleMaterialPayload].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')),
-    materialStats: materialTransactionStats(visibleMaterials, effectiveTransactions),
-    inventorySummaries: [...inventorySummaries.values()],
-    expiryAlerts,
     transactions: transactions.slice(0, bootstrapTransactionLimit),
     transactionTotal: transactions.length,
     recentlyUsedMaterialIds: recentlyUsedMaterialIds(operationalMaterials, effectiveTransactions, store.inventoryEvents, user.id),
@@ -1454,12 +1443,9 @@ function formatBootstrap(store, user, observedAtMs = Date.now()) {
         expiry: dashboardExpiryAlerts.length,
         total: warningMaterialIds.size,
       },
-      monthInRecords: monthInbound.length,
-      monthOutRecords: monthOutbound.length,
-      monthInMaterials: new Set(monthInbound.map((record) => record.materialId)).size,
-      monthOutMaterials: new Set(monthOutbound.map((record) => record.materialId)).size,
+      ...monthlyStats,
     },
-    trend: transactionTrend(effectiveTransactions),
+    trend,
   };
 }
 
@@ -1488,28 +1474,23 @@ function formatExportSnapshot(store, user, exportedAt, recordFilter = {}) {
   // cannot make the export path fail while regular API reads remain resilient.
   normalizeStore(store);
   const parsedExportedAt = Date.parse(exportedAt);
-  const bootstrap = formatBootstrap(store, user, Number.isFinite(parsedExportedAt) ? parsedExportedAt : Date.now());
-  const visibleMaterialIds = new Set(bootstrap.materials.map((material) => material.id));
-  const inventoryUnits = store.inventoryUnits
-    .filter((unit) => visibleMaterialIds.has(unit.materialId))
-    .map((unit) => inventoryUnitPayload(store, unit))
+  const observedAtMs = Number.isFinite(parsedExportedAt) ? parsedExportedAt : Date.now();
+  const { inventory } = inventorySnapshot(store, user, observedAtMs);
+  const visibleMaterialIds = new Set(inventory.materials.map((material) => material.id));
+  const units = store.inventoryUnits.filter((unit) => visibleMaterialIds.has(unit.materialId));
+  const inventoryUnits = inventoryUnitPayloads(store, units, observedAtMs)
     .sort((left, right) => left.displayLabel.localeCompare(right.displayLabel, 'zh-CN', { numeric: true }));
+  const filter = { ...recordFilter, userId: canViewAllTransactions(user) ? recordFilter.userId : user.id };
   const transactions = [...store.transactions]
-    .filter((record) => recordExportMatches(record, 'transaction', { ...recordFilter, userId: recordFilter.userId || (canViewAllTransactions(user) ? '' : user.id) }))
+    .filter((record) => recordExportMatches(record, 'transaction', filter))
     .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || right.id.localeCompare(left.id));
   const inventoryEvents = [...store.inventoryEvents]
-    .filter((event) => recordExportMatches(event, 'event', { ...recordFilter, userId: recordFilter.userId || (canViewAllTransactions(user) ? '' : user.id) }))
+    .filter((event) => recordExportMatches(event, 'event', filter))
     .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || right.id.localeCompare(left.id));
   return {
     exportedAt,
-    settings: bootstrap.settings,
-    groups: bootstrap.groups,
-    directory: bootstrap.directory,
-    materials: bootstrap.materials,
-    materialStats: bootstrap.materialStats,
-    inventorySummaries: bootstrap.inventorySummaries,
+    ...inventory,
     inventoryUnits,
-    expiryAlerts: bootstrap.expiryAlerts,
     transactions,
     total: transactions.length,
     inventoryEvents,
@@ -2605,15 +2586,15 @@ async function handleApi(request, response, url) {
     const material = materialId ? store.materials.find((candidate) => candidate.id === materialId) : null;
     if (materialId && !material) return sendJson(response, 404, { error: '耗材不存在' });
     if (unitId && !store.inventoryUnits.some((unit) => unit.id === unitId)) return sendJson(response, 404, { error: '库存单元不存在，可能已被删除或不属于当前系统' });
-    const units = store.inventoryUnits
-      .filter((unit) => (!materialId || unit.materialId === materialId) && (!unitId || unit.id === unitId) && (unit.active || canManageInventory(user) || unitId === unit.id))
-      .map((unit) => inventoryUnitPayload(store, unit))
+    const selectedUnits = store.inventoryUnits
+      .filter((unit) => (!materialId || unit.materialId === materialId) && (!unitId || unit.id === unitId) && (unit.active || canManageInventory(user) || unitId === unit.id));
+    const units = inventoryUnitPayloads(store, selectedUnits, observedAtMs)
       .filter((unit) => !query || matchesInventorySearch(`${unit.displayLabel} ${unit.label} ${unit.positionCode} ${unit.note} ${unit.balances.map((balance) => `${balance.displayCode} ${balance.statusName} ${balance.ownerName}`).join(' ')}`, query))
       .sort((left, right) => left.displayLabel.localeCompare(right.displayLabel, 'zh-CN', { numeric: true }));
     const resolvedMaterial = material ?? (unitId ? store.materials.find((candidate) => candidate.id === units[0]?.materialId) : null);
     return sendJson(response, 200, {
       material: resolvedMaterial ?? null,
-      summary: resolvedMaterial ? inventorySummary(store, resolvedMaterial.id) : null,
+      summary: resolvedMaterial ? inventorySummary(store, resolvedMaterial.id, observedAtMs) : null,
       statuses: resolvedMaterial ? statusesForMaterial(store, resolvedMaterial.id, { includeInactive: canManageInventory(user) }) : store.inventoryStatuses.filter((status) => status.active || canManageInventory(user)),
       units,
       total: units.length,

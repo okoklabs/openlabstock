@@ -6,6 +6,7 @@ import {
   inventorySummary,
   inventoryUnitDisplayLabel,
   inventoryUnitPayload,
+  inventoryUnitPayloads,
   statusesForMaterial,
 } from '../src/domain/inventory/detail.mjs';
 
@@ -106,6 +107,22 @@ test('inventory summary counts only active units and separates usability, access
       { id: 'retired', materialId: 'material-1', name: '旧状态', sortOrder: 3, active: false, usable: false, quantity: 4 },
     ],
   });
+});
+
+test('batch unit payloads isolate balances and preserve the snapshot time at expiry', () => {
+  const store = emptyStore();
+  store.materials = [{ id: 'a', expiryWarningDays: 0 }, { id: 'b', expiryWarningDays: 30 }];
+  const units = ['b', 'a'].map((id) => ({ id, materialId: id, expiryDate: '2026-01-31' }));
+  store.inventoryUnitBalances = [
+    { inventoryUnitId: 'a', quantity: 2 }, { inventoryUnitId: 'hidden', quantity: 99 },
+  ];
+  const before = Date.UTC(2026, 0, 30, 23, 59, 59, 999);
+  const batch = inventoryUnitPayloads(store, units, before);
+  assert.deepEqual(batch, units.map((unit) => inventoryUnitPayload(store, unit, before)));
+  assert.deepEqual(batch.map(({ quantity, expiry }) => [quantity, expiry.status]), [[0, 'expiring'], [2, 'normal']]);
+  const after = inventoryUnitPayloads(store, units, Date.UTC(2026, 1, 1));
+  assert.equal(after[1].balances[0].expiry.status, 'expired');
+  assert.equal(batch[1].balances[0].expiry.status, 'normal');
 });
 
 test('inventory unit payload includes status, owner, and expiry projections in display order', () => {
