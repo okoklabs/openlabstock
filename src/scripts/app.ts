@@ -3878,6 +3878,12 @@ async function loadBootstrap() {
   document.body.classList.remove('auth-checking', 'auth-login');
   document.body.classList.add('auth-ready');
   finishWorkspaceLoading();
+  const url = new URL(window.location.href);
+  if (url.searchParams.get('view') === 'members') {
+    url.searchParams.delete('view');
+    window.history.replaceState(null, '', url);
+    switchView('members');
+  }
   consumeInventoryLink();
   if ($<HTMLElement>('[data-view="transactions"]')?.classList.contains('active')) void loadRecordPage();
   if ($<HTMLElement>('[data-view="audit"]')?.classList.contains('active')) void loadAuditPage();
@@ -5686,6 +5692,7 @@ function syncSettingsPanels() {
   ensureMaintenanceStatusPanel();
   const mode = warehouseSettingsMode();
   $('[data-open-warehouse]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal;
+  $('[data-manage-warehouse-badges]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal || !state || !canManageMembers(state.user);
   $('[data-open-warehouse-sync]')!.hidden = !mode;
   if (mode) ensureWarehouseSyncModal();
   else if (warehouseSyncModal?.classList.contains('open')) closeModals();
