@@ -946,13 +946,16 @@ test('已有本机数据时可测试云端配对码，但初始化会安全拒�
   const terminalOrigin = `http://127.0.0.1:${await freePort()}`;
   const centerDir = await mkdtemp(path.join(os.tmpdir(), 'ols-existing-center-'));
   const terminalDir = await mkdtemp(path.join(os.tmpdir(), 'ols-existing-terminal-'));
+  const { portableWorkspace } = await import('../src/server/portable-workspace.mjs');
+  const workspace = portableWorkspace(terminalDir);
+  const openSlot = (slot) => startServer(terminalOrigin, workspace.paths(slot).dataDir, { ...env, OPENLABSTOCK_WORKSPACE: slot });
   const env = { NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1', INITIAL_ADMIN_PASSWORD: 'test-terminal-password' };
   const settings = '/api/warehouse-sync/settings';
   let center;
   let terminal;
   try {
     center = await startServer(centerOrigin, centerDir);
-    terminal = await startServer(terminalOrigin, terminalDir, env);
+    terminal = await openSlot('local');
     const centerOwner = await login('admin', 'admin123', centerOrigin);
     const terminalOwner = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, terminalOrigin);
     const localMaterial = await request('/api/materials', {
@@ -985,6 +988,36 @@ test('已有本机数据时可测试云端配对码，但初始化会安全拒�
     assert.deepEqual(after.materials.map(({ id }) => id), before.materials.map(({ id }) => id));
     assert.equal(after.transactionTotal, before.transactionTotal);
     assert.equal((await request(settings, { origin: terminalOrigin, session: terminalOwner })).payload.configured, false);
+
+    const switchSlot = async (session, next) => request(settings, {
+      origin: terminalOrigin, session, method: 'POST', body: { action: 'workspace', next },
+    });
+    assert.equal((await switchSlot(null, 'connected')).response.status, 403);
+    assert.equal((await switchSlot(terminalOwner, 'unknown')).response.status, 409);
+    assert.equal((await switchSlot(terminalOwner, 'connected')).response.status, 200);
+    const restart = async () => {
+      await stopServer(terminal);
+      const start = workspace.prepareStart();
+      terminal = await openSlot(start.slot);
+      start.commit();
+      return login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, terminalOrigin);
+    };
+    const connected = await restart();
+    assert.equal((await request(settings, { origin: terminalOrigin, session: connected })).payload.canInitialize, true);
+    const initialized = await request(settings, { origin: terminalOrigin, session: connected, method: 'POST',
+      body: { action: 'pair', code: pairing.payload.code } });
+    assert.equal(initialized.response.status, 200);
+    const downloaded = (await request('/api/bootstrap', { origin: terminalOrigin, session: connected })).payload;
+    assert.ok(downloaded.materials.length > 0);
+    assert.ok(!downloaded.materials.some((m) => m.name === '本机测试耗材'));
+    assert.equal((await switchSlot(connected, 'local')).response.status, 200);
+    const restored = await restart();
+    const original = (await request('/api/bootstrap', { origin: terminalOrigin, session: restored })).payload;
+    assert.deepEqual(original.materials, before.materials);
+    assert.equal(original.transactionTotal, before.transactionTotal);
+    assert.equal((await switchSlot(restored, 'connected')).response.status, 200);
+    const reopened = await restart();
+    assert.equal((await request(settings, { origin: terminalOrigin, session: reopened })).payload.configured, true);
   } finally {
     await Promise.all([stopServer(center), stopServer(terminal)]);
     await Promise.all([centerDir, terminalDir].map((dir) => rm(dir, { recursive: true, force: true })));

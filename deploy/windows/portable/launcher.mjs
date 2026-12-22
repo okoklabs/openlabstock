@@ -80,7 +80,7 @@ async function initialized(databasePath) {
   }
 }
 
-async function firstPassword() {
+async function firstPassword(connected) {
   // Used for automated setup. The value is never persisted by the launcher.
   const supplied = process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD;
   if (supplied !== undefined) {
@@ -98,7 +98,9 @@ async function firstPassword() {
       response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'");
       const json = (status, body) => response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
       if (request.headers.host !== `${host}:${port}` || request.url !== '/setup') return json(404, { error: '尚未完成设置。' });
-      if (request.method === 'GET') return response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(setupPage);
+      if (request.method === 'GET') return response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(connected
+        ? setupPage.replace('设置这台电脑', '设置联网工作区').replace('登录后即可使用库存工作台，数据保存在这台电脑，无需连接服务器。', '原账本已保留。登录后请先打开「仓库同步」并粘贴服务器配对码，不要先录入数据。')
+        : setupPage);
       const suppliedToken = Buffer.from(String(request.headers['x-setup-token'] ?? ''));
       if (accepted || request.method !== 'POST' || request.headers.origin !== origin || suppliedToken.length !== token.length
         || !timingSafeEqual(suppliedToken, Buffer.from(token))) return json(403, { error: '设置窗口已失效，请重新启动。' });
@@ -179,23 +181,22 @@ async function main() {
     throw new Error('请在 Windows 用户会话中启动 OpenLabStock。');
   }
   const base = path.join(process.env.LOCALAPPDATA, 'OpenLabStock', 'Warehouse');
-  const dataDir = path.join(base, 'data');
-  const backupDir = path.join(base, 'backups');
-  const databasePath = path.join(dataDir, 'labstock.sqlite');
-  process.env.DATA_DIR = dataDir;
-  process.env.BACKUP_DIR = backupDir;
+  const { portableWorkspace } = await import(new URL('src/server/portable-workspace.mjs', app));
+  const workspace = portableWorkspace(base);
   const resetOwner = process.argv.includes('--reset-owner-password');
-
+  const select = (slot) => {
+    const { dataDir, backupDir, databasePath } = workspace.paths(slot);
+    process.env.DATA_DIR = dataDir;
+    process.env.BACKUP_DIR = backupDir;
+    console.log(slot === 'connected' ? '工作区：联网账本' : '工作区：原本机账本');
+    return databasePath;
+  };
   if (process.argv.includes('--backup')) {
-    if (!await initialized(databasePath)) throw new Error('请先启动并初始化 OpenLabStock。');
+    if (!await initialized(select(workspace.status().active))) throw new Error('请先启动并初始化 OpenLabStock。');
     await import(new URL('scripts/backup.mjs', app));
     return;
   }
-
-  if (resetOwner && !await initialized(databasePath)) {
-    throw new Error('当前 Windows 用户下没有已初始化的 OpenLabStock。请切换回平时启动软件的 Windows 账号。');
-  }
-  await mkdir(dataDir, { recursive: true });
+  await mkdir(base, { recursive: true });
   const lock = new DatabaseSync(path.join(base, 'launcher.sqlite'));
   try {
     lock.exec('BEGIN EXCLUSIVE');
@@ -208,6 +209,7 @@ async function main() {
   if (resetOwner) {
     try {
       await checkPort();
+      if (!await initialized(select(workspace.status().active))) throw new Error('当前工作区没有已初始化的 OpenLabStock。');
       await recoverOwner();
     } finally {
       lock.close();
@@ -264,13 +266,18 @@ async function main() {
   const token = randomBytes(24).toString('hex');
   const appVersion = JSON.parse(await readFile(new URL('package.json', app), 'utf8')).version;
   const openWarehouse = process.argv.includes('--warehouse');
+  const start = workspace.prepareStart();
+  const databasePath = select(start.slot);
+  await mkdir(process.env.DATA_DIR, { recursive: true });
   const needsSetup = !await initialized(databasePath);
   const browserIsSettingUp = needsSetup && process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD === undefined;
   Object.assign(process.env, {
     NODE_ENV: 'production', HOST: host, PORT: String(port), APP_VERSION: appVersion,
     OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1',
     TRUST_PROXY: 'false', COOKIE_SECURE: 'false', HEALTH_DETAIL_TOKEN: token, INSTANCE_EXPIRES_AT: '',
-    INITIAL_ADMIN_PASSWORD: needsSetup ? await firstPassword() : '',
+    OPENLABSTOCK_WORKSPACE: start.slot,
+    OPENLABSTOCK_SWITCH_BLOCKED: start.blocked ? '1' : '0',
+    INITIAL_ADMIN_PASSWORD: needsSetup ? await firstPassword(start.slot === 'connected') : '',
   });
   delete process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD;
   const serverRuntime = await import(new URL('server.mjs', app));
@@ -279,6 +286,7 @@ async function main() {
   if (stopRequestedBeforeReady) await requestGracefulStop();
   delete process.env.INITIAL_ADMIN_PASSWORD;
   await waitForApp(appVersion, token);
+  start.commit();
   const openUrl = openWarehouse ? `${url}warehouse/` : url;
   console.log(`在浏览器打开 ${openUrl}。保持此窗口运行，按 Ctrl+C 停止服务。`);
   if (!browserIsSettingUp && !noBrowser) openBrowser(openUrl);

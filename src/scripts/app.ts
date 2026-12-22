@@ -77,7 +77,7 @@ type UnitStats = { unit: string; totalIn: number; totalOut: number; inRecords: n
 type MaterialStats = { materialId: string; currentUnit: UnitStats; otherUnits: UnitStats[]; lastInAt: string | null; lastOutAt: string | null };
 type TrendPoint = { label: string; in: number; out: number };
 type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showExpiry: boolean };
-type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; alertPreferences: AlertPreferences };
+type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
 type Bootstrap = { build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
@@ -3694,14 +3694,15 @@ function openNewMaterialAction() {
   openModal(materialActionModal);
 }
 
-function renderBranding(settings: Pick<LabSettings, 'appName' | 'labName' | 'brandIcon'>) {
+function renderBranding(settings: Pick<LabSettings, 'appName' | 'labName' | 'brandIcon' | 'workspaceLabel'>) {
   $$('[data-app-name]').forEach((node) => {
     node.textContent = settings.appName;
     node.setAttribute('title', settings.appName);
   });
   $$('[data-lab-name]').forEach((node) => {
-    node.textContent = settings.labName;
-    node.setAttribute('title', settings.labName);
+    const label = settings.workspaceLabel ? settings.workspaceLabel + ' · ' + settings.labName : settings.labName;
+    node.textContent = label;
+    node.setAttribute('title', label);
   });
   $$<HTMLImageElement>('[data-brand-icon]').forEach((image) => {
     image.hidden = !settings.brandIcon;
@@ -5174,6 +5175,7 @@ function selectSettingsPanel(panel: SettingsPanel) {
 }
 
 type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean;
+  workspace?: { active: 'local' | 'connected'; next: 'local' | 'connected' | null; blocked: boolean; cancelled: boolean; hasSecondary: boolean } | null;
   origin: string | null; lastSyncAt?: string | null };
 
 function ensureWarehouseSyncModal() {
@@ -5193,7 +5195,11 @@ function ensureWarehouseSyncModal() {
       <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
       <p class="field-hint" data-sync-scope hidden></p>
       <div class="modal-footer" data-sync-actions></div>
-    </details>`;
+    </details>
+    <div data-workspace-switch hidden>
+      <p class="field-hint" data-workspace-help aria-live="polite"></p>
+      <button class="button tonal" type="button" data-workspace-action></button>
+    </div>`;
   const heading = $('[data-sync-heading]', panel)!;
   const intro = $('[data-sync-intro]', panel)!;
   const connection = $<HTMLDetailsElement>('[data-sync-connection]', panel)!;
@@ -5209,6 +5215,39 @@ function ensureWarehouseSyncModal() {
     scope.textContent = warehouseInventoryScope(supported);
     scope.hidden = false;
   };
+  const workspacePanel = $('[data-workspace-switch]', panel)!;
+  const switchButton = $<HTMLButtonElement>('[data-workspace-action]', panel)!;
+  const help = $('[data-workspace-help]', panel)!;
+  function renderWorkspace(config: WarehouseSetupStatus) {
+    const current = config.workspace;
+    workspacePanel.hidden = !current;
+    if (!current) return;
+    const local = current.active === 'local';
+    const target = local ? '联网账本' : '原本机账本';
+    const next = current.next ? null : local ? 'connected' : 'local';
+    switchButton.disabled = !current.next && current.blocked;
+    switchButton.textContent = current.next ? '取消切换' : '下次启动使用' + target;
+    help.textContent = current.next
+      ? '下次启动将打开' + target + '。请从开始菜单停止 OpenLabStock，便携版请在运行窗口按 Ctrl+C，然后重新启动。仅关闭浏览器不会切换。'
+      : current.blocked ? '请先完成待上传和需核对的登记，再切换账本。'
+      : (current.cancelled ? '上次重启时仍有未同步登记，已取消切换。' : '') +
+        (local ? '当前是本机账本。联网账本单独保存，原数据不会上传或合并。' +
+          (current.hasSecondary ? '' : '首次打开需设置独立密码，再到这里粘贴配对码。')
+          : '当前是联网账本。切回本机不会删除此处的数据或配对信息。');
+    switchButton.onclick = async () => {
+      const request = generation;
+      switchButton.disabled = true;
+      window.clearTimeout(timer);
+      try {
+        await api(endpoint, { method: 'POST', body: JSON.stringify({ action: 'workspace', next }) });
+        if (request === generation) await loadPanel();
+      } catch (error) {
+        if (request !== generation) return;
+        help.textContent = (error as Error).message;
+        switchButton.disabled = false;
+      }
+    };
+  }
   const endpoint = '/api/warehouse-sync/settings';
   let generation = 0;
   let timer: number;
@@ -5240,6 +5279,7 @@ function ensureWarehouseSyncModal() {
   async function loadPanel() {
     window.clearTimeout(timer);
     const request = ++generation;
+    workspacePanel.hidden = true;
     heading.textContent = warehouseSettingsMode() === 'terminal' ? '本机同步' : '连接仓库登记机';
     intro.textContent = '';
     disclosure.hidden = true;
@@ -5256,6 +5296,7 @@ function ensureWarehouseSyncModal() {
       if (request !== generation || !warehouseSyncModal?.classList.contains('open')) return;
       status.textContent = '';
       hint.textContent = '';
+      renderWorkspace(config);
       if (config.mode === 'receiver') {
         heading.textContent = '连接仓库登记机';
         intro.textContent = '复制配对码，在仓库电脑的「侧栏 → 仓库同步」中展开「连接库存服务器」，再粘贴配对码。';
@@ -5307,6 +5348,7 @@ function ensureWarehouseSyncModal() {
         memberHelp.textContent = '首次使用请到「成员管理」为同步来的成员设置本机密码，也可在共享登记中绑定个人码或校园卡。';
         instruction.after(memberHelp);
         function render(next: WarehouseSetupStatus) {
+          renderWorkspace(next);
           const summary = warehouseSyncSummary(next, true);
           if (status.textContent !== summary) status.textContent = summary;
           intro.textContent = warehouseSyncAdvice(next);
@@ -5352,12 +5394,20 @@ function ensureWarehouseSyncModal() {
         });
         return;
       } else {
-        heading.textContent = '单机工作台';
+        heading.textContent = config.workspace?.active === 'connected' ? '联网账本' : '单机工作台';
         intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。多人轮流操作时，可从侧栏进入「仓库登记」，手动输入或扫码。';
         disclosure.hidden = false;
         connection.open = false;
         explanation.hidden = false;
-        if (!config.canInitialize) {
+        if (config.workspace?.active === 'connected') {
+          connection.open = true;
+          intro.textContent = '此账本与原本机数据隔离。请先连接库存服务器，再开始登记。';
+        }
+        if (config.workspace?.next) {
+          explanation.textContent = '已安排切换，取消后可继续配置当前账本。';
+        } else if (config.workspace?.active === 'connected' && !config.canInitialize) {
+          explanation.textContent = '联网账本已有本地数据，无法直接初始化。请先备份，原本机账本仍可切回。';
+        } else if (!config.canInitialize) {
           explanation.textContent = '这台电脑已有本机数据。仍可粘贴服务器配对码并测试连接；首次配对目前只支持空白登记机，不会合并或上传本机库存和流水。';
         } else {
           explanation.textContent = '如果库存服务器提供配对码，可用它初始化这台空白登记机。配对后会下载库存和成员，库存档案由服务器管理。';

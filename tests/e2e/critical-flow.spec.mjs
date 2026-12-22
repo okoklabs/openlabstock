@@ -19,9 +19,10 @@ async function startApp(environment = {}) {
   const url = `http://127.0.0.1:${port}`;
   const tempRoot = await realpath(os.tmpdir());
   const dataDir = await mkdtemp(path.join(tempRoot, 'openlabstock-e2e-'));
+  const profileData = environment.OPENLABSTOCK_WORKSPACE === 'local' ? path.join(dataDir, 'data') : dataDir;
   const appProcess = spawn(process.execPath, ['server.mjs'], {
     cwd: rootDir,
-    env: { ...process.env, DATA_DIR: dataDir, BACKUP_DIR: path.join(dataDir, 'backups'),
+    env: { ...process.env, DATA_DIR: profileData, BACKUP_DIR: path.join(dataDir, 'backups'),
       HOST: '127.0.0.1', PORT: String(port), NODE_ENV: 'test', WAREHOUSE_TERMINAL: '1', ...environment },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -204,6 +205,29 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
   } finally {
     await Promise.all([source.stop(), target?.stop()]);
   }
+});
+
+test('已有本机账本可安排联网工作区并取消，不覆盖已有登记', { tag: '@flow-workspace' }, async ({ page }, testInfo) => {
+  const password = 'local-workspace-test';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
+    INITIAL_ADMIN_PASSWORD: password });
+  try {
+    const post = (route, data) => page.request.post(app.url + route, { data, headers: { Origin: app.url } });
+    expect((await post('/api/login', { username: 'warehouse-admin', password })).ok()).toBe(true);
+    const response = await post('/api/materials', { name: '原账本', category: '验收', unit: '盒' });
+    expect(response.status()).toBe(201);
+    const materialId = (await response.json()).material.id;
+    expect((await post('/api/transactions', { type: 'in', materialId, quantity: 7, counterparty: '测试' })).status()).toBe(201);
+    await page.goto(app.url);
+    const panel = await openWarehouseSync(page, testInfo);
+    const schedule = panel.getByRole('button', { name: '下次启动使用联网账本' });
+    await schedule.click();
+    await expect(panel.getByText(/仅关闭浏览器不会切换/)).toBeVisible();
+    await expect(panel.getByRole('button', { name: '连接并初始化' })).toHaveCount(0);
+    await panel.getByRole('button', { name: '取消切换' }).click();
+    await expect(schedule).toBeVisible();
+    expect((await readBootstrap(page)).materials.find((item) => item.id === materialId).quantity).toBe(7);
+  } finally { await app.stop(); }
 });
 
 test('空白单机可选配对，自建服务器仍能发码和接收初始化', { tag: '@flow-pair' }, async ({ page }, testInfo) => {

@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { portableWorkspace } from './src/server/portable-workspace.mjs';
 import { fileURLToPath } from 'node:url';
 import { openStorage, validateBackupDatabase } from './storage.mjs';
 import { createSqliteMutations, quantityRepository } from './src/server/sqlite-mutations.mjs';
@@ -78,6 +79,9 @@ const warehouseEnabled = process.env.WAREHOUSE_TERMINAL === '1' && host === '127
 const portableMode = process.env.OPENLABSTOCK_PORTABLE === '1' && host === '127.0.0.1' && !trustProxy;
 const environmentWarehouseSync = readWarehouseSyncConfig(process.env);
 let warehouseSyncConfig = environmentWarehouseSync;
+const workspaceSlot = portableMode && process.env.OPENLABSTOCK_WORKSPACE;
+const workspace = workspaceSlot ? portableWorkspace(path.resolve(dataDir, workspaceSlot === 'connected' ? '../..' : '..')) : null;
+if (workspace && workspace.paths(workspaceSlot).dataDir !== dataDir) throw new Error('本机工作区与数据目录不匹配。');
 const buildMetadata = {
   appVersion,
   sourceCommit: process.env.OPENLABSTOCK_SOURCE_COMMIT,
@@ -690,6 +694,7 @@ function publicSettings(settings) {
     labName: String(settings?.labName ?? defaultSettings.labName),
     brandIcon: icon ? brandIconUrl(icon.version) : '',
     ...(portableMode ? { loginUsername: 'warehouse-admin' } : {}),
+    ...(workspace ? { workspaceLabel: workspaceSlot === 'connected' || warehouseSyncConfig ? '联网账本' : '本机账本' } : {}),
   };
 }
 
@@ -1871,11 +1876,20 @@ async function handleWarehouseSettings(request, response) {
       throw Object.assign(new Error('请重新以系统所有者身份登录。'), { statusCode: 403 });
     }
   };
+  const workspaceInfo = () => {
+    if (!workspace || mode !== 'terminal') return null;
+    const state = workspace.status();
+    if (state.active !== workspaceSlot || (workspaceSlot === 'local' && warehouseSyncConfig)) return null;
+    return { ...state, blocked: Boolean(view.warehouseSync.head()), cancelled: process.env.OPENLABSTOCK_SWITCH_BLOCKED === '1' };
+  };
   if (request.method === 'GET') {
     const config = warehouseSyncConfig;
+    const workspaceState = workspaceInfo();
     return sendJson(response, 200, {
       mode, configured: config?.mode === mode,
-      canInitialize: mode === 'terminal' && !config && view.warehouseSync.canInitialize(),
+      workspace: workspaceState,
+      canInitialize: mode === 'terminal' && !config && !workspaceState?.next
+        && !(workspaceSlot === 'local' && workspaceState?.hasSecondary) && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
       ...(mode === 'receiver' ? { inventoryUnitSync: true } : {}),
       ...warehouseSyncOverview(view, config, warehouseScheduler.snapshot()),
@@ -1883,7 +1897,15 @@ async function handleWarehouseSettings(request, response) {
   }
   if (request.method !== 'POST') return sendJson(response, 405, { error: '请求方法不支持' });
   if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
-  const { action, code, origin } = await readJsonBody(request);
+  const { action, code, origin, next } = await readJsonBody(request);
+  if (action === 'workspace') {
+    requireCurrentOwner(view);
+    const info = workspaceInfo();
+    if (!info) return sendJson(response, 403, { error: '当前实例不支持切换工作区。' });
+    if (next !== null && info.blocked) return sendJson(response, 409, { error: '请先完成待上传和需核对的登记。' });
+    workspace.schedule(workspaceSlot, next);
+    return sendJson(response, 200, { ok: true }, headers);
+  }
   let config;
   if (mode === 'receiver' && action === 'pairing-code') {
     const pairing = await withStorageMutation((write) => {
@@ -1917,6 +1939,10 @@ async function handleWarehouseSettings(request, response) {
   const initialPassword = hashPassword(randomBytes(32).toString('hex'));
   await withStorageMutation(async (write) => {
     requireCurrentOwner(write);
+    const selection = workspace?.status();
+    if (selection && (selection.active !== workspaceSlot || selection.next || (workspaceSlot === 'local' && selection.hasSecondary))) {
+      throw Object.assign(new Error('请切换到联网账本，再连接服务器。'), { statusCode: 409 });
+    }
     if (warehouseSyncConfig || !write.warehouseSync.canInitialize()) {
       throw Object.assign(new Error('首次同步需要空白登记机。本机现有数据已保留。'), { statusCode: 409 });
     }
