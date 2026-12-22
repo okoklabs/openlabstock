@@ -5521,6 +5521,7 @@ function ensureDatabaseBackupPanel() {
     <div class="settings-section-heading"><span class="settings-section-icon" aria-hidden="true"></span><div>
       <h3>备份数据</h3><p>备份包含库存、出入库流水、账号和设置。请另存一份到其他设备或受控存储。</p>
     </div></div>
+    <p class="field-hint" data-automatic-backup hidden aria-live="polite"></p>
     <div class="database-backup-actions">
       <button class="button" type="button" data-download-database><span>下载完整备份</span></button>
       <details class="database-restore">
@@ -5655,6 +5656,7 @@ function ensureDatabaseBackupPanel() {
 }
 
 type MaintenanceStatusBase = { format: 1; ok: boolean; observedAt: string; version: string };
+type AutomaticBackupStatus = { failed: boolean; running: boolean; status: string; createdAt: string | null };
 type MaintenanceStatus = MaintenanceStatusBase & ({
   mode: 'shared';
   database: { connection: 'ok' };
@@ -5662,9 +5664,33 @@ type MaintenanceStatus = MaintenanceStatusBase & ({
   mode?: never;
   schemaVersion: number;
   uptimeSeconds: number;
+  automaticBackup?: AutomaticBackupStatus;
   database: { integrity: string; foreignKeys: boolean; bytes: number | null };
   backup: { status: string; createdAt: string | null; ageSeconds: number | null; bytes: number | null; schemaVersion: number | null; sha256: string | null };
 });
+
+function automaticBackupText(info: AutomaticBackupStatus) {
+  if (info.failed || !['missing', 'ok'].includes(info.status)) {
+    return '自动备份异常，请检查磁盘空间和目录权限。系统会在 15 分钟内重试，建议先下载完整备份。';
+  }
+  if (info.running) return '正在备份当前账本…';
+  const last = info.createdAt ? '最近自动备份：' + formatExportTime(info.createdAt) : '首次运行约 15 分钟后自动备份';
+  return last + '。运行期间每天备份当前账本，保留 14 天。请另存一份到其他设备。';
+}
+
+async function loadAutomaticBackupStatus() {
+  const text = $('[data-automatic-backup]');
+  if (!text) return;
+  text.hidden = true;
+  if (!state?.user.isOwner || !state.settings.workspaceLabel || isTeamWorkspace) return;
+  const owner = state.user.id;
+  const message = await api<{ automaticBackup: AutomaticBackupStatus | null }>('/api/admin/maintenance-status?scope=automatic-backup')
+    .then((result) => result.automaticBackup ? automaticBackupText(result.automaticBackup) : '')
+    .catch(() => '无法读取自动备份状态，请到「系统状态」重新检查。');
+  if (state?.user.id !== owner || !state.user.isOwner) return;
+  text.textContent = message;
+  text.hidden = !message;
+}
 
 function formatBytes(bytes: number | null) {
   if (!Number.isFinite(bytes)) return '未知';
@@ -5738,8 +5764,10 @@ async function loadMaintenanceStatus(force = false) {
       backup.textContent = result.backup.status === 'ok'
         ? `${formatAge(result.backup.ageSeconds)} · ${formatBytes(result.backup.bytes)}`
         : backupLabels[result.backup.status as keyof typeof backupLabels] ?? '无法读取';
-      observed.textContent = `${checkedAt} · 运行 ${formatAge(result.uptimeSeconds)}`;
-      panel.classList.toggle('maintenance-status-warning', !result.ok || result.backup.status !== 'ok');
+      observed.textContent = result.automaticBackup
+        ? automaticBackupText(result.automaticBackup)
+        : `${checkedAt} · 运行 ${formatAge(result.uptimeSeconds)}`;
+      panel.classList.toggle('maintenance-status-warning', !result.ok || result.backup.status !== 'ok' || Boolean(result.automaticBackup?.failed));
     }
     if (force) toast('系统状态已刷新');
   } catch {
@@ -5824,6 +5852,7 @@ settingsButtons.forEach((button) => button.addEventListener('click', () => {
   selectSettingsPanel(button.dataset.settingsTab as SettingsPanel);
   if (!settingsBack.hidden) settingsBack.focus();
   if (activeSettingsPanel === 'maintenance') void loadMaintenanceStatus();
+  if (activeSettingsPanel === 'data') void loadAutomaticBackupStatus();
 }));
 settingsTabs.addEventListener('keydown', (event) => {
   if (mobileDrawerMedia.matches) return;

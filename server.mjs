@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { portableWorkspace } from './src/server/portable-workspace.mjs';
+import { createPortableBackup } from './src/server/portable-backup.mjs';
 import { fileURLToPath } from 'node:url';
 import { openStorage, validateBackupDatabase } from './storage.mjs';
 import { createSqliteMutations, quantityRepository } from './src/server/sqlite-mutations.mjs';
@@ -170,6 +171,18 @@ if (!Number.isInteger(databaseUploadMaxBytes) || databaseUploadMaxBytes < 1_000_
 }
 let storage;
 const { enqueueMutation, withStorageMutation } = createSqliteMutations(() => storage, requestStorage);
+const automaticBackup = workspace ? createPortableBackup({
+  dataDir, backupDir, enqueueMutation, canRun: () => !maintenanceMode,
+}) : null;
+
+async function backupStatus() {
+  const manual = await readLatestBackupStatus(backupDir);
+  if (!automaticBackup) return { backup: manual };
+  const automatic = await automaticBackup.status();
+  const latest = automatic.status === 'ok' && (manual.status !== 'ok' || automatic.createdAt > manual.createdAt)
+    ? automatic : manual;
+  return { backup: latest, automaticBackup: automatic };
+}
 let sharedPostgresRuntime;
 
 const defaultSettings = Object.freeze({
@@ -2012,7 +2025,7 @@ async function handleApi(request, response, url) {
       databaseBytes = null;
     }
     const ok = database.integrity === 'ok' && database.foreignKeys;
-    const backup = await readLatestBackupStatus(backupDir);
+    const { backup } = await backupStatus();
     return sendJson(response, ok ? 200 : 503, {
       format: 1,
       ok,
@@ -2086,6 +2099,10 @@ async function handleApi(request, response, url) {
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以查看系统状态' });
+    if (url.searchParams.get('scope') === 'automatic-backup') {
+      if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以查看自动备份详情' });
+      return sendJson(response, 200, { automaticBackup: await automaticBackup?.status() ?? null });
+    }
     const database = view.healthCheck();
     let databaseBytes = null;
     try {
@@ -2093,7 +2110,7 @@ async function handleApi(request, response, url) {
     } catch {
       databaseBytes = null;
     }
-    const backup = await readLatestBackupStatus(backupDir);
+    const backupInfo = await backupStatus();
     return sendJson(response, 200, {
       format: 1,
       ok: database.integrity === 'ok' && database.foreignKeys,
@@ -2106,7 +2123,7 @@ async function handleApi(request, response, url) {
         foreignKeys: database.foreignKeys,
         bytes: databaseBytes,
       },
-      backup,
+      ...backupInfo,
     });
   }
 
@@ -3517,6 +3534,7 @@ server.listen(port, host, () => {
   const address = server.address();
   const listeningPort = address && typeof address === 'object' ? address.port : port;
   console.log(`OpenLabStock is running at http://${host}:${listeningPort}`);
+  automaticBackup?.start({ freshInstall: Boolean(process.env.INITIAL_ADMIN_PASSWORD) });
 });
 
 const warehouseScheduler = createWarehouseScheduler({
@@ -3555,6 +3573,7 @@ export function shutdown(signal) {
         return;
       }
       void (async () => {
+        await automaticBackup?.stop();
         await warehouseScheduler.drain();
         try { storage.close(); } catch (closeError) { console.error(closeError); }
         try { await sharedPostgresRuntime?.close(); } catch (closeError) { console.error(closeError); }

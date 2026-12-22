@@ -227,6 +227,12 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
     await panel.getByRole('button', { name: '取消切换' }).click();
     await expect(schedule).toBeVisible();
     expect((await readBootstrap(page)).materials.find((item) => item.id === materialId).quantity).toBe(7);
+    await panel.locator('[data-close-modal]').click();
+    const settings = await openSystemSettings(page, testInfo);
+    await selectSettingsCategory(settings, 'data');
+    await expect(settings.locator('[data-automatic-backup]')).toContainText('保留 14 天');
+    await selectSettingsCategory(settings, 'maintenance');
+    await expect(settings.locator('[data-maintenance-observed]')).toContainText('首次运行');
   } finally { await app.stop(); }
 });
 
