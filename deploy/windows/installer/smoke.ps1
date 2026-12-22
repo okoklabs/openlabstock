@@ -233,6 +233,51 @@ function Invoke-InventoryCommand([string]$Route, [hashtable]$Body) {
         -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
 }
 
+function Read-RecoveryShortcut([string]$Path) {
+    # WScript.Shell may lose both the localized .lnk filename and Unicode arguments
+    # on a Windows host with a different ANSI code page. Use the native wide interface.
+    if (!('OpenLabStockSmoke.ShellLink' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+namespace OpenLabStockSmoke {
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int length, IntPtr findData, uint flags);
+        void GetIDList(out IntPtr idList);
+        void SetIDList(IntPtr idList);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int length);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int length);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder arguments, int length);
+    }
+
+    public static class ShellLink {
+        public static string[] Read(string path) {
+            var link = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+            try {
+                ((IPersistFile)link).Load(path, 0);
+                var native = (IShellLinkW)link;
+                var target = new StringBuilder(260);
+                var args = new StringBuilder(32768);
+                native.GetPath(target, target.Capacity, IntPtr.Zero, 4);
+                native.GetArguments(args, args.Capacity);
+                return new[] { target.ToString(), args.ToString() };
+            } finally {
+                Marshal.ReleaseComObject(link);
+            }
+        }
+    }
+}
+'@
+    }
+    return [OpenLabStockSmoke.ShellLink]::Read($Path)
+}
+
 try {
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
     $initialInstaller = if ($previous) { $previous } else { $candidate }
@@ -283,22 +328,15 @@ try {
     Install-OpenLabStock -Setup $candidate -Upgrade
     $recoveryShortcut = Join-Path $shortcuts '重置本机管理员密码.lnk'
     if (!(Test-Path -LiteralPath $recoveryShortcut -PathType Leaf)) { throw 'Missing owner recovery Start menu shortcut.' }
-    # WScript.Shell can return a blank link when the filename is not representable
-    # in the system ANSI code page. Read the actual installed bytes under an ASCII
-    # filename instead, without modifying the localized Start menu shortcut.
-    $recoveryLinkCopy = Join-Path $scratch.FullName 'owner-recovery.lnk'
-    Copy-Item -LiteralPath $recoveryShortcut -Destination $recoveryLinkCopy
-    $recoveryLink = (New-Object -ComObject WScript.Shell).CreateShortcut($recoveryLinkCopy)
+    $recoveryTarget, $recoveryArguments = Read-RecoveryShortcut $recoveryShortcut
     $recoveryCommand = Join-Path $installPath 'Reset Password.cmd'
-    $recoveryTarget = [Environment]::ExpandEnvironmentVariables($recoveryLink.TargetPath)
+    $recoveryTarget = [Environment]::ExpandEnvironmentVariables($recoveryTarget)
     $windowsPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows).TrimEnd('\') + '\'
-    $recoveryArguments = $recoveryLink.Arguments
-    $commandMatch = [regex]::Match($recoveryArguments, '^/d\s+/c\s+"{1,2}([^"\r\n]+\\Reset Password\.cmd)"{1,2}\s*$', 'IgnoreCase')
+    $expectedRecoveryArguments = '/d /c ""{0}""' -f $recoveryCommand
     if (!$recoveryTarget -or !$recoveryTarget.StartsWith($windowsPath, [StringComparison]::OrdinalIgnoreCase) -or
-        [IO.Path]::GetFileName($recoveryTarget) -ne 'cmd.exe' -or !$commandMatch.Success -or
+        [IO.Path]::GetFileName($recoveryTarget) -ne 'cmd.exe' -or $recoveryArguments -ne $expectedRecoveryArguments -or
         !(Test-Path -LiteralPath $recoveryTarget -PathType Leaf) -or
-        !(Test-Path -LiteralPath $commandMatch.Groups[1].Value -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $commandMatch.Groups[1].Value).Hash -ne (Get-FileHash -LiteralPath $recoveryCommand).Hash) {
+        !(Test-Path -LiteralPath $recoveryCommand -PathType Leaf)) {
         throw "Invalid recovery shortcut: target='$recoveryTarget', arguments='$recoveryArguments'."
     }
     Start-OpenLabStock -ExpectedSetup $candidate
