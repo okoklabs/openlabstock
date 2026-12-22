@@ -1,5 +1,5 @@
 ---
-import { ArrowDownToLine, ArrowUpFromLine, LogOut, QrCode, ScanLine, Search } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, ListChecks, LogOut, QrCode, Search, Video } from 'lucide-react';
 import '../styles/warehouse.css';
 ---
 <!doctype html>
@@ -35,7 +35,7 @@ import '../styles/warehouse.css';
           <label class="input-label">个人码或卡号<input id="badge" type="password" maxlength="128" autocomplete="off" aria-describedby="badge-help" required /></label>
           <button type="submit" class="primary">识别成员</button>
         </form>
-        <p id="badge-help" class="hint">校园卡需预先绑定。也可用 Tab 切换到「使用账号密码」。</p>
+        <p id="badge-help" class="hint">请用读卡器刷已绑定的卡，或用扫码枪扫个人码。没有外设也可以用账号密码。</p>
         <details id="manual-login">
           <summary>使用账号密码</summary>
           <form id="login-form" class="login-form">
@@ -49,7 +49,7 @@ import '../styles/warehouse.css';
 
       <section id="register" aria-labelledby="register-title" hidden>
         <div class="member-bar">
-          <div><strong id="member-name"></strong><span id="member-group"></span></div>
+          <div class="member-identity"><span class="member-label">当前登记人</span><strong id="member-name"></strong><span id="member-group"></span></div>
           <button id="end-session" type="button">结束 / 换人</button>
         </div>
         <div class="registration-entry">
@@ -62,18 +62,33 @@ import '../styles/warehouse.css';
         <h2 id="register-title">添加物品</h2>
         <form id="scan-form" class="inline-form">
           <label class="input-label">扫码或查找物品<input id="scan-text" type="text" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="输入名称、规格或盒编号" aria-describedby="lookup-help" /></label>
-          <button type="submit"><ScanLine size={18} aria-hidden="true" /> 查找</button>
+          <button type="submit"><Search size={18} aria-hidden="true" /> 查找</button>
         </form>
-        <p id="lookup-help" class="hint">扫标签直接添加。手工输入后按 <kbd>Enter</kbd> 查找。</p>
+        <div class="camera-tools">
+          <div class="scan-options">
+            <p id="lookup-help" class="hint">可用扫码枪，也可输入名称查找。</p>
+            <div class="camera-actions">
+              <button id="camera-toggle" type="button" aria-controls="camera-tools-panel" aria-expanded="false"><Video size={20} aria-hidden="true" /><span id="camera-toggle-label">用摄像头扫码</span></button>
+              <button id="camera-review" type="button" hidden><ListChecks size={18} aria-hidden="true" /> 核对清单</button>
+            </div>
+          </div>
+          <div id="camera-tools-panel" hidden>
+            <p id="camera-status" class="hint" role="status"></p>
+            <div id="camera-preview" class="camera-preview" hidden>
+              <video id="camera-video" muted playsinline aria-hidden="true"></video>
+              <span class="camera-frame" aria-hidden="true"></span>
+            </div>
+          </div>
+        </div>
         <div id="search-options" hidden>
           <p class="keyboard-help">按上下方向键选物品，按 <kbd>Enter</kbd> 添加。</p>
           <ul id="search-results" class="item-results" aria-label="可添加的物品"></ul>
         </div>
         </div>
         <form id="confirm-form">
-          <div class="cart-heading"><h2>登记清单</h2><span id="cart-count">0 项</span></div>
+          <div class="cart-heading"><h2 id="cart-title" tabindex="-1">登记清单</h2><span id="cart-count">0 项</span></div>
           <div class="cart-scroll">
-            <p id="cart-empty" class="hint">添加的物品会出现在这里。</p>
+            <p id="cart-empty" class="hint">扫标签或查找物品后，清单会显示在这里。确认后才更新库存。</p>
             <ol id="cart"></ol>
           </div>
           <div class="confirmation">

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Archive)
+param([Parameter(Mandatory)][string]$Archive, [switch]$CheckBrowserCamera)
 
 $ErrorActionPreference = 'Stop'
 $zip = Get-Item -LiteralPath $Archive
@@ -13,6 +13,7 @@ $previousProfile = $env:LOCALAPPDATA
 $previousInitialPassword = $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD
 $previousPort = $env:OPENLABSTOCK_PORTABLE_PORT
 $previousSourceCommit = $env:OPENLABSTOCK_SOURCE_COMMIT
+$previousBrowserPath = $env:PLAYWRIGHT_BROWSERS_PATH
 $portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $portProbe.Start()
 $testPort = $portProbe.LocalEndpoint.Port
@@ -183,6 +184,14 @@ try {
     $session = Open-AdminSession
     $recovered = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session
     if ($recovered.transactionTotal -ne 2 -or ($recovered.materials | Where-Object id -eq $material.id).quantity -ne 5) { throw 'Password recovery changed inventory or history.' }
+    if ($CheckBrowserCamera) {
+        Stop-Portable
+        Start-Portable -Warehouse
+        if (!$previousBrowserPath) { $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $previousProfile 'ms-playwright' }
+        $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
+        & node (Join-Path $PSScriptRoot '../../../tests/e2e/portable-camera-check.mjs') $baseUrl $material.id $cardNumber $restoredIdentity.name
+        if ($LASTEXITCODE -ne 0) { throw 'Portable browser camera check failed.' }
+    }
     $result = $true
     Write-Output 'Verified Windows portable ZIP: startup, card binding, warehouse registration, deduplication, restart, backup and restore, and data-safe owner password recovery.'
 } finally {
@@ -191,6 +200,7 @@ try {
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $previousInitialPassword
     $env:OPENLABSTOCK_PORTABLE_PORT = $previousPort
     $env:OPENLABSTOCK_SOURCE_COMMIT = $previousSourceCommit
+    $env:PLAYWRIGHT_BROWSERS_PATH = $previousBrowserPath
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     $target = (Resolve-Path -LiteralPath $scratch.FullName).ProviderPath
     if ($result -and $target.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $target) -like 'OpenLabStock *') {
