@@ -153,7 +153,8 @@ export function evidenceIsFresh(evidence, state, { maxAgeMs = null, node = null 
   if (node && evidence.node !== node) return false;
   if (maxAgeMs !== null) {
     const verifiedAt = Date.parse(evidence.verifiedAt ?? '');
-    if (!Number.isFinite(verifiedAt) || Date.now() - verifiedAt > maxAgeMs) return false;
+    const age = Date.now() - verifiedAt;
+    if (!Number.isFinite(age) || age < 0 || age > maxAgeMs) return false;
   }
   return true;
 }

@@ -29,7 +29,7 @@ try {
     runNode('version:next', ['scripts/next-version.mjs']);
     versionWasBumped = true;
   }
-  run('verify:auto', ['run', 'verify:auto', '--', '--full']);
+  run('verify:auto', ['run', 'verify:auto', '--', '--full', '--refresh-audit']);
   run('release', ['run', 'release', '--', ...releaseArgs]);
 } catch (error) {
   if (versionWasBumped) {

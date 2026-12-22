@@ -46,7 +46,8 @@ const publicReceipt = readPublicBoundaryReceipt(rootDir);
 const docsFresh = !force && docsReceipt?.format === 1 && docsReceipt.fingerprint === currentDocs.fingerprint;
 const publicFresh = !force && publicReceipt?.format === 1 && publicReceipt.fingerprint === currentPublic.fingerprint;
 const licensesFresh = !force && evidenceIsFresh(existing?.licenses, currentLicenses);
-const auditFresh = !force && evidenceIsFresh(existing?.audit, currentDependencies, { maxAgeMs: AUDIT_MAX_AGE_MS, node: process.version });
+const auditFresh = !force && !process.argv.includes('--refresh-audit')
+  && evidenceIsFresh(existing?.audit, currentDependencies, { maxAgeMs: AUDIT_MAX_AGE_MS, node: process.version });
 
 run('check:naming', ['run', 'check:naming']);
 if (!publicFresh) run('check:public', ['run', 'check:public']);
@@ -70,8 +71,8 @@ const receipt = {
   verifiedAt: new Date().toISOString(),
   node: process.version,
   checks: ['naming', 'public-boundary', 'docs', 'licenses', 'astro', 'build', 'tests', 'production-audit'],
-  licenses: { fingerprint: verifiedLicenses.fingerprint, verifiedAt: new Date().toISOString() },
-  audit: { fingerprint: verifiedDependencies.fingerprint, verifiedAt: new Date().toISOString(), node: process.version },
+  licenses: licensesFresh ? existing.licenses : { fingerprint: verifiedLicenses.fingerprint, verifiedAt: new Date().toISOString() },
+  audit: auditFresh ? existing.audit : { fingerprint: verifiedDependencies.fingerprint, verifiedAt: new Date().toISOString(), node: process.version },
 };
 writeFileSync(path.join(rootDir, VERIFICATION_RECEIPT), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
 console.log(`Verification receipt: ${VERIFICATION_RECEIPT}`);
