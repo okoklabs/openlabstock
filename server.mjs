@@ -34,6 +34,7 @@ import { normalizeInstanceId, readLatestBackupStatus } from './src/server/instan
 import { createBuildInfo, withBuildCapabilities } from './src/server/build-info.mjs';
 import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejectOversizedBody, responseCanWrite } from './src/server/http-input.mjs';
 import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
+import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import {
   authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, getWarehouseBaseline, newWarehouseReceiver,
   normalizeWarehouseRegistration, pullWarehouseBaseline, queueWarehouseOperation, readWarehousePairingCode,
@@ -1814,7 +1815,8 @@ async function registerAndQueueWorkbench(request, response, view, user, kind, id
 }
 
 const warehouseTerminal = createWarehouseTerminal({
-  sendJson, readJsonBody, readStore, getSession,
+  sendJson, readJsonBody, readStore, getSession, canManageUser,
+  readBadgeKey: warehouseBadgeKey(dataDir),
   checkCardAttempt(request) {
     const attempt = loginAttemptState(request, '', 'warehouse-card');
     if (attempt.limited) throw Object.assign(new Error('刷卡尝试次数过多，请稍后重试或使用账号密码。'), { statusCode: 429 });
@@ -1842,7 +1844,7 @@ const warehouseTerminal = createWarehouseTerminal({
   audit: (request, actor, target, action) => appendAuditLog(request, actor, {
     action: `warehouse.${action}`,
     targetType: 'user', targetId: target.id, targetName: target.name,
-    summary: { badge_issue: '发放仓库个人码', badge_revoke: '吊销仓库个人码', card_bind: '绑定仓库登记卡', card_unbind: '解绑仓库登记卡' }[action],
+    summary: { badge_create: '生成仓库个人码', badge_replace: '更换仓库个人码', badge_revoke: '停用仓库个人码', card_bind: '绑定仓库登记卡', card_unbind: '解绑仓库登记卡' }[action],
   }),
 });
 
@@ -2426,7 +2428,8 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/bootstrap' && request.method === 'GET') {
-    return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs), warehouseSettings: warehouseSettingsMode(request, user) });
+    return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs), warehouseSettings: warehouseSettingsMode(request, user),
+      warehouseCredentials: warehouseEnabled && warehouseLocalRequest(request) });
   }
 
   if (url.pathname === '/api/settings' && request.method === 'PATCH') {
@@ -3131,7 +3134,7 @@ async function handleApi(request, response, url) {
       }
       store.users = store.users.filter((candidate) => candidate.id !== target.id);
       clearSessionsForUser(target.id);
-      requestStorage.getStore().revokeWarehouseBadge(target.id);
+      requestStorage.getStore().removeWarehouseBadge(target.id);
       await writeStore({ operation: 'syncStore', store });
       return sendJson(response, 200, { ok: true });
     }

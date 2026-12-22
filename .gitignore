@@ -11,6 +11,7 @@ backups/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+warehouse-badge.key
 *.tar.gz
 *.manifest.txt
 *.log

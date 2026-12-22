@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { freePort } from '../../scripts/test-http-port.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -475,10 +475,12 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await page.goto(`${baseUrl}/warehouse/?setup=1`);
   await selectWarehouseMember(page, member.username);
   await expect(purpose).toBeHidden();
-  await page.getByRole('button', { name: '发放或补发' }).click();
-  await expect(page.locator('#issued-code')).toHaveText(/^OLS1[A-F0-9]{32}$/);
-  const code = await page.locator('#issued-code').innerText();
-  await page.getByRole('link', { name: '打开登记终端' }).click();
+  const badgeResponse = page.waitForResponse('**/api/warehouse/badge');
+  await page.getByRole('button', { name: '查看个人码' }).click();
+  const { code } = await (await badgeResponse).json();
+  expect(code).toMatch(/^OLS1[A-F0-9]{32}$/);
+  await expect(page.getByRole('img', { name: '成员个人二维码' })).toBeVisible();
+  await page.goto(`${baseUrl}/warehouse/`);
   const badge = page.getByLabel('个人码或卡号', { exact: true });
   await badge.fill(code);
   await badge.press('Enter');
@@ -1004,10 +1006,76 @@ test('普通成员打开系统设置时只显示个人账号面板', async ({ pa
   await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', true);
   await expect(page.locator('[data-open-warehouse-sync]')).toHaveJSProperty('hidden', true);
   await expect(page.locator('[data-manage-warehouse-badges]')).toHaveJSProperty('hidden', true);
+  await dialog.getByRole('link', { name: '查看我的个人码' }).click();
+  await expect(page.getByRole('heading', { name: '我的仓库个人码' })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: '查找成员' })).toBeHidden();
+  await expect(page.getByLabel('读取卡号')).toBeHidden();
+  const viewBadge = page.getByRole('button', { name: '查看个人码' });
+  const qr = page.getByRole('img', { name: '成员个人二维码' });
+  const getCode = async () => {
+    const reply = page.waitForResponse('**/api/warehouse/badge');
+    await viewBadge.click();
+    await expect(qr).toBeVisible();
+    return (await (await reply).json()).code;
+  };
+  const firstCode = await getCode();
+  expect(firstCode).toMatch(/^OLS1[A-F0-9]{32}$/);
+  const png = page.getByRole('button', { name: '保存 PNG' });
+  await page.getByRole('button', { name: '隐藏个人码' }).click();
+  await expect(qr).toBeHidden();
+  await expect(png).toBeHidden();
+  expect(await getCode()).toBe(firstCode);
+  const expectedImage = await qr.evaluate((canvas) => canvas.toDataURL('image/png').split(',')[1]);
+  const waitDownload = page.waitForEvent('download');
+  await png.click();
+  const download = await waitDownload;
+  expect(download.suggestedFilename()).toBe('OpenLabStock-个人码.png');
+  const image = await readFile(await download.path());
+  expect(image.equals(Buffer.from(expectedImage, 'base64'))).toBe(true);
+  expect(image.readUInt32BE(16)).toBeGreaterThanOrEqual(384);
+  await expect(page.getByRole('button', { name: '更换个人码' })).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) await page.screenshot({ path: testInfo.outputPath('own-warehouse-code.png') });
   const maintenance = await page.request.get(`${baseUrl}/api/admin/maintenance-status`);
   expect(maintenance.status()).toBe(403);
 });
 
+
+test('退出工作台后进入共享登记，浏览器后退也需要重新登录', async ({ page }, testInfo) => {
+  const login = await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  expect(login.ok()).toBeTruthy();
+  const sessionCookie = login.headers()['set-cookie'].split(';')[0];
+  await page.goto(baseUrl + '/?view=members');
+  const members = page.locator('[data-view="members"]');
+  await expect(members.getByRole('heading', { name: '成员管理' })).toBeVisible();
+  await members.getByRole('link', { name: '个人码与卡片' }).click();
+  await selectWarehouseMember(page, 'student');
+  await page.getByRole('button', { name: '查看个人码' }).click();
+  const qr = page.getByRole('img', { name: '成员个人二维码' });
+  await expect(qr).toBeVisible();
+  const handoff = page.getByRole('button', { name: '退出并进入登记待机' });
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+    await page.screenshot({ path: testInfo.outputPath('warehouse-handoff.png') });
+  }
+  await page.route('**/api/logout', (route) => route.fulfill({ status: 503, json: { error: 'test: unavailable' } }), { times: 1 });
+  await handoff.click();
+  await expect(page.locator('#notice')).toContainText('未能确认工作台已退出');
+  await expect(qr).toBeHidden();
+  await expect(page).toHaveURL(/\/warehouse\/\?setup=1$/);
+  await expect(handoff).toBeEnabled();
+  await handoff.click();
+  await expect(page).toHaveURL(baseUrl + '/warehouse/');
+  await expect(page.getByLabel('个人码或卡号', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '管理个人码与卡片' })).toBeHidden();
+  expect((await page.request.get(baseUrl + '/api/bootstrap')).status()).toBe(401);
+  expect((await fetch(baseUrl + '/api/bootstrap', { headers: { Cookie: sessionCookie } })).status).toBe(401);
+  await page.goBack();
+  await expect(page.locator('#login-username')).toBeVisible();
+  await expect(members.getByRole('heading', { name: '成员管理' })).toBeHidden();
+  await page.goto(baseUrl + '/warehouse/?mine=1');
+  await expect(page.locator('#notice')).toContainText('请先登录本机工作台');
+  await expect(page.getByRole('button', { name: '保存 PNG' })).toBeHidden();
+});
 
 test('个人码与卡片可找同名成员，换人后不会显示上一位的二维码或卡号', async ({ page }, testInfo) => {
   const base = await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
@@ -1024,13 +1092,18 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   await page.goto(baseUrl + '/?view=members');
   const members = page.locator('[data-view="members"]');
   await expect(members.getByRole('heading', { name: '成员管理' })).toBeVisible();
-  await members.getByRole('link', { name: '个人码与卡片' }).click();
+  await members.getByRole('button', { name: '管理成员 王明', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: '管理成员' });
+  await expect(dialog.getByRole('heading', { name: '仓库登记凭证' })).toBeVisible();
+  await expect(dialog.locator('[data-member-warehouse-status]')).toHaveText('个人码：首次查看自动生成 · 卡片：未绑定');
+  await dialog.getByRole('link', { name: '查看个人码与管理卡片' }).click();
   const search = page.getByRole('searchbox', { name: '查找成员' });
   const selected = page.locator('#member-selection');
   const choices = page.locator('#member-results button');
-  const issue = page.getByRole('button', { name: '发放或补发' });
+  const view = page.getByRole('button', { name: '查看个人码' });
   await expect(search).toBeVisible();
-  await expect(issue).toBeHidden();
+  await expect(selected).toContainText('王明');
+  await expect(view).toBeEnabled();
   await search.fill('王明');
   await expect(page.locator('#member-count')).toHaveText('2 位匹配成员');
   await search.press('ArrowDown');
@@ -1042,13 +1115,13 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   await expect(selected).toContainText('账号：card_fixture_b');
   const card = page.getByLabel('读取卡号');
   await card.fill('00001847');
-  await issue.click();
+  await view.click();
   await expect(page.locator('#issued')).toBeVisible();
   await search.fill('no-such-member');
   await expect(page.locator('#member-empty')).toHaveText('没有匹配的成员。试试其他姓名或账号。');
-  await expect(page.locator('#issued-code')).toBeEmpty();
+  await expect(page.locator('#issued')).toBeHidden();
   await expect(card).toHaveValue('');
-  await expect(issue).toBeHidden();
+  await expect(view).toBeHidden();
 
   await search.fill('CARD_FIXTURE_A');
   await expect(choices).toHaveCount(1);
@@ -1068,16 +1141,27 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
     }
   });
   try {
-    await issue.click();
+    await view.click();
     expect(await badgeRequest.promise).toBe(200);
     await selectWarehouseMember(page, 'card_fixture_b');
     await expect(selected).toContainText('账号：card_fixture_b');
   } finally {
     allowReply.resolve();
   }
-  await expect(page.locator('#notice')).toContainText('当前已切换成员，未显示该二维码');
-  await expect(page.locator('#issued-code')).toBeEmpty();
+  await expect(view).toBeEnabled();
+  await expect(page.locator('#issued')).toBeHidden();
+  expect(await page.locator('#badge-qr').evaluate((canvas) => !canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((value) => value))).toBe(true);
   await expect(card).toHaveValue('');
+  const revoke = page.getByRole('button', { name: '停用个人码', exact: true });
+  await revoke.click();
+  const confirmation = page.getByRole('dialog', { name: '停用个人码？' });
+  await confirmation.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(view).toBeEnabled();
+  await revoke.click();
+  await confirmation.getByRole('button', { name: '停用个人码', exact: true }).click();
+  await expect(page.locator('#badge-status')).toContainText('个人码已停用');
+  await expect(view).toBeHidden();
+  await expect(page.getByRole('button', { name: '重新启用个人码' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   await page.getByRole('link', { name: '前往成员管理' }).click();
   await expect(members.getByRole('button', { name: '添加成员' })).toBeVisible();

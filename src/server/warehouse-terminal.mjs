@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { parseCookies } from './http-input.mjs';
 import { inventoryTargetFromQrText, materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { balancesForUnit, inventoryUnitDisplayLabel, statusesForMaterial } from '../../packages/core/src/domain/inventory/detail.mjs';
@@ -10,6 +10,20 @@ const maxLines = 50;
 const badgePattern = /^OLS1[A-F0-9]{32}$/;
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+
+function personalCode(key, userId, nonce) {
+  return `OLS1${createHmac('sha256', key).update(`warehouse-badge\0${userId}\0${nonce}`).digest('hex').slice(0, 32).toUpperCase()}`;
+}
+
+function readableBadge(row, key, userId) {
+  if (!row) return { badgeStatus: 'ready' };
+  if (row.revoked) return { badgeStatus: 'revoked' };
+  if (key && row.nonce) {
+    const code = personalCode(key, userId, row.nonce);
+    if (digest(code) === row.token_hash) return { badgeStatus: 'active', code };
+  }
+  return { badgeStatus: 'legacy' };
+}
 
 function cardDigest(value) {
   const card = typeof value === 'string' ? value.trim() : '';
@@ -48,7 +62,7 @@ function itemCatalog(store, user) {
   return items;
 }
 
-export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, getSession, checkPassword, checkCardAttempt, register, audit, enqueueSync, syncOverview }) {
+export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, getSession, canManageUser, readBadgeKey, checkPassword, checkCardAttempt, register, audit, enqueueSync, syncOverview }) {
   const sessions = new Map();
 
   function identify(view, request) {
@@ -84,11 +98,19 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
     };
   }
 
-  function requireAdmin(view, request) {
+  function requireWorkBenchUser(view, request) {
     const session = getSession(request);
     const actor = session && view.readActiveUser(session.userId);
-    if (actor?.role !== 'admin') throw failure(403, '请先在工作台以管理员身份登录。');
+    if (!actor) throw failure(403, '请先登录本机工作台。');
     return actor;
+  }
+
+  function managedMember(view, actor, userId) {
+    if (actor.role !== 'admin') throw failure(403, '只有系统所有者或系统管理员可以管理其他成员的登记凭证。');
+    const target = view.readActiveUser(String(userId ?? ''));
+    if (!target) throw failure(404, '请选择启用中的成员。');
+    if (!canManageUser(actor, target)) throw failure(403, '不能管理系统所有者或其他系统管理员的登记凭证。');
+    return target;
   }
 
   async function handle(request, response, url, view) {
@@ -99,31 +121,52 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
         return sendJson(response, 200, { enabled: true, idleMs, sync: syncOverview(view) });
       }
       case 'GET /api/warehouse/members': {
-        requireAdmin(view, request);
+        const actor = requireWorkBenchUser(view, request);
+        if (actor.role !== 'admin') throw failure(403, '请先在工作台以管理员身份登录。');
         const store = await readStore();
-        const members = store.users.filter((user) => user.active).map(({ id, name, username }) => ({ id, name, username, cardBound: view.hasWarehouseCard(id) }));
+        const members = store.users.filter((user) => user.active && canManageUser(actor, user))
+          .map(({ id, name, username }) => ({ id, name, username, cardBound: view.hasWarehouseCard(id) }));
         return sendJson(response, 200, { members });
       }
+      case 'GET /api/warehouse/credentials': {
+        const actor = requireWorkBenchUser(view, request);
+        const userId = url.searchParams.get('userId');
+        const target = userId === null ? actor : managedMember(view, actor, userId);
+        const key = await readBadgeKey();
+        const { badgeStatus } = readableBadge(view.readWarehouseBadge(target.id), key, target.id);
+        return sendJson(response, 200, { name: target.name, badgeStatus, cardBound: view.hasWarehouseCard(target.id) });
+      }
       case 'POST /api/warehouse/badge': {
-        const actor = requireAdmin(view, request);
+        const actor = requireWorkBenchUser(view, request);
         const input = await readJsonBody(request);
-        const target = view.readActiveUser(String(input?.userId ?? ''));
-        if (!target) throw failure(404, '请选择启用中的成员。');
-        const revoke = input.action === 'revoke';
-        if (!revoke && input.action !== 'issue') throw failure(400, '请选择发放或吊销个人码。');
-        const code = revoke ? '' : `OLS1${randomBytes(16).toString('hex').toUpperCase()}`;
-        if (revoke) view.revokeWarehouseBadge(target.id);
-        else view.setWarehouseBadge(target.id, digest(code));
-        await audit(request, actor, target, revoke ? 'badge_revoke' : 'badge_issue');
-        return sendJson(response, 200, { code });
+        const action = input?.action;
+        if (!['view', 'replace', 'revoke'].includes(action)) throw failure(400, '请选择查看、更换或停用个人码。');
+        const target = action === 'view' && input.userId === undefined ? actor : managedMember(view, actor, input.userId);
+        const row = view.readWarehouseBadge(target.id);
+        if (action === 'revoke') {
+          if (!row) throw failure(409, '此成员还未查看过个人码。');
+          if (!row.revoked) {
+            view.revokeWarehouseBadge(target.id);
+            await audit(request, actor, target, 'badge_revoke');
+          }
+          return sendJson(response, 200, { badgeStatus: 'revoked' });
+        }
+        if (action === 'view' && row) {
+          return sendJson(response, 200, readableBadge(row, await readBadgeKey(), target.id));
+        }
+        const key = await readBadgeKey(true);
+        const nonce = randomBytes(16).toString('hex');
+        const code = personalCode(key, target.id, nonce);
+        view.setWarehouseBadge(target.id, digest(code), nonce);
+        await audit(request, actor, target, action === 'replace' && row ? 'badge_replace' : 'badge_create');
+        return sendJson(response, 200, { badgeStatus: 'active', code });
       }
       case 'POST /api/warehouse/card': {
-        const actor = requireAdmin(view, request);
+        const actor = requireWorkBenchUser(view, request);
         const input = await readJsonBody(request);
         const unbind = input?.action === 'unbind';
         if (!unbind && input?.action !== 'bind') throw failure(400, '请选择绑定或解绑卡片。');
-        const target = view.readActiveUser(String(input?.userId ?? ''));
-        if (!target) throw failure(404, '请选择启用中的成员。');
+        const target = managedMember(view, actor, input.userId);
         if (unbind) {
           view.removeWarehouseCard(target.id);
         } else {

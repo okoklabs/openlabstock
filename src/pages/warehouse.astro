@@ -1,5 +1,5 @@
 ---
-import { ArrowDownToLine, ArrowUpFromLine, ScanLine, Search } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, LogOut, QrCode, ScanLine, Search } from 'lucide-react';
 import '../styles/warehouse.css';
 ---
 <!doctype html>
@@ -20,7 +20,7 @@ import '../styles/warehouse.css';
       </div>
     </header>
     <main>
-      <div class="intro">
+      <div class="intro" id="warehouse-intro">
         <h1>仓库登记</h1>
         <div class="warehouse-purpose">
           <p>供成员在仓库共用电脑上轮流登记出入库。记录保存在本机，断网也能登记。</p>
@@ -98,6 +98,15 @@ import '../styles/warehouse.css';
         </form>
       </dialog>
 
+      <dialog id="credential-dialog" aria-labelledby="credential-dialog-title">
+        <h2 id="credential-dialog-title"></h2>
+        <p id="credential-dialog-description" class="hint"></p>
+        <form method="dialog" class="actions">
+          <button value="cancel" autofocus>取消</button>
+          <button id="confirm-credential" value="accept" class="primary">确认</button>
+        </form>
+      </dialog>
+
       <section id="sync-review" aria-labelledby="sync-review-title" hidden>
         <div class="cart-heading"><h2 id="sync-review-title">登记同步</h2><a href="/warehouse/">返回登记终端</a></div>
         <p id="sync-review-summary" role="status"></p>
@@ -125,8 +134,11 @@ import '../styles/warehouse.css';
       </section>
 
       <section id="setup" aria-labelledby="setup-title" hidden>
-        <div class="cart-heading"><h2 id="setup-title">个人码与卡片</h2><a href="/warehouse/">打开登记终端</a></div>
-        <div class="member-picker">
+        <div class="cart-heading credentials-heading">
+          <h2 id="setup-title">个人码与卡片</h2>
+          <button id="handoff-terminal" type="button"><LogOut size={16} aria-hidden="true" /><span id="handoff-terminal-label">退出并进入登记待机</span></button>
+        </div>
+        <div class="member-picker" id="member-picker">
           <div class="input-label">
             <label for="member-search">查找成员</label>
             <div class="member-search-field"><Search size={18} aria-hidden="true" /><input id="member-search" type="search" placeholder="输入姓名或账号" maxlength="120" autocomplete="off" aria-controls="member-results" /></div>
@@ -140,27 +152,31 @@ import '../styles/warehouse.css';
           <p id="member-selection" tabindex="-1" hidden>已选： <strong id="selected-member-name"></strong> <span id="selected-member-account"></span></p>
         </div>
         <div id="member-credentials" hidden>
-        <div class="credential-section">
-        <h3>已有校园卡 / NFC 卡</h3>
-        <p id="card-status" class="hint" aria-live="polite">先选择成员。</p>
-        <form id="card-form">
-          <label class="input-label">读取卡号<input id="card" type="password" maxlength="128" autocomplete="off" aria-describedby="card-help" required /></label>
-          <p id="card-help" class="hint">选中输入框后刷卡，再选择「保存绑定」。系统仅记录绑定关系，卡片内容保持原样。</p>
-          <div class="actions"><button id="bind-card" type="submit" class="primary" value="bind" disabled>保存绑定</button><button id="unbind-card" type="submit" value="unbind" formnovalidate disabled>解绑卡片</button></div>
-        </form>
-        </div>
-        <div class="credential-section">
-        <h3>个人二维码</h3>
-        <p class="hint">补发后旧码立即失效。请把新码单独交给成员本人。</p>
-        <form id="issue-form">
-          <div class="actions"><button type="submit" class="primary" value="issue">发放或补发</button><button type="submit" value="revoke">吊销个人码</button></div>
-        </form>
-        <div id="issued" hidden>
-          <canvas id="badge-qr" role="img" aria-label="成员个人二维码"></canvas>
-          <p><code id="issued-code"></code></p>
-          <button id="hide-badge" type="button">隐藏个人码</button>
-        </div>
-        </div>
+          <div class="credential-section">
+            <h3 id="badge-heading">个人二维码</h3>
+            <p id="badge-status" class="hint" aria-live="polite"></p>
+            <form id="personal-code-form">
+              <div class="actions">
+                <button id="view-badge" type="submit" class="primary" value="view" aria-controls="issued" aria-expanded="false"><QrCode size={18} aria-hidden="true" /><span id="view-badge-label">查看个人码</span></button>
+                <button id="replace-badge" type="submit" value="replace" hidden>更换个人码</button>
+                <button id="revoke-badge" type="submit" value="revoke" hidden>停用个人码</button>
+              </div>
+            </form>
+            <div id="issued" hidden>
+              <canvas id="badge-qr" role="img" aria-label="成员个人二维码"></canvas>
+              <button id="save-badge" type="button" aria-describedby="save-badge-help"><ArrowDownToLine size={16} aria-hidden="true" />保存 PNG</button>
+              <p class="hint" id="save-badge-help">可存到自己的设备或打印。此码只用于这台电脑的仓库登记，请勿转发。使用共用电脑时，请勿把图片留在下载目录。</p>
+            </div>
+          </div>
+          <div class="credential-section" id="card-section">
+            <h3>已有校园卡 / NFC 卡</h3>
+            <p id="card-status" class="hint" aria-live="polite">先选择成员。</p>
+            <form id="card-form">
+              <label class="input-label">读取卡号<input id="card" type="password" maxlength="128" autocomplete="off" aria-describedby="card-help" required /></label>
+              <p id="card-help" class="hint">选中输入框后刷卡，再选择「保存绑定」。系统仅记录绑定关系，卡片内容保持原样。</p>
+              <div class="actions"><button id="bind-card" type="submit" class="primary" value="bind" disabled>保存绑定</button><button id="unbind-card" type="submit" value="unbind" formnovalidate disabled>解绑卡片</button></div>
+            </form>
+          </div>
         </div>
       </section>
     </main>

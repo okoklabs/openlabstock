@@ -6,7 +6,7 @@ import { migrateWarehouseSync, warehouseSyncReader, warehouseSyncWriter } from '
 
 const DATABASE_FILE = 'labstock.sqlite';
 const LEGACY_FILE = 'store.json';
-export const CURRENT_SCHEMA_VERSION = 20;
+export const CURRENT_SCHEMA_VERSION = 21;
 const REQUIRED_TABLES = ['metadata', 'settings', 'groups', 'users', 'materials', 'transactions', 'sessions'];
 const ENHANCED_INVENTORY_TABLES = ['inventory_statuses', 'inventory_units', 'inventory_unit_balances', 'inventory_events'];
 
@@ -294,6 +294,13 @@ function createSchema(database) {
 
 function migrateSchema(database) {
   migrateWarehouseSync(database);
+  const badgeColumns = database.prepare('PRAGMA table_info(warehouse_badges)').all();
+  if (!badgeColumns.some(({ name }) => name === 'nonce')) {
+    database.exec('ALTER TABLE warehouse_badges ADD COLUMN nonce TEXT');
+  }
+  if (!badgeColumns.some(({ name }) => name === 'revoked')) {
+    database.exec('ALTER TABLE warehouse_badges ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1))');
+  }
   const previousSchemaVersion = Number(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value ?? 0);
   const usersSql = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()?.sql ?? '';
   if (!usersSql.includes("'inventory'")) {
@@ -613,6 +620,12 @@ export function validateBackupDatabase(databasePath, { clearSessions = false, al
     }
     if (schemaVersion >= 20 && !tables.has('warehouse_cards')) {
       throw new Error('数据库缺少仓库登记卡绑定表');
+    }
+    if (schemaVersion >= 21) {
+      const badgeColumns = new Set(database.prepare('PRAGMA table_info(warehouse_badges)').all().map(({ name }) => name));
+      if (!['user_id', 'token_hash', 'nonce', 'revoked'].every((name) => badgeColumns.has(name))) {
+        throw new Error('数据库缺少仓库个人码字段');
+      }
     }
 
     const settings = database.prepare('SELECT COUNT(*) AS count FROM settings').get().count;
@@ -1880,7 +1893,8 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       queryStocktakes: () => queryStocktakes(readDatabase),
       readStocktake: (stocktakeId) => readStocktake(readDatabase, stocktakeId),
       getSession: (token) => readDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
-      findWarehouseBadge: (hash) => readDatabase.prepare('SELECT user_id FROM warehouse_badges WHERE token_hash = ?').get(hash),
+      findWarehouseBadge: (hash) => readDatabase.prepare('SELECT user_id FROM warehouse_badges WHERE token_hash = ? AND revoked = 0').get(hash),
+      readWarehouseBadge: (userId) => readDatabase.prepare('SELECT token_hash, nonce, revoked FROM warehouse_badges WHERE user_id = ?').get(userId),
       findWarehouseCard: (hash) => readDatabase.prepare('SELECT user_id FROM warehouse_cards WHERE card_hash = ?').get(hash),
       hasWarehouseCard: (userId) => Boolean(readDatabase.prepare('SELECT 1 FROM warehouse_cards WHERE user_id = ?').get(userId)),
     };
@@ -1952,11 +1966,15 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
         throw new Error('Unsupported write command');
       },
       getSession: (token) => writeDatabase.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash(token)),
-      findWarehouseBadge: (hash) => writeDatabase.prepare('SELECT user_id FROM warehouse_badges WHERE token_hash = ?').get(hash),
-      setWarehouseBadge: (userId, hash) => writeDatabase.prepare(`INSERT INTO warehouse_badges (user_id, token_hash) VALUES (?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash`).run(userId, hash),
-      revokeWarehouseBadge: (userId) => writeDatabase.prepare('DELETE FROM warehouse_badges WHERE user_id = ?').run(userId),
+      findWarehouseBadge: (hash) => writeDatabase.prepare('SELECT user_id FROM warehouse_badges WHERE token_hash = ? AND revoked = 0').get(hash),
+      readWarehouseBadge: (userId) => writeDatabase.prepare('SELECT token_hash, nonce, revoked FROM warehouse_badges WHERE user_id = ?').get(userId),
+      setWarehouseBadge: (userId, hash, nonce) => writeDatabase.prepare(`INSERT INTO warehouse_badges (user_id, token_hash, nonce) VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash, nonce = excluded.nonce, revoked = 0`).run(userId, hash, nonce),
+      // Remove the old verifier as well as marking the row, so an older build cannot accept a revoked code.
+      revokeWarehouseBadge: (userId) => writeDatabase.prepare("UPDATE warehouse_badges SET token_hash = 'revoked:' || user_id, nonce = NULL, revoked = 1 WHERE user_id = ?").run(userId),
+      removeWarehouseBadge: (userId) => writeDatabase.prepare('DELETE FROM warehouse_badges WHERE user_id = ?').run(userId),
       findWarehouseCard: (hash) => writeDatabase.prepare('SELECT user_id FROM warehouse_cards WHERE card_hash = ?').get(hash),
+      hasWarehouseCard: (userId) => Boolean(writeDatabase.prepare('SELECT 1 FROM warehouse_cards WHERE user_id = ?').get(userId)),
       setWarehouseCard: (userId, hash) => writeDatabase.prepare(`INSERT INTO warehouse_cards (user_id, card_hash) VALUES (?, ?)
         ON CONFLICT(user_id) DO UPDATE SET card_hash = excluded.card_hash`).run(userId, hash),
       removeWarehouseCard: (userId) => writeDatabase.prepare('DELETE FROM warehouse_cards WHERE user_id = ?').run(userId),

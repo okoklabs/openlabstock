@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { freePort, listenForTest } from '../scripts/test-http-port.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -546,7 +546,7 @@ test('随机混合登记、导入和盘点逐步核对余额、整批回滚和�
       assert.equal(result.response.status, status, url + ': ' + result.payload.error);
       return result.payload;
     };
-    const badge = await call('warehouse/badge', { userId: (await call('bootstrap')).user.id, action: 'issue' });
+    const badge = await call('warehouse/badge', { action: 'view' });
     const operation = fc.record({ kind: fc.constantFrom('in', 'out', 'batch', 'import', 'stocktake'),
       index: fc.integer({ min: 0, max: 1 }), quantity: fc.integer({ min: 1, max: 12 }) });
     let run = 0;
@@ -641,11 +641,38 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     assert.deepEqual((await manageCard(bind)).payload, { cardBound: true });
     assert.equal((await manageCard({ ...bind, userId: ownerId })).response.status, 409);
     assert.equal((await call('identify', { code: card.slice(3) })).response.status, 401);
-    const setup = { userId: user.id, action: 'issue' };
+    const setup = { userId: user.id, action: 'view' };
     const manage = (body, session = owner) => request('/api/warehouse/badge', { body, session, origin, method: 'POST' });
     assert.equal((await manage(setup, member)).response.status, 403);
-    const issued = await manage(setup);
+    assert.equal((await manage({ action: 'view' }, {})).response.status, 403);
+    const initialStatus = await request('/api/warehouse/credentials', { session: member, origin });
+    assert.deepEqual(initialStatus.payload, { name: user.name, badgeStatus: 'ready', cardBound: true });
+    const [issued, concurrent] = await Promise.all([manage({ action: 'view' }, member), manage(setup)]);
     assert.equal(issued.response.status, 200, JSON.stringify(issued.payload));
+    assert.match(issued.payload.code, /^OLS1[A-F0-9]{32}$/);
+    assert.deepEqual(concurrent.payload, issued.payload);
+    assert.equal(issued.response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual((await manage({ action: 'view' }, member)).payload, issued.payload);
+    assert.equal((await request('/api/warehouse/credentials', { session: member, origin, requestHeaders: { Forwarded: 'host=example.test' } })).response.status, 404);
+    assert.equal((await request(`/api/warehouse/credentials?userId=${ownerId}`, { session: member, origin })).response.status, 403);
+    const groupId = (await request('/api/bootstrap', { session: owner, origin })).payload.groups[0].id;
+    for (const [username, role] of [['warehouse_admin', 'admin'], ['warehouse_inventory', 'inventory']]) {
+      const created = await request('/api/users', { session: owner, origin, method: 'POST',
+        body: { username, name: username, groupId, role, password: 'fixture-password' } });
+      assert.equal(created.response.status, 201, JSON.stringify(created.payload));
+    }
+    const peer = await login('warehouse_admin', 'fixture-password', origin);
+    const inventoryAdmin = await login('warehouse_inventory', 'fixture-password', origin);
+    assert.equal((await manage({ ...setup, userId: ownerId }, peer)).response.status, 403);
+    assert.equal((await manage({ ...setup, action: 'replace', userId: ownerId }, peer)).response.status, 403);
+    assert.equal((await manageCard({ ...bind, userId: ownerId }, peer)).response.status, 403);
+    assert.equal((await manage(setup, inventoryAdmin)).response.status, 403);
+    assert.equal((await manageCard(bind, inventoryAdmin)).response.status, 403);
+    assert.equal((await manage({ action: 'view' }, inventoryAdmin)).response.status, 200);
+    assert.deepEqual((await manage(setup, peer)).payload, issued.payload);
+    const peerDirectory = await request('/api/warehouse/members', { session: peer, origin });
+    assert.ok(peerDirectory.payload.members.find((entry) => entry.id === user.id));
+    assert.ok(!peerDirectory.payload.members.some((entry) => entry.id === ownerId || entry.username === 'warehouse_admin'));
     const identify = async (body) => {
       const result = await call('identify', body);
       assert.equal(result.response.status, 200, JSON.stringify(result.payload));
@@ -657,6 +684,10 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     assert.equal((await request('/api/bootstrap', { session: kiosk, origin })).response.status, 401);
     assert.equal((await call('members')).response.status, 403);
     const before = (await request('/api/bootstrap', { session: owner, origin })).payload;
+    assert.equal(before.warehouseCredentials, true);
+    for (const payload of [before, peerDirectory.payload, (await request('/api/warehouse/credentials', { session: member, origin })).payload]) {
+      assert.ok(!JSON.stringify(payload).includes(issued.payload.code));
+    }
     const basic = before.materials.find((item) => item.trackingMode === 'quantity' && item.quantity > 2);
     const tracked = await request('/api/materials', {
       body: { name: '仓库验收批次', category: '测试', unit: '盒', trackingMode: 'tracked' }, session: owner, origin, method: 'POST',
@@ -698,16 +729,23 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     await identify({ code: card });
     assert.equal((await call('touch', {})).response.status, 200);
     await identify({ code: issued.payload.code });
+    assert.deepEqual((await manage({ action: 'view' }, member)).payload, issued.payload);
     assert.deepEqual((await call('register', batch)).payload, results[0].payload);
     assert.equal((await call(label(`material=${basic.id}`))).payload.items[0].quantity, basic.quantity - 1);
     assert.equal((await call('register', { ...batch, counterparty: '不同去向' })).response.status, 409);
-    const replacement = await manage(setup);
+    const replacement = await manage({ ...setup, action: 'replace' });
     assert.equal(replacement.response.status, 200);
+    assert.notEqual(replacement.payload.code, issued.payload.code);
     assert.equal((await call('touch', {})).response.status, 401);
     assert.equal((await call('identify', { code: issued.payload.code })).response.status, 401);
     await identify({ code: replacement.payload.code });
     assert.equal((await manage({ ...setup, action: 'revoke' })).response.status, 200);
     assert.equal((await call('touch', {})).response.status, 401);
+    assert.deepEqual((await manage({ action: 'view' }, member)).payload, { badgeStatus: 'revoked' });
+    assert.equal((await call('identify', { code: replacement.payload.code })).response.status, 401);
+    const reactivated = await manage({ ...setup, action: 'replace' });
+    assert.equal(reactivated.payload.badgeStatus, 'active');
+    assert.notEqual(reactivated.payload.code, replacement.payload.code);
 
     await identify({ code: card });
     const newCard = '00D2-B3-99';
@@ -723,6 +761,7 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     const audit = await request('/api/audit-logs?mode=export&type=user', { session: owner, origin });
     assert.match(JSON.stringify(audit.payload), /warehouse\.card_bind/);
     assert.doesNotMatch(JSON.stringify(audit.payload), /0001280475|00D2-B3-99/);
+    assert.doesNotMatch(JSON.stringify(audit.payload), /OLS1[A-F0-9]{32}/);
     const disable = await request(`/api/users/${user.id}/status`, { method: 'PATCH', session: owner, origin, body: { active: false } });
     assert.equal(disable.response.status, 200);
     assert.equal((await call('touch', {})).response.status, 401);
@@ -730,6 +769,51 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
   } finally {
     await stopServer(process);
     await rm(warehouseDataDir, { recursive: true, force: true });
+  }
+});
+
+test('旧版仓库个人码迁移仍可扫描，换机丢失显示密钥不自动更换凭证', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'warehouse-badge-schema-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  const start = () => startServer(origin, dir, { WAREHOUSE_TERMINAL: '1' });
+  let process;
+  let db;
+  try {
+    process = await start();
+    const owner = await login('admin', 'admin123', origin);
+    const member = await login('student', 'demo123', origin);
+    const { user } = (await request('/api/bootstrap', { origin, session: member })).payload;
+    const badgeCall = (action, userId, session = member) => request('/api/warehouse/badge', {
+      origin, method: 'POST', session, body: { action, userId },
+    });
+    const scan = (code) => request('/api/warehouse/identify', { origin, method: 'POST', body: { code } });
+    const code = 'OLS1' + randomBytes(16).toString('hex').toUpperCase();
+    await stopServer(process);
+    process = undefined;
+    db = new DatabaseSync(path.join(dir, 'labstock.sqlite'));
+    db.exec(`ALTER TABLE warehouse_badges DROP COLUMN nonce;
+      ALTER TABLE warehouse_badges DROP COLUMN revoked;
+      UPDATE metadata SET value = '20' WHERE key = 'schema_version';`);
+    db.prepare('INSERT INTO warehouse_badges VALUES (?, ?)').run(user.id, createHash('sha256').update(code).digest('hex'));
+    db.close();
+    db = undefined;
+    process = await start();
+    assert.deepEqual((await badgeCall('view')).payload, { badgeStatus: 'legacy' });
+    assert.equal((await scan(code)).response.status, 200);
+    const replacement = (await badgeCall('replace', user.id, owner)).payload.code;
+    assert.match(replacement, /^OLS1[A-F0-9]{32}$/);
+    assert.equal((await scan(code)).response.status, 401);
+    assert.equal((await scan(replacement)).response.status, 200);
+    await stopServer(process);
+    process = undefined;
+    await rename(path.join(dir, 'warehouse-badge.key'), path.join(dir, 'fixture-key-away'));
+    process = await start();
+    assert.deepEqual((await badgeCall('view')).payload, { badgeStatus: 'legacy' });
+    assert.equal((await scan(replacement)).response.status, 200);
+  } finally {
+    db?.close();
+    await stopServer(process);
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -835,7 +919,7 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     })).response.status, 401);
     const options = await send(terminalOrigin, terminalOwner, '/api/warehouse/members');
     assert.equal(options.payload.members.find(({ id }) => id === newMember.id)?.cardBound, false);
-    const badge = await send(terminalOrigin, terminalOwner, '/api/warehouse/badge', { userId: newMember.id, action: 'issue' });
+    const badge = await send(terminalOrigin, terminalOwner, '/api/warehouse/badge', { userId: newMember.id, action: 'view' });
     assert.equal(badge.response.status, 200);
     const identity = await send(terminalOrigin, {}, '/api/warehouse/identify', { code: badge.payload.code });
     assert.equal(identity.response.status, 200, JSON.stringify(identity.payload));

@@ -231,15 +231,17 @@ test('public path scan blocks runtime data and browser results but permits examp
     await writeFile(path.join(root, 'warehouse-review-results', '.last-run.json'), '{}\n');
     await writeFile(path.join(root, '.env.example'), 'PORT=4388\n');
     await writeFile(path.join(root, '.env.production'), 'PASSWORD=do-not-publish\n');
+    await writeFile(path.join(root, 'config', 'warehouse-badge.key'), Buffer.alloc(32));
     await writeFile(path.join(root, 'config', 'safe.md'), 'Use https://user:secret@example.invalid/test only in a fixture.\n');
     const credentialUrl = ['https://', 'user', ':secret@', 'example.com/private\n'].join('');
     await writeFile(path.join(root, 'fixtures', 'server.txt'), credentialUrl);
     const allowed = scanPublicPaths(root, ['.env.example', 'config/safe.md']);
     assert.deepEqual(allowed.blocked, []);
-    const blocked = scanPublicPaths(root, ['.env.production', 'fixtures/server.txt', 'warehouse-review-results/.last-run.json']);
+    const blocked = scanPublicPaths(root, ['.env.production', 'fixtures/server.txt', 'warehouse-review-results/.last-run.json', 'config/warehouse-badge.key']);
     assert.equal(blocked.blocked.some((entry) => entry.path === '.env.production'), true);
     assert.equal(blocked.blocked.some((entry) => entry.path === 'fixtures/server.txt'), true);
     assert.equal(blocked.blocked.some((entry) => entry.path === 'warehouse-review-results/.last-run.json'), true);
+    assert.equal(blocked.blocked.some((entry) => entry.path === 'config/warehouse-badge.key'), true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
