@@ -7,7 +7,8 @@ import test from 'node:test';
 import fc from 'fast-check';
 import { openStorage } from '../storage.mjs';
 import { diffBaseline, restoreBaseline } from '../packages/contracts/src/warehouse/baseline.mjs';
-import { commitWarehouseBaseline, pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
+import { commitWarehouseBaseline, createWarehousePull, pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
+import { createWarehouseScheduler } from '../src/server/warehouse-scheduler.mjs';
 
 const pairing = () => ({ warehouseId: 'a', deviceId: 'desk' });
 const sample = (quantity = 1) => ({
@@ -167,6 +168,47 @@ test('a previously paired terminal refreshes the directory and scope at the same
     return true;
   }), 'online');
   assert.equal(query.get('revision'), full.revision);
+});
+
+for (const changed of [false, true]) test(`reconnect supersedes a queued pull (changed: ${changed})`, async (t) => {
+  const config = { ...pairing(), mode: 'terminal', destination: 'http://127.0.0.1/' };
+  const initial = warehouseBaselineEnvelope(pairing(), new URLSearchParams(), '', sample());
+  const view = { warehouseSync: {
+    head: () => null, lastOperation: () => '', baselineRevision: () => initial.revision,
+    needsMemberDirectoryRefresh: () => false,
+  } };
+  const writes = [];
+  const write = { warehouseSync: {
+    applyBaseline: (update) => { writes.push(update.revision); return true; },
+    markReviewCapability: (version) => writes.push(version),
+    saveInventoryUnitSync: (scope) => writes.push(scope),
+    markSyncSuccess: () => writes.push('success'),
+  } };
+  const queued = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const current = ++requests > 1;
+    const query = url.searchParams;
+    if (!current) query.delete('reviewVersion');
+    const data = sample(changed && !current ? 2 : 1);
+    return Response.json(warehouseBaselineEnvelope(pairing(), query, '', data, { inventoryUnitSync: current }));
+  });
+  const worker = createWarehouseScheduler({ pull: createWarehousePull(async (task) => {
+    queued.resolve();
+    await release.promise;
+    return task(write);
+  }) });
+  const first = worker.tick(view, config);
+  await Promise.race([queued.promise, first.then(() => { throw new Error('pull ended before reaching the writer'); })]);
+  worker.resume();
+  release.resolve();
+  await first;
+  assert.deepEqual(writes, []);
+  assert.equal(worker.snapshot().connection, 'checking');
+  await worker.tick(view, config);
+  assert.deepEqual(writes, [initial.revision, 2, true, 'success']);
+  assert.equal(worker.snapshot().connection, 'online');
 });
 
 test('inventory-unit support is explicit even when the snapshot has not changed', async (t) => {

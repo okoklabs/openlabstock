@@ -29,7 +29,7 @@ export function createWarehouseScheduler({ upload, pull, canRun = () => true, no
       pending = head?.state === 'pending';
       if (!pending) {
         if (now() < pullAt) return;
-        result = await pull(view, config);
+        result = await pull(view, config, () => epoch === generation);
       } else {
         // Only advance after the previous receipt is committed locally. Bound each burst
         // so a long backlog cannot monopolize the receiver or delay maintenance.
