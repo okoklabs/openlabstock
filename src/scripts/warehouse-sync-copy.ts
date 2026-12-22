@@ -12,9 +12,16 @@ export type WarehouseSyncProgress = {
   retryInSeconds?: number | null;
   pending?: number;
   conflict?: number;
+  inventoryUnitSync?: boolean | null;
 };
 
 export const warehouseQueuedReceipt = '已保存在这台电脑，等待自动同步到服务器。';
+
+export function warehouseInventoryScope(supported?: boolean | null) {
+  if (supported === false) return '只同步按总数量登记的耗材。按批次、单件或格位管理的物品，请在库存服务器上登记。';
+  if (supported === true) return '同步按总数量登记的耗材和库存单元（批次、单件、格位）。服务器既有流水不下载到本机。';
+  return '服务器未说明是否同步库存单元。按批次、单件或格位登记前，请先在库存服务器上核对。';
+}
 
 export function warehouseSyncAdvice(status: WarehouseSyncProgress) {
   if (status.connection === 'unauthorized') return '请核对登记机配对信息，再点“测试连接”恢复同步。';

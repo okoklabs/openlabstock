@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -174,6 +175,15 @@ test('Windows operations wizard reads every saved setting and preserves the remo
   assert.match(script, /"`\$NEXT_UPDATE_SCRIPT" update/);
   assert.match(script, /"`\$NEXT_UPDATE_SCRIPT" status/);
   assert.doesNotMatch(script, /Quote-Bash \$NEXT_UPDATE_SCRIPT/);
+});
+
+test('Windows updater rejects a bad local archive and checks both uploaded files before extraction', (t) => {
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File',
+    path.join(rootDir, 'tests', 'fixtures', 'windows-update-archive.ps1'), '-OperationsPath', operationsPath],
+  { encoding: 'utf8', timeout: 20_000 });
+  if (result.error?.code === 'ENOENT') return t.skip('PowerShell is not installed');
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
 test('Windows operations wizard stops on unreadable saved configuration instead of guessing defaults', () => {
