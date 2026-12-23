@@ -1262,6 +1262,10 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     }
     const centerUnit = (await request(`/api/inventory-units?materialId=${trackedId}`, { origin: receiverA, session: centerA })).payload.units[0];
     assert.deepEqual(centerUnit.balances.map(({ statusId, quantity }) => [statusId, quantity]), [[used.payload.inventoryEvent.toStatusId, 1]]);
+    const centerEvents = (await request(`/api/inventory-events?materialId=${trackedId}`, { origin: receiverA, session: centerA })).payload.events;
+    const useIds = centerEvents.filter((event) => event.eventType === 'use' && event.inventoryUnitId === centerUnit.id).map((event) => event.id);
+    assert.equal(useIds.length, 1);
+    assert.deepEqual(delivered[5].recordIds, useIds, '使用登记的回执应指向服务器事件，而不是虚构出库流水');
     assert.equal(await read(receiverB, centerB, first), first.quantity - 2);
 
     const uploaded = { operationId: randomUUID(), warehouseId: a.WAREHOUSE_SYNC_WAREHOUSE_ID, deviceId: a.WAREHOUSE_SYNC_DEVICE_ID,

@@ -43,6 +43,7 @@ import { latestUsableBackup, normalizeInstanceId, readLatestBackupStatus } from 
 import { createBuildInfo, withBuildCapabilities } from './src/server/build-info.mjs';
 import { bodyByteLength, decodePathSegment, parseCookies, parseRequestUrl, rejectOversizedBody, responseCanWrite } from './src/server/http-input.mjs';
 import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
+import { createWarehouseRegistration } from './src/server/warehouse-registration.mjs';
 import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import {
   authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, createWarehousePull, getWarehouseBaseline, newWarehouseReceiver,
@@ -1520,32 +1521,36 @@ function quantityBalance(material, type, quantity, { unit, insufficient } = {}) 
   throw Object.assign(new Error(messages[plan.reason]), { statusCode: plan.reason === 'invalid' ? 400 : 409 });
 }
 
-async function registerQuantity(response, view, user, input) {
-  const plan = await executeQuantityRegistration({ input, user, repository: quantityRepository(view, writeStore),
-    now: new Date(), createId: randomUUID });
-  if (!plan.ok) return sendJson(response, { invalid: 400, not_found: 404, conflict: 409 }[plan.reason], { error: plan.error });
-  const { material, transaction, createdMaterial } = plan;
-  return sendJson(response, 201, { transaction, material, createdMaterial });
+function registrationError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode });
 }
 
-async function registerInventoryUnit(response, store, user, unitId, input, { receiptOnly = false } = {}) {
+async function registerQuantity(view, user, input) {
+  const plan = await executeQuantityRegistration({ input, user, repository: quantityRepository(view, writeStore),
+    now: new Date(), createId: randomUUID });
+  if (!plan.ok) throw registrationError({ invalid: 400, not_found: 404, conflict: 409 }[plan.reason], plan.error);
+  const { material, transaction, createdMaterial } = plan;
+  return { transaction, material, createdMaterial };
+}
+
+async function registerInventoryUnit(store, user, unitId, input, { receiptOnly = false } = {}) {
   const unit = store.inventoryUnits.find((candidate) => candidate.id === unitId);
-  if (!unit) return sendJson(response, 404, { error: '库存单元不存在' });
+  if (!unit) throw registrationError(404, '库存单元不存在');
   const material = store.materials.find((candidate) => candidate.id === unit.materialId);
-  if (!material) return sendJson(response, 404, { error: '库存单元对应的耗材不存在' });
-  if (!material.active) return sendJson(response, 409, { error: '耗材已归档，请先恢复耗材档案' });
-  if (!unit.active) return sendJson(response, 409, { error: '该库存单元已归档，请先恢复后再登记' });
+  if (!material) throw registrationError(404, '库存单元对应的耗材不存在');
+  if (!material.active) throw registrationError(409, '耗材已归档，请先恢复耗材档案');
+  if (!unit.active) throw registrationError(409, '该库存单元已归档，请先恢复后再登记');
   const operation = ['in', 'use', 'out', 'state_change', 'access_change', 'position_change', 'dispose'].includes(input.operation) ? input.operation : null;
   const quantity = Number(input.quantity);
-  if (!operation || !Number.isFinite(quantity) || quantity <= 0) return sendJson(response, 400, { error: '库存单元操作或数量无效' });
+  if (!operation || !Number.isFinite(quantity) || quantity <= 0) throw registrationError(400, '库存单元操作或数量无效');
   const statuses = statusesForMaterial(store, material.id);
   const statusById = new Map(statuses.map((status) => [status.id, status]));
   const isInbound = operation === 'in';
   const occurredAt = occurredAtFromInput(input.occurredAt);
   const note = String(input.note ?? '').trim();
   const counterparty = String(input.counterparty ?? '').trim();
-  if (note.length > 500) return sendJson(response, 400, { error: '备注不能超过 500 个字符' });
-  if (counterparty.length > 120) return sendJson(response, 400, { error: '来源或去向不能超过 120 个字符' });
+  if (note.length > 500) throw registrationError(400, '备注不能超过 500 个字符');
+  if (counterparty.length > 120) throw registrationError(400, '来源或去向不能超过 120 个字符');
   let fromStatus = null;
   let fromAccess = null;
   let fromPositionCode = '';
@@ -1563,14 +1568,14 @@ async function registerInventoryUnit(response, store, user, unitId, input, { rec
   if (isInbound) {
     const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
     if (expiry.status === 'expired') {
-      return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit)}”已于 ${expiry.expiryDate} 过期，不能继续入库；请新建批次并填写新的有效期` });
+      throw registrationError(409, `库存单元“${inventoryUnitDisplayLabel(unit)}”已于 ${expiry.expiryDate} 过期，不能继续入库；请新建批次并填写新的有效期`);
     }
     targetStatus = statusById.get(String(input.toStatusId ?? input.statusId ?? ''));
-    if (!targetStatus) return sendJson(response, 400, { error: '请选择有效的入库状态' });
+    if (!targetStatus) throw registrationError(400, '请选择有效的入库状态');
     targetAccess = validateAccessTarget(store, input.toAccessScope === 'user' || input.accessScope === 'user' ? 'user' : 'shared', input.toOwnerUserId ?? input.ownerUserId);
     targetPositionCode = normalizedPositionCode(input.toPositionCode ?? input.positionCode);
-    if (user.role !== 'admin' && targetAccess.accessScope === 'user' && targetAccess.ownerUserId !== user.id) return sendJson(response, 403, { error: '只有系统管理员可以把自用库存登记给其他成员' });
-    if (!canManageInventory(user) && targetStatus.terminal) return sendJson(response, 403, { error: '不可用状态只能由库存管理员直接入库' });
+    if (user.role !== 'admin' && targetAccess.accessScope === 'user' && targetAccess.ownerUserId !== user.id) throw registrationError(403, '只有系统管理员可以把自用库存登记给其他成员');
+    if (!canManageInventory(user) && targetStatus.terminal) throw registrationError(403, '不可用状态只能由库存管理员直接入库');
     assertUnitCapacity(store, unit, quantity);
     const targetIdentity = {
       inventoryUnitId: unit.id,
@@ -1583,7 +1588,7 @@ async function registerInventoryUnit(response, store, user, unitId, input, { rec
     changeBalance(targetIdentity, quantity);
   } else {
     fromStatus = statusById.get(String(input.fromStatusId ?? ''));
-    if (!fromStatus) return sendJson(response, 400, { error: '请选择有效的原状态' });
+    if (!fromStatus) throw registrationError(400, '请选择有效的原状态');
     fromAccess = validateAccessSource(store, input.fromAccessScope === 'user' ? 'user' : 'shared', input.fromOwnerUserId);
     fromPositionCode = normalizedPositionCode(input.fromPositionCode);
     const fromIdentity = {
@@ -1594,23 +1599,23 @@ async function registerInventoryUnit(response, store, user, unitId, input, { rec
       positionCode: fromPositionCode,
     };
     sourceBalance = store.inventoryUnitBalances.find((balance) => balanceIdentity(balance) === balanceIdentity(fromIdentity));
-    if (!sourceBalance || sourceBalance.quantity < quantity) return sendJson(response, 409, { error: `该明细只有 ${sourceBalance?.quantity ?? 0} ${material.unit}` });
+    if (!sourceBalance || sourceBalance.quantity < quantity) throw registrationError(409, `该明细只有 ${sourceBalance?.quantity ?? 0} ${material.unit}`);
     const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
     if (['use', 'out'].includes(operation) && expiry.status === 'expired') {
-      return sendJson(response, 409, { error: `库存单元“${inventoryUnitDisplayLabel(unit, fromPositionCode)}”已于 ${expiry.expiryDate} 过期，不能继续使用或出库；请先登记处置或选择其他批次` });
+      throw registrationError(409, `库存单元“${inventoryUnitDisplayLabel(unit, fromPositionCode)}”已于 ${expiry.expiryDate} 过期，不能继续使用或出库；请先登记处置或选择其他批次`);
     }
     if (fromPositionCode && (sourceBalance.quantity !== 1 || quantity !== 1)) {
-      return sendJson(response, 409, { error: '按位置追踪的库存必须是一件且整条登记；旧数据异常请联系系统管理员处理' });
+      throw registrationError(409, '按位置追踪的库存必须是一件且整条登记；旧数据异常请联系系统管理员处理');
     }
     const firstUseStatus = operation === 'use' && fromStatus.code === 'new'
       ? statuses.find((status) => status.code === 'active' && status.active && status.usable && !status.terminal)
         ?? statuses.find((status) => status.id !== fromStatus.id && status.active && status.usable && !status.terminal)
       : null;
     if (operation === 'use' && fromStatus.code === 'new' && !firstUseStatus) {
-      return sendJson(response, 409, { error: '全新库存首次使用后必须进入另一个可用状态，请先启用或新增“已启用”状态' });
+      throw registrationError(409, '全新库存首次使用后必须进入另一个可用状态，请先启用或新增“已启用”状态');
     }
     targetStatus = operation === 'state_change' ? statusById.get(String(input.toStatusId ?? '')) : firstUseStatus ?? fromStatus;
-    if (!targetStatus) return sendJson(response, 400, { error: '请选择有效的新状态' });
+    if (!targetStatus) throw registrationError(400, '请选择有效的新状态');
     targetAccess = operation === 'access_change'
       ? validateAccessTarget(store, input.toAccessScope === 'user' ? 'user' : 'shared', input.toOwnerUserId)
       : fromAccess;
@@ -1618,29 +1623,29 @@ async function registerInventoryUnit(response, store, user, unitId, input, { rec
     const requiresContainerPosition = unit.unitType === 'container' && !fromPositionCode
       && ['use', 'state_change', 'access_change', 'position_change'].includes(operation);
     if (requiresContainerPosition) {
-      if (!targetPositionCode) return sendJson(response, 400, { error: '操作盒内单件时必须填写唯一位置或单件编号，例如 2-2' });
-      if (quantity !== 1) return sendJson(response, 400, { error: '操作盒内具体位置时数量必须为 1' });
+      if (!targetPositionCode) throw registrationError(400, '操作盒内单件时必须填写唯一位置或单件编号，例如 2-2');
+      if (quantity !== 1) throw registrationError(400, '操作盒内具体位置时数量必须为 1');
     }
     if (fromPositionCode && operation !== 'position_change' && targetPositionCode !== fromPositionCode) {
-      return sendJson(response, 400, { error: '当前操作不能同时调整格位，请单独选择“调整格位”' });
+      throw registrationError(400, '当前操作不能同时调整格位，请单独选择“调整格位”');
     }
 
     if (operation === 'access_change') {
-      if (!canChangeInventoryAccess(user, sourceBalance, targetAccess)) return sendJson(response, 403, { error: '普通成员只能把开放库存设为本人自用，或把本人自用库存重新开放' });
+      if (!canChangeInventoryAccess(user, sourceBalance, targetAccess)) throw registrationError(403, '普通成员只能把开放库存设为本人自用，或把本人自用库存重新开放');
     } else if (operation === 'use' && !canRegisterInventoryUse(user, sourceBalance)) {
-      return sendJson(response, 403, { error: '该库存明细属于其他成员自用，只有自用人可以登记使用' });
+      throw registrationError(403, '该库存明细属于其他成员自用，只有自用人可以登记使用');
     } else if (!canUseInventoryBalance(user, sourceBalance)) {
-      return sendJson(response, 403, { error: '该库存明细属于其他成员自用，不能登记' });
+      throw registrationError(403, '该库存明细属于其他成员自用，不能登记');
     }
-    if (['use', 'out'].includes(operation) && !fromStatus.usable) return sendJson(response, 409, { error: '不可用库存不能登记使用，请选择处置或由管理员修正状态' });
-    if (operation === 'dispose' && fromStatus.usable && !canManageInventory(user)) return sendJson(response, 409, { error: '请先将状态改为不可用，再登记处置' });
-    if (fromStatus.terminal && !canManageInventory(user) && operation !== 'dispose') return sendJson(response, 403, { error: '不可用状态只能由库存管理员修正或由成员处置' });
+    if (['use', 'out'].includes(operation) && !fromStatus.usable) throw registrationError(409, '不可用库存不能登记使用，请选择处置或由管理员修正状态');
+    if (operation === 'dispose' && fromStatus.usable && !canManageInventory(user)) throw registrationError(409, '请先将状态改为不可用，再登记处置');
+    if (fromStatus.terminal && !canManageInventory(user) && operation !== 'dispose') throw registrationError(403, '不可用状态只能由库存管理员修正或由成员处置');
     if (['state_change', 'access_change', 'position_change'].includes(operation)
       && targetStatus.id === fromStatus.id
       && targetAccess.accessScope === fromAccess.accessScope
       && targetAccess.ownerUserId === fromAccess.ownerUserId
       && targetPositionCode === fromPositionCode) {
-      return sendJson(response, 400, { error: '状态、使用范围或位置没有变化' });
+      throw registrationError(400, '状态、使用范围或位置没有变化');
     }
 
     const targetIdentity = {
@@ -1693,49 +1698,13 @@ async function registerInventoryUnit(response, store, user, unitId, input, { rec
   unit.updatedAt = new Date().toISOString();
   const summary = refreshTrackedMaterialQuantity(store, material);
   await writeStore({ operation: 'unitMovement', unit, material, balances, transaction, inventoryEvent });
-  if (receiptOnly) return sendJson(response, 200, { transaction });
-  return sendJson(response, 200, { unit: inventoryUnitPayload(store, unit), material, transaction, inventoryEvent, summary });
+  if (receiptOnly) return { transaction, inventoryEvent };
+  return { unit: inventoryUnitPayload(store, unit), material, transaction, inventoryEvent, summary };
 }
 
-// One instance per batch, inside its write transaction or receiver savepoint.
-// Quantity lines use direct SQL. Unit lines share the in-memory balances they mutate.
-function createWarehouseLineWriter() {
-  let store;
-  return async (view, user, batch, line, occurredAt) => {
-    const entryResponse = createBufferedResponse();
-    const input = { type: batch.type, quantity: line.quantity, counterparty: batch.counterparty, note: batch.note, occurredAt };
-    if (line.kind === 'material') {
-      await registerQuantity(entryResponse.response, view, user, { ...input, materialId: line.id });
-    } else {
-      const ownerUserId = line.accessScope === 'user' ? user.id : '';
-      const selection = batch.type === 'out'
-        ? { fromStatusId: line.statusId, fromAccessScope: line.accessScope, fromOwnerUserId: ownerUserId, fromPositionCode: line.positionCode }
-        : { toStatusId: line.statusId, toAccessScope: line.accessScope, toOwnerUserId: ownerUserId, toPositionCode: line.positionCode };
-      store ??= view.readCurrentInventoryStore();
-      await registerInventoryUnit(entryResponse.response, store, user, line.id,
-        { ...input, ...selection, operation: batch.type }, { receiptOnly: true });
-    }
-    const { statusCode, payload } = entryResponse.result();
-    if (statusCode >= 400) throw Object.assign(new Error(payload.error), { statusCode });
-    if (!payload.transaction?.id) throw new Error('Warehouse registration did not produce a transaction');
-    return payload.transaction.id;
-  };
-}
-
-async function registerWarehouseWorkbench(view, user, registration, occurredAt) {
-  const { kind, id, input } = registration;
-  const entry = createBufferedResponse();
-  if (kind === 'quantity') {
-    await registerQuantity(entry.response, view, user, { ...input, materialId: id, occurredAt });
-  } else {
-    await registerInventoryUnit(entry.response, view.readCurrentInventoryStore(), user, id, { ...input, occurredAt });
-  }
-  const { statusCode, payload } = entry.result();
-  if (statusCode >= 400) throw Object.assign(new Error(payload.error), { statusCode });
-  const recordId = payload.transaction?.id ?? payload.inventoryEvent?.id;
-  if (!recordId) throw new Error('Warehouse registration did not produce an inventory record');
-  return { statusCode, payload, recordId };
-}
+const { createWarehouseLineWriter, registerWarehouseWorkbench } = createWarehouseRegistration({
+  registerQuantity, registerInventoryUnit,
+});
 
 function warehouseCorrections(view, head, operation, review) {
   const ids = JSON.parse(head.localTransactionIds);
@@ -1792,11 +1761,11 @@ async function registerAndQueueWorkbench(request, response, view, user, kind, id
   }
   const occurredAt = requestedTime ?? new Date().toISOString();
   const actor = { ...user, role: 'member', isOwner: false };
-  const { statusCode, payload, recordId } = await registerWarehouseWorkbench(view, actor, registration, occurredAt);
+  const { payload, recordId } = await registerWarehouseWorkbench(view, actor, registration, occurredAt);
   queueWarehouseRegistration(view, warehouseSyncConfig, user, registration, occurredAt, recordId);
   const queuedReceipt = { ...payload, syncQueued: true };
   view.saveWarehouseReceipt(user.id, requestId, hash, JSON.stringify(queuedReceipt));
-  return sendJson(response, statusCode, queuedReceipt);
+  return sendJson(response, kind === 'quantity' ? 201 : 200, queuedReceipt);
 }
 
 const warehouseTerminal = createWarehouseTerminal({
@@ -2163,7 +2132,7 @@ async function handleApi(request, response, url) {
     if (warehouseSyncConfig?.mode === 'terminal') {
       return registerAndQueueWorkbench(request, response, view, user, 'quantity', input?.materialId, input);
     }
-    return registerQuantity(response, view, user, input);
+    return sendJson(response, 201, await registerQuantity(view, user, input));
   }
 
   const directTransactionCorrectionMatch = url.pathname.match(/^\/api\/transactions\/([^/]+)\/correction$/);
@@ -2701,7 +2670,7 @@ async function handleApi(request, response, url) {
     if (warehouseSyncConfig?.mode === 'terminal') {
       return registerAndQueueWorkbench(request, response, view, user, 'unit', unitId, input);
     }
-    return registerInventoryUnit(response, store, user, unitId, input);
+    return sendJson(response, 200, await registerInventoryUnit(store, user, unitId, input));
   }
 
   const inventoryUnitStatusMatch = url.pathname.match(/^\/api\/inventory-units\/([^/]+)\/status$/);
