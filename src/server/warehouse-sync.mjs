@@ -206,7 +206,7 @@ export function warehouseSyncStatus(view, config, progress) {
   if (!overview.enabled) return overview;
   const head = view.warehouseSync.head();
   const blocked = head?.state === 'conflict'
-    ? describeConflict(JSON.parse(head.result), JSON.parse(head.payload), view.readCurrentInventoryStore())
+    ? describeConflict(JSON.parse(head.result), JSON.parse(head.payload), view.warehouseSync)
     : null;
   if (blocked) blocked.decimalReview = view.warehouseSync.canReviewDecimals();
   if (blocked && !view.warehouseSync.canReviewAdjustments()) {
@@ -274,28 +274,22 @@ export function reviewedWarehouseContent({ batch, registration, review }) {
     : { batch: null, registration: { ...registration, input: { ...registration.input, quantity: review.quantity } } };
 }
 
-function describeConflict(receipt, operation, store) {
-  const materials = new Map(store.materials.map((item) => [item.id, item]));
-  const units = new Map(store.inventoryUnits.map((unit) => [unit.id, unit]));
+function describeConflict(receipt, operation, sync) {
+  const items = operationLines(operation);
+  const labels = sync.conflictLabels(items);
   const entries = validConflictBalances(receipt.balances, operation) ? receipt.balances ?? [] : [];
   const balances = new Map(entries.map(({ id, quantity }) => [id, quantity]));
-  const lines = operationLines(operation).map((line) => {
-    const unit = line.kind === 'unit' ? units.get(line.id) : undefined;
-    const material = materials.get(unit?.materialId ?? line.id);
+  const lines = items.map((line, index) => {
+    const { name, unit, label } = labels[index];
     return {
-      name: material ? [material.name, unit?.label || unit?.code].filter(Boolean).join(' · ') : line.id,
-      unit: material?.unit ?? '', quantity: line.quantity, balance: balances.get(line.id),
+      name: name ? [name, label].filter(Boolean).join(' · ') : line.id,
+      unit: unit ?? '', quantity: line.quantity, balance: balances.get(line.id),
     };
   });
   const direction = operation.batch?.type ?? operation.registration.input.type ?? operation.registration.input.operation;
   return { ...receipt, balances: entries, occurredAt: operation.occurredAt, direction, itemCount: lines.length, lines, ...reviewOptions(operation) };
 }
 
-function centerConflictBalances(view, materialIds) {
-  const ids = new Set(materialIds);
-  return view.readCurrentInventoryStore().materials.filter((item) => item.active && ids.has(item.id))
-    .map(({ id, quantity }) => ({ id, quantity }));
-}
 
 export function authorizeWarehouseUpload(config, header) {
   if (config?.mode !== 'receiver') throw failure(404, '仓库补传未启用。');
@@ -492,7 +486,7 @@ export async function receiveWarehouseOperation(view, config, input, register, r
     readActiveMember: (actorId) => view.readActiveUser(actorId),
     registerLine: (...args) => register(view, ...args),
     registerWorkbench: async (...args) => (await registerWorkbench(view, ...args, { receiptOnly: true })).recordId,
-    readConflictBalances: (materialIds) => centerConflictBalances(view, materialIds),
+    readConflictBalances: (materialIds) => view.warehouseSync.conflictBalances(materialIds),
   }, operation);
 }
 
