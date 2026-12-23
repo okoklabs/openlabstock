@@ -602,9 +602,9 @@ export function synchronizePublicWorktree({
   const worktree = mkdtempSync(path.join(os.tmpdir(), 'openlabstock-public-sync-'));
   try {
     const archive = createPublicSourceArchive(sourcePaths, { sourceRoot, outputDir });
-    const publicBaseRef = `${remote}/${baseBranch}`;
+    const publicBaseRef = `refs/remotes/${remote}/${baseBranch}`;
     const baseCommit = run('git', ['rev-parse', `${publicBaseRef}^{commit}`], { cwd: repositoryRoot }).trim();
-    run('git', ['worktree', 'add', '-b', branch, worktree, publicBaseRef], { cwd: repositoryRoot });
+    run('git', ['worktree', 'add', '-b', branch, worktree, baseCommit], { cwd: repositoryRoot });
     const worktreeHead = run('git', ['rev-parse', 'HEAD'], { cwd: worktree }).trim();
     if (worktreeHead !== baseCommit) fail(`公共同步工作树没有从 ${publicBaseRef} 的精确提交创建`);
     run('git', ['rm', '-r', '--ignore-unmatch', '.'], { cwd: worktree });
@@ -672,6 +672,36 @@ function writeManifest({ command, remote, branch, syncBranch = null, publicBaseC
   return outputPath;
 }
 
+function validateUpdateOptions(options) {
+  if (options.updateSync === undefined) return;
+  if (options.command !== 'publish' || !/^codex\/public-sync-\d{8}-\d{9}$/.test(options.branch)
+    || !/^[0-9a-f]{40}$/.test(options.updateSync)) {
+    fail('--update-sync 仅接受公开同步分支及其完整的 40 位提交 SHA');
+  }
+}
+
+export function assertSyncUpdate(options, baseCommit, repositoryRoot = rootDir) {
+  validateUpdateOptions(options);
+  if (options.updateSync === undefined) return;
+  if (baseCommit !== options.updateSync) fail('公开候选已变化，请重新核对 PR 最新提交');
+  if (tryRun('git', ['merge-base', '--is-ancestor', baseCommit, 'HEAD'], { cwd: repositoryRoot }).status !== 0) {
+    fail('当前源码未基于待更新的 PR 提交，请先获取并整合该候选');
+  }
+}
+
+export function pushSyncUpdate(options, remote, cwd) {
+  validateUpdateOptions(options);
+  if (!options.updateSync || !options.push || !options.yes || !options.ackHistoryReview) {
+    fail('更新候选必须明确确认公开上传');
+  }
+  const parents = run('git', ['show', '-s', '--format=%P', 'HEAD'], { cwd }).trim();
+  if (parents !== options.updateSync) fail('更新提交必须直接基于指定的公开候选');
+  const ref = `refs/heads/${options.branch}`;
+  const tip = run('git', ['ls-remote', '--refs', remote, ref], { cwd }).trim();
+  if (tip !== `${options.updateSync}\t${ref}`) fail('公开候选已变化或已删除，停止上传');
+  run('git', ['push', remote, `HEAD:${ref}`], { cwd, inherit: true });
+}
+
 export function parseArgs(argv) {
   const first = argv[0];
   const options = { command: !first || first === '--help' || first === '-h' ? 'help' : first, remote: defaultRemote, branch: defaultBranch, push: false, yes: false, ackHistoryReview: false, full: false, message: '' };
@@ -680,6 +710,7 @@ export function parseArgs(argv) {
     if (argument === '--') continue;
     if (argument === '--remote') { options.remote = argv[++index] ?? ''; continue; }
     if (argument === '--branch') { options.branch = argv[++index] ?? ''; continue; }
+    if (argument === '--update-sync') { options.updateSync = argv[++index] ?? ''; continue; }
     if (argument === '--message' || argument === '-m') { options.message = argv[++index] ?? ''; continue; }
     if (argument === '--push') { options.push = true; continue; }
     if (argument === '--yes') { options.yes = true; continue; }
@@ -688,10 +719,12 @@ export function parseArgs(argv) {
     if (argument === '--help' || argument === '-h') { options.command = 'help'; continue; }
     fail(`未知参数：${argument}`);
   }
+  validateUpdateOptions(options);
   return options;
 }
 
 function usage() {
+  console.log('跟进已有 PR：publish --branch codex/public-sync-YYYYMMDD-HHmmssSSS --update-sync <完整公开提交 SHA>，仍需原发布确认参数。');
   console.log(`OpenLabStock public publishing\n\nUsage:\n  corepack pnpm run public:check\n  corepack pnpm run public:prepare\n  corepack pnpm run public:publish -- --message "说明本次公开改动" --push --yes --ack-history-review\n\n默认远程：auto（优先 upstream，其次 origin），目标必须是 https://github.com/okoklabs/openlabstock.git\n私有远程和其他仓库会被拒绝。\n\ncheck    只检查当前公开候选文件，不修改 Git 状态。\nprepare  检查并在仓库外生成干净公开源码快照、SHA-256 和发布清单。\npublish  以公开主线为父提交创建临时公共同步分支，只推送干净文件树。\n\n--full   在 check/prepare 中追加完整 verify:auto；publish 始终执行完整验证。\n--ack-history-review\n         确认你理解本地私有历史不会被推送，公开基线的既有历史需单独治理。`);
 }
 
@@ -739,14 +772,16 @@ async function commandPublish(options) {
     return;
   }
   if (!options.message.trim()) fail('真正发布需要 --message "本次改动说明"');
-  refreshPublicBase(rootDir, remote.name, options.branch, { inherit: true });
+  const base = refreshPublicBase(rootDir, remote.name, options.branch, { inherit: true });
+  assertSyncUpdate(options, base);
   const paths = allRepositoryPaths();
   runPreflight({ full: true });
   const findings = scanOrFail(paths, '待发布文件');
   assertVersionNotOlderThanPublicBase(remote.name, options.branch);
   const history = publicBaseHistory(`${remote.name}/${options.branch}`);
-  const syncBranch = publicSyncBranch();
-  const sync = synchronizePublicWorktree({ remote: remote.name, baseBranch: options.branch, sourcePaths: paths, branch: syncBranch });
+  const temporaryBranch = publicSyncBranch();
+  const syncBranch = options.updateSync ? options.branch : temporaryBranch;
+  const sync = synchronizePublicWorktree({ remote: remote.name, baseBranch: options.branch, sourcePaths: paths, branch: temporaryBranch });
   // The clean source snapshot is the recovery copy for public publishing.
   // Do not bundle the containing private monorepo's Git history or files.
   const recoverySnapshot = publicSourceRecovery(sync.archive);
@@ -761,7 +796,12 @@ async function commandPublish(options) {
       fail('当前公开文件树与 upstream 基线一致，没有需要上传的改动');
     }
     run('git', ['commit', '-m', options.message.trim()], { cwd: sync.worktree, inherit: true });
-    run('git', ['push', remote.name, `HEAD:refs/heads/${syncBranch}`], { cwd: sync.worktree, inherit: true });
+    if (options.updateSync) {
+      assertSyncUpdate(options, sync.baseCommit);
+      pushSyncUpdate(options, remote.name, sync.worktree);
+    } else {
+      run('git', ['push', remote.name, `HEAD:refs/heads/${syncBranch}`], { cwd: sync.worktree, inherit: true });
+    }
     const manifestPath = writeManifest({
       command: 'publish', remote, branch: options.branch, syncBranch, publicBaseCommit: sync.baseCommit, paths, staged: sync.staged,
       findings: mergedFindings, historyAcknowledged: true, recoverySnapshot, sourceArchive: sync.archive,
@@ -770,9 +810,10 @@ async function commandPublish(options) {
     console.log(`公开源码快照：${sync.archive.archivePath}`);
     console.log(`发布清单：${manifestPath}`);
     console.log(`公开同步分支已上传：${syncBranch}`);
-    console.log(`创建合并请求：https://github.com/${publicOwner}/${publicRepository}/compare/${options.branch}...${encodeURIComponent(syncBranch)}?expand=1`);
+    if (options.updateSync) console.log('已快进原公开同步分支，请在原 PR 查看检查结果。');
+    else console.log(`创建合并请求：https://github.com/${publicOwner}/${publicRepository}/compare/${options.branch}...${encodeURIComponent(syncBranch)}?expand=1`);
     console.log('本地私有 Git 历史没有被推送；生产 Release 仍由 release:prepare 和版本 tag 工作流生成。');
-    cleanupPublicWorktree(rootDir, sync.worktree, syncBranch);
+    cleanupPublicWorktree(rootDir, sync.worktree, temporaryBranch);
   } catch (error) {
     console.error(`公共同步工作树已保留供检查：${sync.worktree}`);
     throw error;

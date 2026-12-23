@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { allRepositoryPaths, cleanupPublicWorktree, createPublicSourceArchive, historyFindingFingerprint, parseArgs, partitionHistoryFindings, preparePublicArtifactTree, publicSourceRecovery, refreshPublicBase, resolvePublicRemoteName, scanPublicPaths, summarizeHistoryMatches, synchronizePublicWorktree, validatePublicRemote } from '../scripts/public-publish.mjs';
 import { assertPublicArtifact, createSelfHostedPackageJson, inspectPublicArtifact, PUBLIC_SELF_HOSTED_RUNTIME } from '../scripts/public-artifact-contract.mjs';
+import { assertSyncUpdate, pushSyncUpdate } from '../scripts/public-publish.mjs';
 
 test('public publishing accepts only the canonical public GitHub repository', () => {
   assert.equal(validatePublicRemote('https://okoklab@github.com/okoklabs/openlabstock.git').valid, true);
@@ -21,6 +22,23 @@ test('public publishing accepts the package-manager argument separator', () => {
   assert.equal(options.push, true);
   assert.equal(options.yes, true);
   assert.equal(options.ackHistoryReview, true);
+});
+
+test('existing PR updates require an exact generated branch and a full public commit', () => {
+  const sha = 'a'.repeat(40);
+  const branch = 'codex/public-sync-20261223-142233555';
+  for (const args of [
+    ['publish', '--update-sync', sha],
+    ['publish', '--branch', 'main', '--update-sync', sha],
+    ['publish', '--branch', 'codex/public-sync-other', '--update-sync', sha],
+    ['publish', '--branch', branch, '--update-sync', 'abc1234'],
+    ['prepare', '--branch', branch, '--update-sync', sha],
+  ]) assert.throws(() => parseArgs(args), /--update-sync/);
+  const options = parseArgs(['publish', '--branch', branch, '--update-sync', sha]);
+  assert.equal(options.push, false);
+  assert.equal(options.yes, false);
+  assert.equal(options.ackHistoryReview, false);
+  assert.throws(() => assertSyncUpdate(options, 'b'.repeat(40)), /候选已变化/);
 });
 
 test('public publishing auto-detects a canonical origin after a normal GitHub clone', async () => {
@@ -216,6 +234,23 @@ test('public base refresh advances the remote-tracking ref instead of only FETCH
 
     const refreshed = refreshPublicBase(local, 'public', 'main');
     assert.equal(refreshed, remoteHead);
+    const branch = 'codex/public-sync-20261223-142233555';
+    const options = parseArgs(['publish', '--branch', branch, '--update-sync', remoteHead]);
+    assert.throws(() => assertSyncUpdate(options, refreshed, local), /未基于/);
+    assertSyncUpdate(options, refreshed, seed);
+    const git = (...args) => execFileSync('git', args, { cwd: seed, encoding: 'utf8' }).trim();
+    const confirmed = { ...options, push: true, yes: true, ackHistoryReview: true };
+    assert.throws(() => pushSyncUpdate(options, 'public', seed), /明确确认/);
+    assert.throws(() => pushSyncUpdate(confirmed, 'public', seed), /直接基于/);
+    git('commit', '--allow-empty', '-qm', 'candidate update');
+    assert.throws(() => pushSyncUpdate(confirmed, 'public', seed), /已变化或已删除/);
+    git('push', '-q', 'public', remoteHead + ':refs/heads/' + branch);
+    pushSyncUpdate(confirmed, 'public', seed);
+    const updated = git('rev-parse', 'HEAD');
+    assert.throws(() => pushSyncUpdate(confirmed, 'public', seed), /已变化或已删除/);
+    assert.deepEqual(git('ls-remote', '--heads', 'public').split('\n').sort(), [
+      updated + '\trefs/heads/' + branch, remoteHead + '\trefs/heads/main',
+    ].sort());
     assert.equal(execFileSync('git', ['rev-parse', 'public/main'], { cwd: local, encoding: 'utf8' }).trim(), remoteHead);
   } finally {
     await rm(workspace, { recursive: true, force: true });

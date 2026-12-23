@@ -62,6 +62,7 @@ export function releaseStatusConclusion({
   currentVersion,
   publicVersion = '',
   publicTagHealthy = false,
+  publicTagExists = false,
   publicTagAtMain = true,
   baselineRelation,
   localReleaseReady = false,
@@ -73,23 +74,24 @@ export function releaseStatusConclusion({
   if (baselineRelation === 'unknown') {
     return '结论：未能比较当前提交和公开主线。先从规范的 GitHub 远程获取 main，再判断是否继续开发或发布。';
   }
-  if (!evidenceReady) {
-    return '结论：先运行 corepack pnpm run verify:auto；验证通过后再根据状态提示继续。';
-  }
   if (releaseIssues.length > 0) {
     return '结论：发布基线不可用；先安全同步公开主线或修正版本，不要创建生产包或标签。';
   }
   const comparison = publicVersion ? compareReleaseVersions(currentVersion, publicVersion) : null;
+  if (comparison === 0 && !publicTagHealthy) {
+    if (publicTagExists) {
+      return '结论：本地标签与公开主线的版本或历史不符。先核对远程标签及完整提交历史，不要重新打包或移动标签。';
+    }
+    const next = localReleaseReady ? '预览 release:tag' : '从对应的主线提交生成生产包';
+    return `结论：本地缺少对应标签，不代表该版本未发布。先从规范远程获取 main 和标签（git fetch --tags），核对 GitHub Release。只有确认远程也未打标签、源码与主线一致且完整验证通过后，才可${next}。`;
+  }
+  if (!evidenceReady) {
+    return '结论：先运行 corepack pnpm run verify:auto；验证通过后再根据状态提示继续。';
+  }
   if (comparison === 0) {
-    if (publicTagHealthy) {
-      return publicTagAtMain
-        ? `结论：${currentVersion} 已在公开 main 且有匹配标签；本地标签不能证明发行附件或线上状态。若有新改动需要发布，使用新版本，不移动已有标签。`
-        : `结论：公开 main 已有 ${currentVersion} 标签之后的提交；这些提交不属于该标签。若要发布主线的新改动，使用新版本，不移动已有标签。`;
-    }
-    if (localReleaseReady) {
-      return '结论：公开 main 已是当前版本且本地生产包证据有效；下一步运行 corepack pnpm run release:tag 预览，确认后再推送标签。';
-    }
-    return '结论：公开 main 已是当前版本，但缺少匹配的本地生产包证据；先运行 corepack pnpm run release 复现该锁定版本，再运行 release:tag。';
+    return publicTagAtMain
+      ? `结论：${currentVersion} 已在公开 main 且有匹配标签；本地标签不能证明发行附件或线上状态。若有新改动需要发布，使用新版本，不移动已有标签。`
+      : `结论：公开 main 已有 ${currentVersion} 标签之后的提交；这些提交不属于该标签。若要发布主线的新改动，使用新版本，不移动已有标签。`;
   }
   if (comparison === 1 || !publicVersion) {
     if (localReleaseReady) {
@@ -183,6 +185,7 @@ export function showVerificationStatus() {
     currentVersion: metadata.version,
     publicVersion,
     publicTagHealthy,
+    publicTagExists: publicTag.exists,
     publicTagAtMain,
     baselineRelation: baseline.relation,
     localReleaseReady: Boolean(localRelease),
