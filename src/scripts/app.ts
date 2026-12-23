@@ -7,7 +7,7 @@ import { terminalStateConfirmation } from './inventory-operation.mjs';
 import { effectiveManualOutboundTransactions, groupConsumptionRows } from './inventory-export.mjs';
 import { inventoryAnomalyEntryLabel, inventoryAnomalyResolutionBody } from './inventory-anomaly.mjs';
 import { serializeJsonRequestBody } from './api-request.mjs';
-import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { loadZxing } from './qr-reader';
 import {
   createInventoryUnitQrPayload,
@@ -5449,10 +5449,22 @@ function ensureWarehouseSyncModal() {
             if (!visible() || version !== revision) return;
             if (!next.configured) return void loadPanel();
             render(next);
-          } catch {
+          } catch (error) {
             if (!visible() || version !== revision) return;
-            status.textContent = '无法读取本机同步状态，请重新打开仓库同步。';
+            const code = (error as { status?: number }).status;
+            if (code === 401 || code === 403) {
+              resetWarehouseSync();
+              workspacePanel.hidden = true;
+              scope.hidden = true;
+              instruction.remove();
+              memberHelp.remove();
+              intro.textContent = '';
+              status.textContent = '请用管理员账号重新登录后查看仓库同步。';
+              return;
+            }
+            if (status.textContent !== warehouseStatusUnavailable) status.textContent = warehouseStatusUnavailable;
             intro.textContent = '';
+            schedule({});
           }
         };
         function schedule(current: WarehouseSyncProgress) {

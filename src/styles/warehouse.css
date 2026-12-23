@@ -105,7 +105,15 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
 .cart-line[data-highlighted] { background: #e7f3ef; }
 .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem 1.25rem; }
 .sync-indicator { color: var(--muted); font-size: .9rem; font-weight: 650; }
-.sync-indicator[data-attention] { color: #922d23; }
+.sync-indicator[data-attention], #sync-review-summary[data-attention] { color: #922d23; }
+#sync-review-summary { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; font-variant-numeric: tabular-nums; }
+#sync-review-summary > :first-child { font-weight: 700; }
+#sync-review-summary[data-paused] > :first-child { color: #922d23; }
+@media (max-width: 34rem) {
+  #sync-review-summary > :first-child { flex-basis: 100%; }
+}
+#sync-review .cart-heading { flex-wrap: wrap; gap: .5rem 1rem; }
+#sync-review .hint, #sync-conflict-reason { overflow-wrap: anywhere; }
 #search-options { margin-top: .65rem; }
 .camera-tools { margin-top: .65rem; }
 .scan-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem .75rem; }

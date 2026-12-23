@@ -1,6 +1,6 @@
 import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
-import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncParts, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { createQrFrameRetry, loadZxing } from './qr-reader';
 
 type Direction = 'in' | 'out';
@@ -55,6 +55,10 @@ let requestedDirection: Direction | undefined;
 let syncStatus: SyncStatus = { enabled: false };
 let activeConflict: SyncReview['blocked'];
 let syncReviewRequest = 0;
+let reviewTimer: number;
+let refreshRequest = 0;
+let loadingOverview = false;
+let loadingReview = false;
 let identity: Identity | null = null;
 let expiry: number | undefined;
 let lastTouch = 0;
@@ -595,10 +599,11 @@ function hideBadge() {
 window.addEventListener('pagehide', (event) => {
   hideBadge();
   if (event.persisted && !element('setup').hidden) element('setup').hidden = true;
+  if (event.persisted) element('sync-review').hidden = true;
 });
 window.addEventListener('pageshow', (event) => {
   const query = new URLSearchParams(location.search);
-  if (event.persisted && (query.has('mine') || query.has('setup'))) location.reload();
+  if (event.persisted && (query.has('mine') || query.has('setup') || query.has('sync'))) location.reload();
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) hideBadge(); });
 
@@ -825,30 +830,48 @@ function displaySync(status: SyncStatus) {
   const indicator = element('sync-indicator');
   indicator.hidden = false;
   indicator.toggleAttribute('data-attention', Boolean(status.conflict || (status.connection && !['online', 'checking'].includes(status.connection))));
-  indicator.textContent = status.enabled ? warehouseSyncSummary(status) : '仅保存在这台电脑';
+  const text = status.enabled ? warehouseSyncSummary(status) : '仅保存在这台电脑';
+  if (indicator.textContent !== text) indicator.textContent = text;
   const scope = element('inventory-sync-scope');
   scope.hidden = !status.enabled || status.inventoryUnitSync !== false;
   scope.textContent = scope.hidden ? '' : warehouseInventoryScope(false);
 }
 
 async function refreshSync() {
+  const request = ++refreshRequest;
+  loadingOverview = true;
   try {
     const status = await api<{ sync: SyncStatus }>('status');
-    displaySync(status.sync);
+    if (request === refreshRequest) displaySync(status.sync);
   } catch {
-    element('sync-indicator').textContent = '本机服务无响应';
+    if (request !== refreshRequest) return;
+    const indicator = element('sync-indicator');
+    indicator.toggleAttribute('data-attention', true);
+    if (indicator.textContent !== warehouseStatusUnavailable) indicator.textContent = warehouseStatusUnavailable;
+  } finally {
+    if (request === refreshRequest) loadingOverview = false;
   }
 }
 
 function displaySyncReview(review: SyncReview) {
   const summary = element('sync-review-summary');
-  const counts = [warehouseSyncSummary(review, true), `已同步到服务器 ${review.applied ?? 0} 笔`];
+  const counts = [...warehouseSyncParts(review, true), `已同步到服务器 ${review.applied ?? 0} 笔`];
   if (review.voided) counts.push(`已作废 ${review.voided} 笔`);
-  summary.textContent = review.enabled ? counts.join(' · ') : '登记仅保存在这台电脑，未配置服务器同步。';
+  const parts = review.enabled ? counts : ['登记仅保存在这台电脑，未配置服务器同步。'];
+  if (summary.textContent !== parts.join(' ')) {
+    summary.replaceChildren(...parts.flatMap((text, index) => {
+      const span = document.createElement('span');
+      span.textContent = text;
+      return index ? [' ', span] : [span];
+    }));
+  }
+  summary.toggleAttribute('data-paused', review.enabled && review.connection === 'unauthorized');
+  summary.removeAttribute('data-attention');
   const advice = element('sync-review-advice');
   advice.hidden = !review.enabled || !review.connection || ['online', 'checking'].includes(review.connection);
-  advice.textContent = advice.hidden ? '' : warehouseSyncAdvice(review);
+  advice.textContent = advice.hidden ? '' : warehouseSyncAdvice(review, true);
   const lastSuccess = element('sync-last-success');
+  lastSuccess.hidden = !review.enabled;
   lastSuccess.textContent = !review.enabled ? '' : `最近成功同步：${review.lastSyncAt ? new Date(review.lastSyncAt).toLocaleString('zh-CN') : '暂无'}`;
   if (review.awaitingReview) lastSuccess.textContent += ' · 核对结果正等待服务器确认，仍可登记其他耗材。';
   element('sync-device-details').hidden = !review.enabled;
@@ -858,8 +881,13 @@ function displaySyncReview(review: SyncReview) {
   const changed = activeConflict?.operationId !== review.blocked?.operationId || activeConflict?.attempt !== review.blocked?.attempt;
   activeConflict = review.blocked;
   conflict.hidden = !review.blocked;
-  if (!review.blocked) return;
   if (changed) form('sync-retry-form').reset();
+  if (!review.blocked) {
+    element('sync-conflict-details').replaceChildren();
+    element('sync-conflict-reason').textContent = '';
+    updateReviewAction();
+    return;
+  }
   const decimalReview = review.blocked.decimalReview === true;
   const amount = input('sync-review-quantity');
   amount.min = decimalReview ? '0' : '0.001';
@@ -932,16 +960,40 @@ function updateReviewAction() {
 reviewAction.addEventListener('change', updateReviewAction);
 input('sync-review-quantity').addEventListener('input', updateReviewAction);
 
+function reviewUnavailable(error: unknown) {
+  const denied = error instanceof RequestError && [401, 403].includes(error.status);
+  if (denied) {
+    window.clearTimeout(reviewTimer);
+    displaySyncReview({ enabled: false });
+    element('credential-dialog-description').textContent = '';
+    message();
+  }
+  // Keep the draft only for a transient outage, and only restore it for the same operation and attempt.
+  for (const id of ['sync-last-success', 'sync-review-advice', 'sync-conflict', 'sync-device-details']) {
+    element(id).hidden = true;
+  }
+  const summary = element('sync-review-summary');
+  const text = denied ? '请返回工作台，用管理员账号登录后再查看同步详情。' : warehouseStatusUnavailable;
+  if (summary.textContent !== text) summary.textContent = text;
+  summary.toggleAttribute('data-attention', true);
+}
+
 async function refreshSyncReview() {
+  if (loadingReview) return;
+  loadingReview = true;
   const request = ++syncReviewRequest;
-  const review = await api<SyncReview>('sync-status');
-  if (request !== syncReviewRequest) return;
-  displaySync(review);
-  displaySyncReview(review);
+  try {
+    const review = await api<SyncReview>('sync-status');
+    if (request === syncReviewRequest) displaySyncReview(review);
+  } catch (error) {
+    if (request === syncReviewRequest) reviewUnavailable(error);
+  } finally {
+    loadingReview = false;
+  }
 }
 
 onSubmit('sync-retry-form', async () => {
-  if (!activeConflict) return;
+  if (!activeConflict || element('sync-conflict').hidden) return;
   const { operationId, attempt = 0 } = activeConflict;
   ++syncReviewRequest;
   const action = reviewAction.value;
@@ -956,9 +1008,18 @@ onSubmit('sync-retry-form', async () => {
     const subject = activeConflict.itemCount === 1 ? activeConflict.lines[0].name : '整笔登记';
     if (!await confirmWarehouseAction(label + '？', subject + '：' + element('sync-effect').textContent, label)) return;
   }
-  const review = await api<SyncReview>('sync-retry', { operationId, attempt, action, note, ...correction });
+  let review: SyncReview;
+  try {
+    review = await api<SyncReview>('sync-retry', { operationId, attempt, action, note, ...correction });
+  } catch (error) {
+    if (error instanceof RequestError && [401, 403].includes(error.status)) return reviewUnavailable(error);
+    if (!(error instanceof RequestError) || error.status >= 500) {
+      reviewUnavailable(error);
+      return message('未收到本机确认，请先核对同步状态，不要重复提交。', true);
+    }
+    throw error;
+  }
   form('sync-retry-form').reset();
-  displaySync(review);
   displaySyncReview(review);
   message(action === 'retry' ? '原单已重新排队，等待服务器校验。' : '核对结果已保存在这台电脑，等待服务器确认。');
 });
@@ -969,6 +1030,13 @@ void run(async () => {
     await exitWorkbench();
     history.replaceState(null, '', '/warehouse/');
   }
+  const query = new URLSearchParams(location.search);
+  if (query.has('sync') && !query.has('mine')) {
+    element('sync-review').hidden = false;
+    reviewTimer = window.setInterval(() => { if (!document.hidden && !busy) void refreshSyncReview(); }, 5_000);
+    await refreshSyncReview();
+    return;
+  }
   const status = await api<{ sync: SyncStatus }>('status');
   displaySync(status.sync);
   if (status.sync.enabled) {
@@ -976,7 +1044,6 @@ void run(async () => {
     element('local-login-help').hidden = false;
     form('login-form').querySelector('input[name="password"]')!.setAttribute('aria-describedby', 'local-login-help');
   }
-  const query = new URLSearchParams(location.search);
   if (query.has('mine')) {
     ownCredentials = true;
     element('warehouse-intro').hidden = true;
@@ -988,12 +1055,6 @@ void run(async () => {
     element('card-section').hidden = true;
     element('setup').hidden = false;
     element('member-credentials').hidden = false;
-    return;
-  }
-  if (query.has('sync')) {
-    await refreshSyncReview();
-    element('sync-review').hidden = false;
-    window.setInterval(() => { if (!document.hidden && !busy) void refreshSyncReview().catch(() => undefined); }, 5_000);
     return;
   }
   if (query.has('setup')) {
@@ -1014,7 +1075,7 @@ void run(async () => {
     return;
   }
   waitForMember();
-  if (syncStatus.enabled) window.setInterval(() => { if (!document.hidden) void refreshSync(); }, 5_000);
+  if (syncStatus.enabled) window.setInterval(() => { if (!document.hidden && !loadingOverview) void refreshSync(); }, 5_000);
   void api('members').then(() => {
     element('badge-settings').hidden = false;
     element('sync-review-link').hidden = !syncStatus.enabled;
