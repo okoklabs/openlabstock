@@ -312,6 +312,34 @@ test('a durable backlog drains in bounded bursts and stops at maintenance', asyn
   assert.equal(heads.length, 0);
 });
 
+test('a blocked queue checks connectivity less often without delaying reviewed uploads or the next refresh', async () => {
+  let time = 0;
+  let head = { state: 'conflict', operationId: 'blocked' };
+  const calls = [];
+  const worker = createWarehouseScheduler({
+    now: () => time,
+    pull: () => { calls.push('pull'); return 'online'; },
+    upload: () => { calls.push('upload'); head = null; return 'online'; },
+  });
+  const view = { warehouseSync: { head: () => head } };
+  const config = terminal();
+  const tick = () => worker.tick(view, config);
+  await tick();
+  time = 59_999;
+  await tick();
+  assert.deepEqual(calls, ['pull']);
+  time++;
+  await tick();
+  assert.deepEqual(calls, ['pull', 'pull']);
+  head.state = 'pending';
+  await tick();
+  await tick();
+  assert.deepEqual(calls.slice(2), ['upload', 'pull']);
+  time += 5_000;
+  await tick();
+  assert.deepEqual(calls.slice(2), ['upload', 'pull', 'pull']);
+});
+
 test('a committed upload resets backoff within a burst, and a conflict stops the queue', async () => {
   let time = 0;
   const queue = ['a', 'b', 'c'].map((operationId) => ({ operationId, state: 'pending' }));

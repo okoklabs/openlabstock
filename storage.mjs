@@ -1949,7 +1949,12 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
     let transactionSnapshot = null;
 
     const readView = {
-      warehouseSync: warehouseSyncReader(readDatabase),
+      warehouseSync: {
+        ...warehouseSyncReader(readDatabase),
+        // data_version only observes commits from other connections. Never expose
+        // this hint on the write view or compare it across database lifetimes.
+        dataVersion: () => readDatabase.prepare('PRAGMA data_version').get().data_version,
+      },
       readWarehouseMembers: () => warehouseMembers(readDatabase),
       readWarehouseCatalog: (options) => readSnapshot(readDatabase, () => warehouseCatalog(readDatabase, {
         ...options, quantityOnly: readView.warehouseSync.inventoryUnitSync() === false,

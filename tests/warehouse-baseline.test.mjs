@@ -7,7 +7,7 @@ import test from 'node:test';
 import fc from 'fast-check';
 import { openStorage } from '../storage.mjs';
 import { diffBaseline, restoreBaseline } from '../packages/contracts/src/warehouse/baseline.mjs';
-import { commitWarehouseBaseline, createWarehousePull, pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
+import { getWarehouseBaseline, commitWarehouseBaseline, createWarehousePull, pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
 import { createWarehouseScheduler } from '../src/server/warehouse-scheduler.mjs';
 
 const pairing = () => ({ warehouseId: 'a', deviceId: 'desk' });
@@ -236,20 +236,75 @@ test('inventory-unit support is explicit even when the snapshot has not changed'
   }
 });
 
+const makeStore = (paired) => ({
+  settings: { appName: 'OpenLabStock', labName: 'Test lab', brandIcon: '', alertPreferences: { showOutOfStock: true, showLowStock: true, showExpiry: true } },
+  groups: [{ id: 'group-1', name: 'Group', isDefault: true }], tags: [],
+  users: [
+    { id: 'owner-1', username: 'owner', name: 'Owner', note: '', role: 'admin', groupId: 'group-1', tagIds: [], active: true, salt: 'salt', passwordHash: 'hash', lastLoginAt: null },
+    ...(paired ? [] : [{ id: 'member-1', username: 'member', name: 'Member', note: '', role: 'member', groupId: 'group-1', tagIds: [], active: true, salt: 'salt', passwordHash: 'hash', lastLoginAt: null }]),
+  ], materials: [], transactions: [], inventoryStatuses: [], inventoryUnits: [], inventoryUnitBalances: [], inventoryEvents: [],
+});
+
+test('idle receiver skips unchanged inventory reads but respects commits, receipt cursors and initialization', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-poll-'));
+  const open = () => openStorage({ dataDir, createDefaultStore: () => makeStore(false), normalizeStore: s => s });
+  let storage = await open();
+  const writer = new DatabaseSync(path.join(dataDir, 'labstock.sqlite'));
+  t.after(async () => {
+    writer.close();
+    storage.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const config = pairing();
+  const poll = (options = {}) => getWarehouseBaseline(storage.readView, config, new URLSearchParams({ ...config, ...options }));
+  const spy = t.mock.method(storage.readView.warehouseSync, 'readBaseline');
+  const { revision } = poll();
+  const idle = poll({ revision, reviewVersion: '2' });
+  assert.equal(idle.baseline, null);
+  assert.equal(idle.reviewVersion, 2);
+  assert.equal(idle.inventoryUnitSync, true);
+  assert.equal(spy.mock.callCount(), 1);
+  assert.ok(poll({ revision, initialize: '1' }).baseline.members[0].username);
+  assert.equal(spy.mock.callCount(), 2);
+  assert.throws(() => poll({ revision, afterOperation: crypto.randomUUID() }), { statusCode: 409 });
+  assert.throws(() => poll({ revision, deviceId: 'other' }), { statusCode: 403 });
+  writer.exec("UPDATE users SET name='Updated' WHERE id='member-1'");
+  const changed = poll({ revision });
+  assert.notEqual(changed.revision, revision);
+  assert.equal(changed.baseline.members.find(member => member.id === 'member-1').name, 'Updated');
+  assert.equal(poll({ revision: changed.revision }).baseline, null);
+  assert.equal(spy.mock.callCount(), 4);
+  storage.close();
+  storage = await open();
+  const reopened = t.mock.method(storage.readView.warehouseSync, 'readBaseline');
+  assert.equal(poll({ revision: changed.revision }).baseline, null);
+  assert.equal(reopened.mock.callCount(), 1);
+  writer.exec("INSERT INTO materials(id,name,category,quantity,safety_stock,unit,updated_at) VALUES ('m','Item','Test',7,0,'pcs','2026-01-01T00:00:00.000Z')");
+  const full = poll();
+  writer.exec("UPDATE materials SET quantity=5 WHERE id='m'");
+  const patch = poll({ revision: full.revision, delta: '1' });
+  assert.equal(patch.delta.changes.materials.rows[0].quantity, 5);
+  writer.exec("BEGIN IMMEDIATE; UPDATE materials SET quantity=0 WHERE id='m'; ROLLBACK");
+  assert.equal(poll({ revision: patch.revision }).baseline, null);
+  assert.equal(reopened.mock.callCount(), 3);
+
+  const afterOperation = crypto.randomUUID();
+  writer.prepare('INSERT INTO warehouse_sync_receipts(device_id,operation_id,input_hash,result) VALUES (?,?,?,?)')
+    .run(config.deviceId, afterOperation, 'hash', JSON.stringify({ state: 'applied' }));
+  const cursor = poll({ afterOperation });
+  const request = { afterOperation, revision: cursor.revision };
+  assert.equal(poll(request).baseline, null);
+  assert.equal(reopened.mock.callCount(), 4);
+  writer.prepare('DELETE FROM warehouse_sync_receipts WHERE operation_id=?').run(afterOperation);
+  assert.throws(() => poll(request), { statusCode: 409 });
+});
+
 for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessions and card bindings (${paired ? 'graphical pairing' : 'seeded warehouse'})`, async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-baseline-delta-'));
-  const makeStore = () => ({
-    settings: { appName: 'OpenLabStock', labName: 'Test lab', brandIcon: '', alertPreferences: { showOutOfStock: true, showLowStock: true, showExpiry: true } },
-    groups: [{ id: 'group-1', name: 'Group', isDefault: true }], tags: [],
-    users: [
-      { id: 'owner-1', username: 'owner', name: 'Owner', note: '', role: 'admin', groupId: 'group-1', tagIds: [], active: true, salt: 'salt', passwordHash: 'hash', lastLoginAt: null },
-      ...(paired ? [] : [{ id: 'member-1', username: 'member', name: 'Member', note: '', role: 'member', groupId: 'group-1', tagIds: [], active: true, salt: 'salt', passwordHash: 'hash', lastLoginAt: null }]),
-    ], materials: [], transactions: [], inventoryStatuses: [], inventoryUnits: [], inventoryUnitBalances: [], inventoryEvents: [],
-  });
   let storage;
   let observer;
   try {
-    storage = await openStorage({ dataDir, createDefaultStore: makeStore, normalizeStore: (store) => store });
+    storage = await openStorage({ dataDir, createDefaultStore: () => makeStore(paired), normalizeStore: (store) => store });
     // Graphical pairing retains the local setup owner, which the receiver never lists.
     const base = storage.readView.warehouseSync.readBaseline('device', '', false);
     if (paired) base.members = [{ id: 'member-1', name: 'Member', group_id: 'group-1', active: 1 }];
