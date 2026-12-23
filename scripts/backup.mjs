@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { backupDigest } from '../src/server/instance-health.mjs';
+import { validateWarehouseBackup } from '../src/storage/warehouse-balances.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -44,6 +45,7 @@ try {
     if (foreignKeyViolation) throw new Error(`备份外键校验失败：${JSON.stringify(foreignKeyViolation)}`);
     const initialized = backup.prepare("SELECT value FROM metadata WHERE key = 'initialized'").get();
     if (!initialized) throw new Error('备份缺少初始化标记');
+    validateWarehouseBackup(backup);
     const schemaVersion = Number(backup.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value ?? 0);
     if (!Number.isInteger(schemaVersion) || schemaVersion < 1) throw new Error('备份缺少有效的数据库结构版本');
     const bytes = (await stat(temporaryPath)).size;

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { warehouseCatalog, warehouseMembers } from './src/storage/warehouse-catalog.mjs';
+import { migrateWarehouseBalances, validateWarehouseBackup, warehouseBalanceWriter, warehouseDeviceReader } from './src/storage/warehouse-balances.mjs';
 import { checkMaterialLabels, readMaterialLabels } from './src/storage/material-labels.mjs';
 import { migrateWarehouseSync, warehouseSyncReader, warehouseSyncWriter } from './src/storage/warehouse-sync.mjs';
 
@@ -593,6 +594,7 @@ export function validateBackupDatabase(databasePath, { clearSessions = false, al
 
     const initialized = database.prepare("SELECT value FROM metadata WHERE key = 'initialized'").get()?.value;
     if (!initialized) throw new Error('数据库缺少初始化标记');
+    validateWarehouseBackup(database, { allowWarehouseBinding });
     if (!allowWarehouseBinding && database.prepare("SELECT 1 FROM metadata WHERE key IN ('warehouse_sync_binding', 'warehouse_sync_settings', 'warehouse_pending_merge') LIMIT 1").get()) {
       throw new Error('这份备份绑定了仓库同步，不能在线恢复。请保留原数据库并按试点恢复流程处理。');
     }
@@ -1883,7 +1885,7 @@ async function exists(filePath) {
   }
 }
 
-export async function openStorage({ dataDir, createDefaultStore, normalizeStore, busyTimeoutMs = 10000 }) {
+export async function openStorage({ dataDir, createDefaultStore, normalizeStore, busyTimeoutMs = 10000, warehouseBalancePilot = false }) {
   if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 100 || busyTimeoutMs > 60000) {
     throw new Error('SQLITE_BUSY_TIMEOUT_MS must be an integer between 100 and 60000');
   }
@@ -1907,6 +1909,10 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
   let migratedLegacy = false;
     writeDatabase.exec('BEGIN IMMEDIATE');
     writeTransactionActive = true;
+    if (warehouseBalancePilot === 'setup' && !warehouseDeviceReader(writeDatabase).hasWarehouseBalances()) {
+      validateWarehouseBackup(writeDatabase);
+    } else if (warehouseBalancePilot === true || warehouseBalancePilot === 'setup') migrateWarehouseBalances(writeDatabase);
+    else if (validateWarehouseBackup(writeDatabase)) throw new Error('这是分仓接收端数据库，不能作为普通单机库存启动。');
     const initialized = writeDatabase.prepare("SELECT value FROM metadata WHERE key = 'initialized'").get();
     if (!initialized) {
       const hasLegacy = await exists(legacyPath);
@@ -1955,6 +1961,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
     let transactionSnapshot = null;
 
     const readView = {
+      ...warehouseDeviceReader(readDatabase),
       warehouseSync: {
         ...warehouseSyncReader(readDatabase),
         // data_version only observes commits from other connections. Never expose
@@ -1993,6 +2000,12 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
     };
 
     const writeView = {
+      ...warehouseBalanceWriter(writeDatabase, () => {
+        if (!writeTransactionActive) throw new Error('Warehouse registration requires an active write transaction');
+      }, id => rowToMaterial(writeDatabase, id), command => {
+        recordQuantityTransaction(writeDatabase, command);
+        transactionSnapshot = null;
+      }),
       warehouseSync: warehouseSyncWriter(writeDatabase, () => { transactionSnapshot = null; }),
       readStore: () => {
         const current = rowsToStore(writeDatabase);

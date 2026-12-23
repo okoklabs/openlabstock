@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { executeWarehouseQuantityRegistration } from '../../packages/core/src/application/inventory/quantity-registration.mjs';
+import { createWarehouseRegistration } from './warehouse-registration.mjs';
 import { prepareReviewedMerge, reviewHistory, stillCurrent } from './warehouse-merge.mjs';
 import { normalizeInstanceId } from './instance-health.mjs';
 import { normalizeBatch } from './warehouse-terminal.mjs';
@@ -596,10 +598,13 @@ export function parseWarehouseOperation(config, input, resolving = false) {
   return { identity, actorId, actorGroupId, occurredAt, batch, registration, inputHash, review };
 }
 
-export function replayWarehouseReceipt({ identity: { attempt }, inputHash, review }, previous) {
+export function replayWarehouseReceipt({ identity: { attempt, warehouseId, deviceId, operationId }, inputHash, review }, previous) {
   if (previous) {
     if (previous.inputHash !== inputHash) throw failure(409, '该事件编号已对应另一份登记内容。');
     const result = typeof previous.result === 'string' ? JSON.parse(previous.result) : previous.result;
+    if (result.warehouseId !== warehouseId || result.deviceId !== deviceId || result.operationId !== operationId) {
+      throw failure(409, '原登记回执与当前仓库或设备不一致，请核对登记机绑定。');
+    }
     if (result.state === 'applied' || attempt <= (result.attempt ?? 0)) {
       if ((review || result.review) && (attempt !== result.attempt || !sameReview(review, result.review))) {
         throw failure(409, '服务器已记录不同的核对结果。');
@@ -650,6 +655,98 @@ export async function applyWarehouseOperation(repository, operation) {
 
 export async function receiveWarehouseOperation(view, config, input, register, registerWorkbench, resolving = false) {
   const operation = parseWarehouseOperation(config, input, resolving);
+  return receiveParsedOperation(view, operation, register, registerWorkbench, ids => view.warehouseSync.conflictBalances(ids));
+}
+
+// Isolated multi-warehouse receiver. Bindings come from the receiver, never the upload.
+function requireReceiverOwner(view, actorId) {
+  const actor = view.readActiveUser(actorId);
+  if (!actor?.isOwner || actor.role !== 'admin') throw failure(403, '仅系统所有者可以管理仓库登记机。');
+}
+
+export function pairWarehouseDevice(view, actorId, { warehouseId, name }, origin) {
+  requireReceiverOwner(view, actorId);
+  let validatedId;
+  try { validatedId = normalizeInstanceId(warehouseId); } catch { /* Return the form error below. */ }
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 64 || !validatedId || warehouseId !== validatedId) {
+    throw failure(400, '请选择仓库，填写不超过 64 个字的登记机名称。');
+  }
+  const config = { ...newWarehouseReceiver(), warehouseId };
+  const code = warehousePairingCode(config, origin);
+  if (!view.addWarehouseDevice({ warehouseId, deviceId: config.deviceId, name: name.trim(), digest: hash('Bearer ' + config.token) })) {
+    throw failure(409, '请确认仓库已分配库存，且没有其他启用中的离线登记机。');
+  }
+  return code;
+}
+
+export function listWarehouseDevices(view, actorId) {
+  requireReceiverOwner(view, actorId);
+  return view.listWarehouseDevices();
+}
+
+export function disableWarehouseDevice(view, actorId, deviceId) {
+  requireReceiverOwner(view, actorId);
+  if (!isId(deviceId) || !view.disableWarehouseDevice(deviceId)) {
+    throw failure(409, '登记机不存在或已停用，请刷新设备列表。');
+  }
+  return view.listWarehouseDevices();
+}
+
+// Keep a bounded set of delta cache keys only. Check the current binding on every request.
+const receiverScopes = new WeakMap();
+function authorizeScopedReceiver(view, deviceId, header) {
+  const row = isId(deviceId) && view.lookupWarehouseDevice(deviceId);
+  if (!row || row.digest?.length !== 32 || typeof header !== 'string' || !timingSafeEqual(hash(header), row.digest)) {
+    throw failure(401, '登记机未绑定、已停用或凭证无效。');
+  }
+  let scopes = receiverScopes.get(view);
+  if (!scopes) receiverScopes.set(view, scopes = new Map());
+  if (scopes.get(deviceId)?.warehouseId !== row.warehouseId) {
+    if (scopes.size >= 8) scopes.delete(scopes.keys().next().value);
+    scopes.set(deviceId, { deviceId, warehouseId: row.warehouseId });
+  }
+  return scopes.get(deviceId);
+}
+
+// Never restore the single-receiver checkpoint or expose global history for a scoped device.
+export function getScopedWarehouseBaseline(view, header, query) {
+  const binding = authorizeScopedReceiver(view, query.get('deviceId'), header);
+  const afterOperation = warehouseBaselineCursor(binding, query);
+  const initialize = query.get('initialize') === '1';
+  if ((initialize && afterOperation) || query.has('history') || query.has('historyIndex') || query.has('mergeAttempt')) {
+    throw failure(409, '分仓试点不支持首次迁入或合并库存。');
+  }
+  const baseline = view.warehouseSync.readScopedBaseline(binding.warehouseId, binding.deviceId, afterOperation, initialize || query.get('accounts') === '1');
+  return warehouseBaselineEnvelope(binding, query, afterOperation, baseline, { inventoryUnitSync: false });
+}
+
+export async function receiveScopedWarehouseOperation(view, header, input, resolving = false) {
+  const binding = authorizeScopedReceiver(view, input?.deviceId, header);
+  const operation = parseWarehouseOperation(binding, input, resolving);
+  const { warehouseId } = operation.identity;
+  if (operationLines(operation).some(line => line.kind !== 'material')) {
+    throw failure(409, '分仓试点仅支持按数量登记的耗材。');
+  }
+  const writers = createWarehouseRegistration({
+    async registerQuantity(storage, user, stockInput) {
+      const repository = {
+        readMaterial: id => storage.readMaterial(id),
+        readGroup: id => storage.readGroup(id),
+        readBalanceForUpdate: (...args) => storage.readBalanceForUpdate(...args),
+        writeWarehouseMovement: movement => storage.writeWarehouseMovement({ ...movement, receiptKey: operation.identity }),
+      };
+      const plan = await executeWarehouseQuantityRegistration({
+        warehouseId, repository, user, input: stockInput, now: new Date(), createId: randomUUID,
+      });
+      if (!plan.ok) throw failure(plan.reason === 'invalid' ? 400 : 409, plan.error);
+      return plan;
+    },
+  });
+  return receiveParsedOperation(view, operation, writers.createWarehouseLineWriter(), writers.registerWarehouseWorkbench,
+    ids => view.readWarehouseConflictBalances(warehouseId, ids));
+}
+
+function receiveParsedOperation(view, operation, register, registerWorkbench, readConflictBalances) {
   return applyWarehouseOperation({
     findReceipt: (...args) => view.warehouseSync.findReceipt(...args),
     saveReceipt: (...args) => view.warehouseSync.saveReceipt(...args),
@@ -658,7 +755,7 @@ export async function receiveWarehouseOperation(view, config, input, register, r
     readActiveMember: (actorId) => view.readActiveUser(actorId),
     registerLine: (...args) => register(view, ...args),
     registerWorkbench: async (...args) => (await registerWorkbench(view, ...args, { receiptOnly: true })).recordId,
-    readConflictBalances: (materialIds) => view.warehouseSync.conflictBalances(materialIds),
+    readConflictBalances,
   }, operation);
 }
 

@@ -1,7 +1,9 @@
 import { renderPairingDifferences, type PairingDifferences, type StockEventType } from './pairing-review';
 import { mergeControls, type Proposal } from './merge-review';
 import { stocktakeQuantitiesEqual } from '../../packages/core/src/application/inventory/stocktake.mjs';
+import { setupTransfers } from './warehouse-transfers';
 import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { allocationEditor, type AllocationMaterial } from './warehouse-allocation';
 import { compareStockAlerts, needsStockAlert } from '../../packages/core/src/domain/inventory/stock-alert.mjs';
 import { detectMobileKeyboard, measureMobileViewport } from './mobile-viewport.mjs';
 import { buildRecordPageUrl, createRecordPageState, DEFAULT_RECORD_PAGE_SIZE, recordRangeStart } from './record-page.mjs';
@@ -83,7 +85,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = { warehouseSelection?: boolean; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -496,7 +498,8 @@ function renderM3Autocomplete(input: HTMLInputElement, open = true) {
     });
     menu.append(item);
   });
-  const shouldOpen = open && options.length > 0;
+  const exactMatch = input.hasAttribute('data-collapse-exact') && [...datalist.options].some(option => option.value === input.value.trim());
+  const shouldOpen = open && options.length > 0 && !exactMatch;
   closeM3Menus(shouldOpen ? root : undefined);
   root.classList.toggle('open', shouldOpen);
   input.setAttribute('aria-expanded', String(shouldOpen));
@@ -1728,6 +1731,43 @@ function materialFromInput() {
   return value ? state?.materials.find((material) => material.active && material.name.trim().toLowerCase() === value) : undefined;
 }
 
+let scopeRevision = 0;
+async function updateWarehouseSelection(material: Material | undefined) {
+  const revision = ++scopeRevision;
+  const field = $<HTMLElement>('[data-registration-scope]');
+  const select = $<HTMLSelectElement>('#registration-warehouse');
+  const hint = $('[data-material-hint]');
+  if (!field || !select || !hint) return;
+  field.hidden = true;
+  select.disabled = true;
+  select.replaceChildren();
+  if (!state?.warehouseSelection) return;
+  hint.setAttribute('aria-live', 'polite');
+  if (!material) {
+    hint.textContent = '选择已有耗材，查看各仓余量';
+    return;
+  }
+  hint.textContent = '正在查询各仓余量…';
+  try {
+    const rows = await api<{ id: string; name: string; quantity: number }[]>('/api/warehouse-balances?materialId=' + encodeURIComponent(material.id));
+    if (revision !== scopeRevision) return;
+    if (!rows.length) {
+      hint.textContent = '该耗材尚未分仓，请联系所有者。';
+      return;
+    }
+    if (rows.length > 1) select.add(new Option('请选择仓库', ''));
+    for (const row of rows) select.add(new Option(`${row.name} · 余 ${formatNumber(row.quantity)} ${material.unit}`, row.id));
+    const total = rows.reduce<number | null>((sum, row) => sum === null ? null : addQuantity(sum, row.quantity), 0);
+    hint.textContent = total === null ? '请核对各仓余量' : `各仓合计 ${formatNumber(total)} ${material.unit}`;
+    select.disabled = false;
+    field.hidden = false;
+    enhanceM3Select(select);
+    refreshM3Select(select);
+  } catch (error) {
+    if (revision === scopeRevision) hint.textContent = error instanceof Error ? error.message : '查询失败，请重新选择耗材。';
+  }
+}
+
 function updateMaterialSelection() {
   const material = materialFromInput();
   const materialName = $<HTMLInputElement>('#material-name')?.value.trim() ?? '';
@@ -1737,7 +1777,7 @@ function updateMaterialSelection() {
   const type = currentTransactionType();
   const unavailableMaterial = materialName ? state?.materials.find((candidate) => !candidate.active && candidate.name.trim().toLowerCase() === materialName.toLowerCase()) : undefined;
   const hasMatchingMaterial = Boolean(materialName && !material && state?.materials.some((candidate) => candidate.name.toLowerCase().includes(materialName.toLowerCase())));
-  const canCreateMaterial = canCreateInventoryMaterial(state?.user);
+  const canCreateMaterial = !state?.warehouseSelection && canCreateInventoryMaterial(state?.user);
   const isNewInbound = Boolean(canCreateMaterial && materialName && !material && !unavailableMaterial && !hasMatchingMaterial && type === 'in');
   if (material && unit) {
     unit.value = material.unit;
@@ -1779,6 +1819,10 @@ function updateMaterialSelection() {
     else hint.textContent = canCreateMaterial
       ? '选择已有耗材，或直接填写新耗材名称入库'
       : '请选择已有耗材；新耗材请联系库存管理员建档';
+  }
+  if (state?.warehouseSelection) {
+    if (transactionSubtitle) transactionSubtitle.textContent = '只更新所选仓库的库存。';
+    void updateWarehouseSelection(material);
   }
 }
 
@@ -3758,6 +3802,7 @@ function renderApp() {
   $$('[data-current-avatar]').forEach((node) => { node.textContent = initial(state!.user.name); });
   $$('[data-current-name]').forEach((node) => { node.textContent = state!.user.name; });
   $$('[data-current-role]').forEach((node) => { node.textContent = `${roleLabel(state!.user)} · 在线`; });
+  $('[data-inventory-action="transfer"]')?.classList.toggle('is-hidden', !state.warehouseSelection);
   $$('[data-open-import], [data-download-template], [data-inventory-admin-only]').forEach((node) => node.classList.toggle('is-hidden', !canManageInventory(state!.user)));
   $$<HTMLOptionElement>('[data-material-admin-filter]').forEach((option) => { option.hidden = !canManageInventory(state!.user); });
   const stockFilter = $<HTMLSelectElement>('[data-filter-select="stock"]');
@@ -4021,9 +4066,19 @@ inventoryCommandMenu?.addEventListener('keydown', (event) => {
     items[event.key === 'Home' ? 0 : items.length - 1]?.focus();
   }
 });
+const openTransfers = setupTransfers({
+  api, openModal, askConfirmation, refreshM3Select, formatTime, formatNumber, toast, createStockRequestId,
+});
+
 inventoryCommandMenu?.addEventListener('click', (event) => {
   const item = (event.target as Element).closest<HTMLButtonElement>('[data-inventory-action]');
   if (!item || item.classList.contains('is-hidden')) return;
+  if (item.dataset.inventoryAction === 'transfer' && state?.warehouseSelection) {
+    inventoryMoreButton?.focus();
+    renderMaterialOptions('in');
+    openTransfers(state.user.id, canManageInventory(state.user), state.materials);
+    return;
+  }
   if (item.dataset.inventoryAction === 'stocktake') {
     setInventoryMoreOpen(false);
     if (!state || !canManageInventory(state.user)) return;
@@ -4452,8 +4507,13 @@ $<HTMLFormElement>('[data-transaction-form]')?.addEventListener('submit', async 
       if (!isTeamWorkspace) toast('请在库存明细中选择状态、使用范围和库存单元');
       return;
     }
+    const warehouseId = state?.warehouseSelection ? $<HTMLSelectElement>('#registration-warehouse')?.value : undefined;
+    if (state?.warehouseSelection && !warehouseId) {
+      toast('请选择已有耗材和登记仓库');
+      return;
+    }
     const transaction = {
-      type,
+      type, warehouseId,
       materialId: material?.id,
       materialName,
       quantity: Number($<HTMLInputElement>('#material-quantity')?.value),
@@ -5223,6 +5283,9 @@ function selectSettingsPanel(panel: SettingsPanel) {
 }
 
 type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean; canMigrate?: boolean;
+  scoped?: boolean; warehouses?: string[];
+  allocationRequired?: boolean; materials?: AllocationMaterial[]; warehouseNames?: Record<string, string>;
+  devices?: { deviceId: string; warehouseId: string; name: string; disabledAt: string | null }[];
   mergePilot?: boolean; pendingMerge?: string | null; proposal?: Proposal | null;
   device?: { id: string; name: string; lastSeenAt: string | null } | null;
   workspace?: { active: 'local' | 'connected'; next: 'local' | 'connected' | null; blocked: boolean; cancelled: boolean; hasSecondary: boolean } | null;
@@ -5237,6 +5300,10 @@ function ensureWarehouseSyncModal() {
     <details class="warehouse-settings-connection" data-sync-connection open>
       <summary data-sync-disclosure hidden>连接库存服务器（可选）</summary>
       <p class="field-hint" data-sync-explanation hidden></p>
+      <div class="field" data-warehouse-picker hidden>
+        <label for="sync-warehouse">仓库</label>
+        <select id="sync-warehouse"></select>
+      </div>
       <div class="field" data-device-details hidden>
         <label for="sync-device-name">登记机名称</label>
         <input id="sync-device-name" maxlength="40" autocomplete="off" />
@@ -5352,6 +5419,12 @@ function ensureWarehouseSyncModal() {
     workspacePanel.hidden = true;
     heading.textContent = warehouseSettingsMode() === 'terminal' ? '本机同步' : '连接仓库登记机';
     const details = $('[data-device-details]', panel)!;
+    const picker = $('[data-warehouse-picker]', panel)!;
+    const warehouse = $<HTMLSelectElement>('#sync-warehouse', picker)!;
+    picker.hidden = true;
+    warehouse.disabled = false;
+    warehouse.onchange = null;
+    $<HTMLInputElement>('#sync-device-name', details)!.readOnly = false;
     details.hidden = true;
     intro.textContent = '';
     disclosure.hidden = true;
@@ -5383,6 +5456,130 @@ function ensureWarehouseSyncModal() {
       });
       if (config.mode === 'receiver') {
         code.type = 'text';
+        const showCode = (value: string, migration: boolean, helpText: string) => {
+          code.readOnly = true;
+          code.value = value;
+          codeField.hidden = false;
+          const kind = migration ? '迁入码' : '配对码';
+          $('label', codeField)!.textContent = kind;
+          hint.textContent = helpText;
+          $('[data-copy-pairing-code]', actions)?.remove();
+          const copy = addAction('复制' + kind, Boolean(config.scoped), async () => {
+            if (navigator.clipboard) {
+              try {
+                await navigator.clipboard.writeText(code.value);
+                if (request === generation) status.textContent = kind + '已复制。';
+                return;
+              } catch { /* Fall through to manual selection. */ }
+            }
+            if (request !== generation) return;
+            code.focus();
+            code.select();
+            status.textContent = '已选中' + kind + '，按 Ctrl+C 复制。';
+          });
+          copy.dataset.copyPairingCode = '';
+          code.focus();
+          code.select();
+        };
+        if (config.scoped) {
+          if (config.allocationRequired && config.materials?.length) {
+            heading.textContent = '分配现有库存';
+            intro.textContent = '按实物所在仓库填写数量。留空表示本仓不存放，填 0 表示现在缺货。';
+            const editor = allocationEditor(review, config.materials);
+            const remove = addAction('移除末仓', false, async () => {
+              if (editor.count() === 1) return;
+              if (await askConfirmation({ title: '移除最后一个仓库？', message: '仅清除这个仓库尚未提交的分配数量。', confirmLabel: '移除' })) {
+                editor.removeWarehouse();
+                remove.hidden = editor.count() <= 1;
+              }
+            });
+            addAction('添加仓库', false, async () => {
+              editor.addWarehouse().focus();
+              remove.hidden = false;
+            });
+            addAction('核对分配', true, async () => {
+              const warehouses = editor.collect();
+              const plan = await api<{ digest: string; materialCount: number }>(endpoint, { method: 'POST',
+                body: JSON.stringify({ action: 'preview-allocation', warehouses }) });
+              if (request !== generation || JSON.stringify(editor.collect()) !== JSON.stringify(warehouses)) return;
+              if (!await askConfirmation({ title: '确认分配 ' + plan.materialCount + ' 种耗材？',
+                message: warehouses.map(w => w.name + '：' + w.items.length + ' 种').join('；') +
+                  '。系统将先备份，再按仓登记。库存总量和历史流水不变，确认后不能重新分配。',
+                confirmLabel: '备份并分仓' }) || request !== generation) return;
+              await api(endpoint, { method: 'POST', body: JSON.stringify({ action: 'confirm-allocation', warehouses,
+                confirmation: plan.digest }) });
+              if (request === generation) await loadPanel();
+            });
+            return;
+          }
+          heading.textContent = '仓库登记机';
+          intro.textContent = '每仓可绑定一台登记机。同步实验室成员和本仓按数量管理的耗材。';
+          if (!config.warehouses?.length) {
+            status.textContent = '还没有已分配库存的仓库。请先完成分仓设置。';
+            return;
+          }
+          const active = new Map(config.devices?.filter(d => !d.disabledAt).map(d => [d.warehouseId, d]));
+          const name = $<HTMLInputElement>('#sync-device-name', details)!;
+          const selected = warehouse.value;
+          const displayName = (id: string) => config.warehouseNames?.[id] ?? id;
+          warehouse.replaceChildren(...config.warehouses.map(id => new Option(displayName(id) + (active.has(id) ? ' · 已绑定' : ' · 未绑定'), id)));
+          if (config.warehouses.includes(selected)) warehouse.value = selected;
+          picker.hidden = false;
+          enhanceM3Select(warehouse);
+          refreshM3Select(warehouse);
+          details.hidden = false;
+          const renderDevice = () => {
+            const id = warehouse.value;
+            const device = active.get(id);
+            actions.replaceChildren();
+            code.value = '';
+            codeField.hidden = true;
+            status.textContent = '';
+            name.readOnly = Boolean(device);
+            name.value = device?.name ?? '';
+            name.placeholder = '例如：试剂仓电脑';
+            $('[data-last-contact]', details)!.textContent = device ? '换电脑前，请先确认原机没有待上传或待核对的登记。' : '生成后，请在空白登记机的「仓库同步」中粘贴配对码。';
+            if (device) {
+              addAction('停用登记机', false, async () => {
+                if (!await askConfirmation({ title: '停用「' + device.name + '」？',
+                  message: '旧配对码将立即失效，未上传的记录将无法自动补传。已同步的流水会保留。',
+                  confirmLabel: '确认停用' }) || request !== generation || warehouse.value !== id) return;
+                await api(endpoint, { method: 'POST', body: JSON.stringify({ action: 'disable-device',
+                  deviceId: device.deviceId, confirmation: device.deviceId }) });
+                if (request === generation) await loadPanel();
+              });
+              return;
+            }
+            addAction('生成配对码', true, async () => {
+              if (!name.value.trim()) { name.focus(); throw new Error('请输入登记机名称。'); }
+              warehouse.disabled = true;
+              refreshM3Select(warehouse);
+              name.readOnly = true;
+              let result: { code: string };
+              try {
+                result = await api<{ code: string }>(endpoint, { method: 'POST',
+                  body: JSON.stringify({ action: 'pair-device', warehouseId: id, name: name.value.trim() }) });
+              } finally {
+                if (request === generation) {
+                  warehouse.disabled = false;
+                  refreshM3Select(warehouse);
+                  name.readOnly = false;
+                }
+              }
+              if (request !== generation) return;
+              if (warehouse.value !== id) return loadPanel();
+              picker.hidden = true;
+              details.hidden = true;
+              actions.replaceChildren();
+              status.textContent = displayName(id) + ' 的配对码已生成。';
+              showCode(result.code, false, '仅显示这一次，请复制到对应的登记机，不要转发。');
+              addAction('返回设备列表', false, () => loadPanel());
+            });
+          };
+          warehouse.onchange = renderDevice;
+          renderDevice();
+          return;
+        }
         heading.textContent = '连接仓库登记机';
         intro.textContent = config.canMigrate ? '仓库电脑已有库存？用迁入码把库存和流水转到这台空服务器。新电脑用配对码。' : '配对码仅供对应的仓库电脑使用。';
         status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
@@ -5422,32 +5619,9 @@ function ensureWarehouseSyncModal() {
           const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({
             action: migration ? 'migration-code' : 'pairing-code', origin: window.location.origin }) });
           if (request !== generation) return;
-          code.readOnly = true;
-          code.value = result.code;
-          codeField.hidden = false;
-          const kind = migration ? '迁入码' : '配对码';
-          $('label', codeField)!.textContent = kind;
-          hint.textContent = migration ? '10 分钟内在仓库电脑粘贴并确认。重新生成任一种码会取消本次迁入授权。此码含长期配对凭证，请勿转发。' : '配对码仅供这一台仓库登记机使用，请勿转发。';
-          $('[data-copy-pairing-code]', actions)?.remove();
-          const copy = addAction('复制' + kind, false, async () => {
-            if (navigator.clipboard) {
-              try {
-                await navigator.clipboard.writeText(code.value);
-                if (request !== generation) return;
-                status.textContent = kind + '已复制。';
-                return;
-              } catch { /* Selection is available when clipboard access is blocked. */ }
-            }
-            if (request !== generation) return;
-            code.focus();
-            code.select();
-            status.textContent = '已选中' + kind + '，按 Ctrl+C 复制。';
-          });
-          copy.dataset.copyPairingCode = '';
+          showCode(result.code, migration, migration ? '10 分钟内在仓库电脑粘贴并确认。重新生成任一种码会取消本次迁入授权。此码含长期配对凭证，请勿转发。' : '配对码仅供这一台仓库登记机使用，请勿转发。');
           if (!migration) showInbox();
           status.textContent = migration ? '迁入码已生成，等待仓库电脑确认。' : '配对码已生成，等待仓库电脑连接。';
-          code.focus();
-          code.select();
         };
         if (config.canMigrate) addAction('生成迁入码', false, () => issueCode(true));
         addAction(config.configured ? '显示配对码' : '生成配对码', true, () => issueCode(false));

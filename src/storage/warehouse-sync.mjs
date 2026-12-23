@@ -13,20 +13,30 @@ const historyReader = database => table =>
   database.prepare(`SELECT ${ledgerColumns[table]} FROM ${table} ORDER BY id`).iterate();
 const historyProof = database => historyEvidence(historyReader(database)).historyProof;
 
-export function readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts = false) {
+function scopedInventory(database, warehouseId) {
+  const [, columns] = inventoryTables.find(([table]) => table === 'materials');
+  const projection = columns.split(',').map(field => field === 'quantity' ? 'b.quantity' : 'm.' + field).join(',');
+  const materials = database.prepare(`SELECT ${projection} FROM warehouse_balances b
+    JOIN materials m ON m.id=b.material_id
+    WHERE b.warehouse_id=? AND m.tracking_mode='quantity' ORDER BY m.id`).all(warehouseId);
+  return { materials, inventory_statuses: [], inventory_units: [], inventory_unit_balances: [] };
+}
+
+export function readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts = false, warehouseId = null) {
   const ownTransaction = !database.isTransaction;
   if (ownTransaction) database.exec('BEGIN');
   try {
     if (afterOperation) {
       const row = database.prepare('SELECT result FROM warehouse_sync_receipts WHERE device_id = ? AND operation_id = ?').get(deviceId, afterOperation);
-      if (!row || JSON.parse(row.result).state !== 'applied') return null;
+      const receipt = row && JSON.parse(row.result);
+      if (receipt?.state !== 'applied' || (warehouseId !== null && receipt.warehouseId !== warehouseId)) return null;
     }
     return {
       groups: database.prepare('SELECT id, name, is_default FROM groups ORDER BY id').all(),
       members: database.prepare(includeAccounts
         ? 'SELECT id, name, group_id, active, username FROM users ORDER BY id'
         : 'SELECT id, name, group_id, active FROM users ORDER BY id').all(),
-      inventory: Object.fromEntries(inventoryTables.map(([table, columns, order]) => [
+      inventory: warehouseId !== null ? scopedInventory(database, warehouseId) : Object.fromEntries(inventoryTables.map(([table, columns, order]) => [
         table, database.prepare(`SELECT ${columns} FROM ${table} ORDER BY ${order}`).all(),
       ])),
     };
@@ -327,6 +337,10 @@ export function warehouseSyncReader(database) {
     directoryRevision: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_directory_revision'").get()?.value ?? '',
     needsMemberDirectoryRefresh: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_member_directory'").get()?.value !== '1',
     readBaseline: (deviceId, afterOperation, includeAccounts) => readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts),
+    readScopedBaseline: (warehouseId, deviceId, afterOperation, includeAccounts) => {
+      if (typeof warehouseId !== 'string' || !warehouseId.trim()) throw new Error('Missing warehouse scope');
+      return readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts, warehouseId);
+    },
     materialLabels: () => readMaterialLabels(database),
     inspectLabels: labels => checkMaterialLabels(database, labels, { merging: true }),
     binding: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_binding'").get()?.value,

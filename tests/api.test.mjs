@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import fc from 'fast-check';
 import { hashPassword } from '../password.mjs';
-import { CURRENT_SCHEMA_VERSION } from '../storage.mjs';
+import { CURRENT_SCHEMA_VERSION, openStorage } from '../storage.mjs';
+import { makeStore } from './contracts/warehouse-store.mjs';
+import { checkWarehouseConnection, readWarehousePairingCode } from '../src/server/warehouse-sync.mjs';
 import {
   createInventoryUnitQrPayload,
   createMaterialQrPayload,
@@ -25,6 +27,7 @@ import { paginateRecords } from '../src/scripts/record-pagination.mjs';
 import { terminalStateConfirmation } from '../src/scripts/inventory-operation.mjs';
 import { inventoryExpiryInfo, normalizeExpiryDate, normalizeExpiryWarningDays } from '@openlabstock/core/domain/inventory/expiry';
 import { warehouseReceiverContract } from './contracts/warehouse-receiver.mjs';
+import { withTerminal } from './contracts/warehouse-terminal.mjs';
 
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const packageMetadata = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
@@ -281,6 +284,201 @@ before(async () => {
 after(async () => {
   await Promise.all([stopServer(child), stopServer(secondChild)]);
   await rm(dataDir, { recursive: true, force: true });
+});
+
+async function scopedLab(t) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-scoped-api-'));
+  let instance;
+  t.after(async () => {
+    await stopServer(instance);
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const seed = makeStore(false);
+  const password = randomUUID();
+  const groupId = seed.groups[0].id = randomUUID();
+  for (const user of seed.users) Object.assign(user, hashPassword(password), { id: randomUUID(), groupId });
+  const item = randomUUID();
+  seed.materials.push({ id: item, name: 'Filters', category: 'Lab', quantity: 11, safetyStock: 0,
+    unit: 'box', spec: '', active: true, trackingMode: 'quantity', updatedAt: new Date().toISOString() });
+  const storage = await openStorage({ dataDir: dir, createDefaultStore: () => seed, normalizeStore: s => s });
+  storage.close();
+  const origin = 'http://127.0.0.1:' + await freePort();
+  const launch = () => startServer(origin, dir, { OPENLABSTOCK_WAREHOUSE_BALANCE_PILOT: '1' });
+  instance = await launch();
+  let owner = await login('owner', password, origin);
+  const member = await login('member', password, origin);
+  const settings = (body, session = owner) => request('/api/warehouse-sync/settings', {
+    origin, session, method: body ? 'POST' : 'GET', body,
+  });
+  const pair = { action: 'pair-device', warehouseId: 'a', name: 'Desk A' };
+  const warehouses = [{ id: 'a', name: 'A 仓', items: [{ materialId: item, quantity: 1 }] },
+    { id: 'b', name: 'B 仓', items: [{ materialId: item, quantity: 10 }] }];
+  const restart = async () => {
+    await stopServer(instance);
+    instance = await launch();
+    owner = await login('owner', password, origin);
+    return owner;
+  };
+  return { dir, origin, seed, groupId, item, owner, member, settings, pair, warehouses, restart };
+}
+
+test('分仓接收端：所有者配对、重复补传、重启与停用只影响指定设备', async t => {
+  const lab = await scopedLab(t);
+  const { dir, origin, seed, groupId, item, member, settings, pair, warehouses } = lab;
+  let owner = lab.owner;
+  assert.equal((await settings()).payload.allocationRequired, true);
+  assert.equal((await settings({ action: 'preview-allocation', warehouses }, member)).response.status, 403);
+  assert.equal((await settings({ action: 'preview-allocation', warehouses: warehouses.slice(0, 1) })).response.status, 409);
+  const preview = (await settings({ action: 'preview-allocation', warehouses })).payload;
+  assert.equal(preview.materialCount, 1);
+  const confirm = { action: 'confirm-allocation', warehouses, confirmation: preview.digest };
+  assert.equal((await settings({ ...confirm, warehouses: warehouses.toReversed() })).response.status, 409);
+  const attempts = await Promise.all([settings(confirm), settings(confirm)]);
+  assert.deepEqual(attempts.map(r => r.response.status).sort(), [200,409]);
+  assert.equal((await settings()).payload.warehouseNames.a, 'A 仓');
+  const copies = (await readdir(path.join(dir, 'backups'))).filter(name => name.startsWith('pre-sync-'));
+  assert.equal(copies.length, 1);
+  const original = new DatabaseSync(path.join(dir, 'backups', copies[0]), { readOnly: true });
+  try {
+    assert.equal(original.prepare('SELECT quantity FROM materials').get().quantity, 11);
+    assert.equal(original.prepare("SELECT 1 FROM sqlite_master WHERE name='warehouse_balances'").get(), undefined);
+  } finally { original.close(); }
+  assert.equal((await settings(pair, member)).response.status, 403);
+  assert.equal((await settings({ action: 'pairing-code' })).response.status, 400);
+  assert.deepEqual((await settings()).payload.warehouses, ['a', 'b']);
+  const device = readWarehousePairingCode((await settings(pair)).payload.code);
+  const other = readWarehousePairingCode((await settings({ ...pair, warehouseId: 'b', name: 'Desk B' })).payload.code);
+  assert.equal((await settings(pair)).response.status, 409);
+  const quantity = async config => (await checkWarehouseConnection(config, { initialize: true })).baseline.inventory.materials[0].quantity;
+  assert.equal(await quantity(device), 1);
+  assert.equal(await quantity(other), 10);
+  const transferId = randomUUID();
+  const move = (session, id = transferId, amount = 0.3, fromId = 'a', toId = 'b') =>
+    request('/api/warehouse-transfers', { origin, session, method: 'POST', requestHeaders: { 'x-request-id': id },
+      body: { materialId: item, fromId, toId, quantity: amount } });
+  assert.equal((await move(member)).response.status, 403);
+  assert.equal((await move(owner, randomUUID(), 2)).response.status, 409);
+  assert.equal((await move(owner, randomUUID(), 1, 'a', 'a')).response.status, 409);
+  const moves = await Promise.all([move(owner), move(owner)]);
+  assert.deepEqual(moves.map(r => r.response.status).sort(), [200,201]);
+  assert.deepEqual(moves[0].payload, moves[1].payload);
+  assert.equal(moves[0].payload.transfer.groupId, groupId);
+  assert.equal(moves[0].payload.transfer.fromName, 'A 仓');
+  assert.equal((await move(owner, transferId, 0.2)).response.status, 409);
+  assert.equal(await quantity(device), 0.7);
+  assert.equal(await quantity(other), 10.3);
+  assert.equal((await move(owner, randomUUID(), 0.3, 'b', 'a')).response.status, 201);
+  const history = query => request('/api/warehouse-transfers?' + query, { origin, session: member });
+  const latest = (await history('warehouseId=a&limit=1')).payload;
+  assert.equal(latest.items[0].toId, 'a');
+  const older = await history('warehouseId=a&limit=1&before=' + latest.next);
+  assert.deepEqual(older.payload, { items: [moves[0].payload.transfer], next: null, warehouseNames: { a: 'A 仓', b: 'B 仓' } });
+  assert.equal((await history('warehouseId=unknown')).payload.items.length, 0);
+  assert.equal((await history('limit=0')).response.status, 400);
+  const input = { type: 'out', quantity: 1, counterparty: 'Room' };
+  const direct = (warehouseId, id = randomUUID(), type = 'out') => request('/api/transactions', {
+    origin, session: member, method: 'POST', requestHeaders: { 'x-request-id': id },
+    body: { ...input, type, warehouseId, materialId: item },
+  });
+  assert.equal((await request('/api/bootstrap', { origin, session: member })).payload.warehouseSelection, true);
+  const balances = () => request('/api/warehouse-balances?materialId=' + item, { origin, session: member });
+  assert.deepEqual((await balances()).payload, [{ id: 'a', name: 'A 仓', quantity: 1 }, { id: 'b', name: 'B 仓', quantity: 10 }]);
+  assert.equal((await direct('unknown')).response.status, 409);
+  const key = randomUUID();
+  const received = await direct('b', key, 'in');
+  assert.equal(received.response.status, 201, JSON.stringify(received.payload));
+  assert.equal(received.payload.balance.quantity, 11);
+  assert.deepEqual((await direct('b', key, 'in')).payload, received.payload);
+  assert.equal((await direct('a', key, 'in')).response.status, 409);
+  assert.equal((await direct('b')).payload.balance.quantity, 10);
+  const body = { operationId: randomUUID(), groupId, memberId: seed.users[1].id, occurredAt: new Date().toISOString(),
+    deviceId: device.deviceId, warehouseId: 'a', registration: { kind: 'quantity', id: item, input } };
+  const upload = () => request('/api/warehouse-sync/receive', { origin, method: 'POST', body,
+    requestHeaders: { Authorization: 'Bearer ' + device.token } });
+  const receipt = (await upload()).payload;
+  assert.equal(receipt.state, 'applied');
+  assert.equal((await direct('a')).response.status, 409);
+  assert.equal((await direct('a', randomUUID(), 'in')).payload.balance.quantity, 1);
+  const firstOperation = body.operationId;
+  body.operationId = randomUUID();
+  const [desk, online] = await Promise.all([upload(), direct('a')]);
+  assert.equal(Number(desk.payload.state === 'applied') + Number(online.response.status === 201), 1);
+  assert.equal((await balances()).payload[0].quantity, 0);
+  body.operationId = firstOperation;
+  assert.equal((await request('/api/transactions', { origin, session: owner, method: 'POST',
+    body: { ...input, materialId: item } })).response.status, 409);
+  owner = await lab.restart();
+  assert.deepEqual((await move(owner)).payload, moves[0].payload);
+  assert.deepEqual((await upload()).payload, receipt);
+  assert.equal(await quantity(device), 0);
+  const disable = { action: 'disable-device', deviceId: device.deviceId };
+  assert.equal((await settings(disable)).response.status, 400);
+  assert.equal((await settings({ ...disable, confirmation: device.deviceId })).response.status, 200);
+  assert.equal((await upload()).response.status, 401);
+  await assert.rejects(quantity(device), { statusCode: 400 });
+  assert.equal(await quantity(other), 10);
+});
+
+test('分仓联验：双机断网领用与调拨冲突，重启后复核原单并恢复两仓余额', { timeout: 75000 }, async t => {
+  const { origin, owner, item, settings, warehouses, seed } = await scopedLab(t);
+  const preview = await settings({ action: 'preview-allocation', warehouses });
+  assert.equal((await settings({ action: 'confirm-allocation', warehouses, confirmation: preview.payload.digest })).response.status, 200);
+  const site = async warehouseId => {
+    const paired = await settings({ action: 'pair-device', warehouseId, name: 'Desk ' + warehouseId });
+    return {
+      pairing: readWarehousePairingCode(paired.payload.code),
+      async deviceRequest(pathname, { method, body, token }) {
+        const result = await request(pathname, { origin, method, body, requestHeaders: { Authorization: 'Bearer ' + token } });
+        return { status: result.response.status, body: result.payload };
+      },
+    };
+  };
+  const transfer = async (fromId, toId) => {
+    const result = await request('/api/warehouse-transfers', { origin, session: owner, method: 'POST',
+      requestHeaders: { 'x-request-id': randomUUID() }, body: { materialId: item, fromId, toId, quantity: 0.5 } });
+    assert.equal(result.response.status, 201);
+  };
+  const stock = async desk => (await desk.request('/api/bootstrap')).materials.find(m => m.id === item).quantity;
+  const withdraw = async (desk, quantity) => {
+    const member = seed.users[1];
+    const password = randomUUID();
+    await desk.request('/api/users/' + member.id + '/reset-password', { newPassword: password });
+    const session = await desk.request('/api/login', { username: member.username, password }, '');
+    await desk.request('/api/transactions', { type: 'out', materialId: item, quantity, counterparty: 'Lab' }, session, 201);
+    assert.equal((await desk.status()).pending, 1);
+  };
+  const a = await site('a');
+  const b = await site('b');
+  await withTerminal(a, first => withTerminal(b, async second => {
+    first.link.offline = second.link.offline = true;
+    await Promise.all([withdraw(first, 1), withdraw(second, 2)]);
+    await transfer('a', 'b');
+    assert.deepEqual(await Promise.all([stock(first), stock(second)]), [0, 8]);
+    second.link.dropNextApplied = true;
+    first.link.offline = second.link.offline = false;
+    const blocked = await first.until('first warehouse conflict', async () => (await first.status()).blocked);
+    await second.until('second warehouse applied, reply lost', () => second.link.offline);
+    assert.equal(first.link.receipts[0].balances[0].quantity, 0.5);
+    await Promise.all([first.restart(), second.restart()]);
+    assert.equal((await first.status()).blocked.operationId, blocked.operationId);
+    assert.equal((await second.status()).pending, 1);
+    second.link.offline = false;
+    await second.until('second warehouse catches up', async () => (await second.status()).applied === 1 && await stock(second) === 8.5);
+    assert.deepEqual(second.link.receipts[1], second.link.receipts[0]);
+    assert.equal(await stock(first), 0);
+    await transfer('b', 'a');
+    await second.until('transfer alone refreshes other warehouse', async () => await stock(second) === 8);
+    assert.equal(await stock(first), 0);
+    await first.request('/api/warehouse/sync-retry', { operationId: blocked.operationId, attempt: blocked.attempt,
+      action: 'retry', note: '已核对调拨退回和实际领用数量' });
+    await first.until('original movement accepted', async () => (await first.status()).applied === 1);
+    assert.equal(first.link.receipts.at(-1).operationId, blocked.operationId);
+    const central = (await request('/api/bootstrap', { origin, session: owner })).payload;
+    assert.equal(central.transactionTotal, 2);
+    assert.equal(central.materials.find(m => m.id === item).quantity, 8);
+    assert.deepEqual((await request('/api/warehouse-balances?materialId=' + item, { origin, session: owner })).payload.map(r => r.quantity), [0, 8]);
+    assert.deepEqual(await Promise.all([stock(first), stock(second)]), [0, 8]);
+  }));
 });
 
 test('手机可视视口平移时保持弹窗贴合输入法', () => {
