@@ -174,6 +174,7 @@ const required = [
   'packages/contracts/src/warehouse/migration.mjs', 'packages/core/src/domain/inventory/migration.mjs',
   'packages/contracts/src/warehouse/history.mjs',
   'packages/core/src/application/inventory/merge-preview.mjs',
+  'packages/core/src/application/inventory/warehouse-transfer.mjs',
   'src/storage/warehouse-sync.mjs', 'src/storage/warehouse-catalog.mjs', 'src/storage/material-labels.mjs',
   'src/storage/warehouse-balances.mjs',
   'src/server/warehouse-allocation.mjs',

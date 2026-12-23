@@ -39,6 +39,11 @@ export function addReportedQuantity(total, quantity) {
 export function planWarehouseTransfer(material, rows, from, to, quantity) {
   if (!material?.active || material.trackingMode !== 'quantity') return { error: '请选择使用中的数量型耗材。' };
   if (from === to) return { error: '调出仓和调入仓不能相同。' };
+  if (!Number.isFinite(material.quantity) || material.quantity < 0 || !Array.isArray(rows)
+      || rows.some(row => !row?.id || !Number.isFinite(row.quantity) || row.quantity < 0)
+      || new Set(rows.map(row => row.id)).size !== rows.length) {
+    return { error: '分仓余额异常，请先核对各仓库存。' };
+  }
   const source = rows.find(row => row.id === from);
   const target = rows.find(row => row.id === to);
   if (!source || !target) return { error: '请先为该耗材分配调出仓和调入仓。' };
