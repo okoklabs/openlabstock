@@ -570,6 +570,23 @@ import '../styles/team-workspace.css';
       a.nav-item { text-decoration: none; }
       .warehouse-settings-status { min-height: 1.5em; overflow-wrap: anywhere; }
       .warehouse-settings-status:empty { display: none; }
+      .warehouse-sync-modal .warehouse-settings-status { white-space: pre-line; line-height: 1.6; font-size: 14px; color: var(--ink); }
+      .warehouse-sync-modal [data-sync-review] { font-size: 14px; line-height: 1.5; }
+      .warehouse-sync-modal [data-sync-review] p { margin: 8px 0; color: var(--muted); }
+      .warehouse-sync-modal [data-sync-review] summary { cursor: pointer; padding-block: 10px; color: var(--primary-deep); font-weight: 600; }
+      .warehouse-sync-modal [data-sync-review] table { width: 100%; min-width: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
+      .warehouse-sync-modal [data-sync-review] :is(th, td) { padding: 8px 4px; white-space: normal; overflow-wrap: anywhere; text-align: right; }
+      .warehouse-sync-modal [data-sync-review] :is(th, td):first-child { width: 42%; text-align: left; }
+      .warehouse-sync-modal [data-sync-review] :is(time,small) { display: block; font-size: 12px; color: var(--muted); }
+      .warehouse-sync-modal .mapping-check { display: inline-grid; place-items: center; min-width: 44px; min-height: 44px; border-radius: 8px; cursor: pointer; }
+      .warehouse-sync-modal .mapping-check:hover { background: var(--primary-soft); }
+      .warehouse-sync-modal .mapping-check input { width: 20px; height: 20px; cursor: pointer; accent-color: var(--primary); }
+      .warehouse-sync-modal .mapping-check input:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+      .warehouse-sync-modal [data-sync-review] .button { margin-block: 12px 4px; }
+      .warehouse-sync-modal [data-sync-review] .record-pagination.single-page { min-height: 32px; padding-block: 4px; justify-content: center; background: none; }
+      .warehouse-sync-modal [data-sync-review] .single-page .icon-button { display: none; }
+      .warehouse-sync-modal [data-sync-review] summary:hover { text-decoration: underline; }
+      .warehouse-sync-modal [data-sync-review] summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
       .warehouse-settings-connection > summary { cursor: pointer; padding-block: 0.625rem; font-weight: 600; }
       .warehouse-settings-connection > .modal-footer:empty { display: none; }
       .warehouse-sync-modal [hidden], .settings-modal [hidden] { display: none; }

@@ -106,19 +106,9 @@ try {
     Assert-StartupPage '/'
     Send-InventoryCommand -route 'admin/startup' -session $session -body @{ page = 'warehouse' } | Out-Null
     Assert-StartupPage '/warehouse/?handoff=1'
-    Send-InventoryCommand -route 'warehouse-sync/settings' -session $session -body @{ action = 'workspace'; next = 'connected' } | Out-Null
-    Stop-Portable
-    Start-Portable
-    $connected = Open-AdminSession
-    Assert-StartupPage '/'
-    $selection = Invoke-RestMethod -Uri "$baseUrl/api/warehouse-sync/settings" -NoProxy -WebSession $connected
-    if ($selection.workspace.active -ne 'connected' -or !$selection.canInitialize) { throw 'Expected a separate empty connected workspace.' }
-    Send-InventoryCommand -route 'warehouse-sync/settings' -session $connected -body @{ action = 'workspace'; next = 'local' } | Out-Null
-    & $runtime (Join-Path $root.FullName 'launcher.mjs') --backup
-    $connectedBackups = Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/connected/backups'
-    if ($LASTEXITCODE -ne 0 -or @(Get-ChildItem -LiteralPath $connectedBackups -Filter '*.sqlite').Count -ne 1) {
-        throw 'Backup must target the current workspace until restart.'
-    }
+    $selection = Invoke-RestMethod -Uri "$baseUrl/api/warehouse-sync/settings" -NoProxy -WebSession $session
+    if ($selection.workspace -or $selection.canInitialize) { throw 'Expected an existing inventory without a switch.' }
+    if (Test-Path (Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/connected')) { throw 'Unexpected secondary inventory.' }
     Stop-Portable
     Start-Portable -Warehouse
     $session = Open-AdminSession

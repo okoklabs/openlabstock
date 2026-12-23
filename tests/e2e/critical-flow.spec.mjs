@@ -207,9 +207,15 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     const restore = dialog.getByRole('button', { name: '替换并恢复', exact: true });
     const status = dialog.locator('[data-database-restore-status]');
     const verifyPassword = async (value) => { await password.fill(value); await password.press('Enter'); };
-    const confirmRestore = async () => {
+    const confirmRestore = async expectedStatus => {
       await restore.click();
-      await page.getByRole('button', { name: '确认替换并恢复' }).click();
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url() === target.url + '/api/admin/database-restore' && r.request().method() === 'POST'),
+        page.getByRole('button', { name: '确认替换并恢复' }).click(),
+      ]);
+      // Chromium may evict the response body of a file-backed upload. The UI
+      // checks the JSON receipt; verify committed data after signing in below.
+      expect(response.status(), await status.textContent() ?? '数据库恢复请求').toBe(expectedStatus);
     };
     await openRestore();
     await expect(authorize).toBeDisabled();
@@ -251,7 +257,7 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
 
     await file.setInputFiles({ name: 'invalid-test.sqlite', mimeType: 'application/vnd.sqlite3', buffer: Buffer.from('not a sqlite database') });
     await verifyPassword(newPassword);
-    await confirmRestore();
+    await confirmRestore(400);
     await expect(status).toContainText('文件不是有效的 SQLite 数据库');
     await expect(restore).toBeHidden();
     await expect(password).toBeEnabled();
@@ -264,8 +270,10 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
       await restore.scrollIntoViewIfNeeded();
       await dialog.locator('.modal').screenshot({ path: testInfo.outputPath('restore-settings.png') });
     }
-    await confirmRestore();
-    await expect(page.getByText('恢复完成，请使用备份里的账号和密码登录。')).toBeVisible();
+    await confirmRestore(200);
+    await expect(page.locator('[data-login-notice]')).toHaveText('恢复完成，请使用备份里的账号和密码登录。');
+    await expect(page.locator('[data-login-notice]')).toBeVisible();
+    await expect(page.locator('[data-login-error]')).toBeEmpty();
     for (const cookies of [sourceCookies, targetCookies]) {
       const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
       expect(cookie).not.toBe('');
@@ -278,6 +286,7 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await expect(page.locator('body')).toHaveClass(/auth-ready/);
     expect(await snapshot()).not.toBe(previousDigest);
     const targetData = await readBootstrap(page);
+    expect(targetData.transactionTotal).toBe(sourceData.transactionTotal);
     expect(targetData.startupPage).toBe('workbench');
     const restoredTask = await page.request.get(target.url + stocktakePath);
     expect((await restoredTask.json()).stocktake.items[0]).toMatchObject({ countedQuantity: 12, expectedQuantity: 13 });
@@ -332,7 +341,7 @@ test('空账本引导直达入库、配对和恢复，浏览各入口不会写�
   } finally { await app.stop(); }
 });
 
-test('已有本机账本可安排联网工作区并取消，不覆盖已有登记', { tag: '@flow-workspace' }, async ({ page }, testInfo) => {
+test('已有本机库存不提供新建或切换入口，保留已有登记', { tag: '@flow-workspace' }, async ({ page }, testInfo) => {
   const password = 'local-workspace-test';
   const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
     INITIAL_ADMIN_PASSWORD: password });
@@ -345,15 +354,30 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
     expect((await post('/api/transactions', { type: 'in', materialId, quantity: 7, counterparty: '测试' })).status()).toBe(201);
     await page.goto(app.url);
     const panel = await openWarehouseSync(page, testInfo);
-    const schedule = panel.getByRole('button', { name: '准备连接服务器' });
-    await expect(panel.locator('[data-workspace-help]')).toContainText('不会上传、合并或覆盖');
-    await schedule.click();
-    await expect(panel.locator('[data-workspace-help]')).toContainText('还未连接服务器');
-    await expect(panel.locator('[data-sync-connection]')).toBeHidden();
-    await expect(panel.getByText(/仅关闭浏览器不会切换/)).toBeVisible();
-    await expect(panel.getByRole('button', { name: '连接并初始化' })).toHaveCount(0);
-    await panel.getByRole('button', { name: '取消切换' }).click();
-    await expect(schedule).toBeVisible();
+    await expect(panel.locator('[data-workspace-switch]')).toBeHidden();
+    await panel.locator('[data-sync-disclosure]').click();
+    await expect(panel.getByRole('button', { name: '开启同步' })).toHaveCount(0);
+    await expect(panel.getByText(/测试连接不会修改数据/)).toBeVisible();
+    const code = panel.getByLabel('配对码');
+    await expect(code).toHaveAttribute('type', 'password');
+    const name = 'A'.repeat(72);
+    await page.route('**/api/warehouse-sync/settings', route => route.fulfill({ json: {
+      origin: 'https://inventory.example.org', materials: 1, members: 2, inventoryUnitSync: true,
+      plan: { mode: 'review', localMaterials: 1, differences: {
+        onlyLocal: 1, onlyRemote: 1, quantities: 0, profiles: 0, directory: true, units: false,
+        history: 'unverified', examples: [{ name, local: '0 盒', remote: null }, { name, local: null, remote: '7 盒' }],
+      } },
+    } }));
+    await code.fill('OLS1.review');
+    await panel.getByRole('button', { name: '测试连接' }).click();
+    await panel.getByText('查看 2 项耗材差异').click();
+    const comparison = panel.getByRole('table', { name: '本机和服务器的耗材差异' });
+    await expect(comparison.getByText('无此档案')).toHaveCount(2);
+    await expect(comparison.getByText('0 盒')).toBeVisible();
+    expect(await comparison.evaluate(table => table.scrollWidth <= table.parentElement.clientWidth + 1)).toBe(true);
+    await expect(panel.getByRole('button', { name: '开启同步' })).toHaveCount(0);
+    await code.fill('OLS1.new');
+    await expect(comparison).toHaveCount(0);
     expect((await readBootstrap(page)).materials.find((item) => item.id === materialId).quantity).toBe(7);
     await panel.locator('[data-close-modal]').click();
     const settings = await openSystemSettings(page, testInfo);
@@ -460,6 +484,163 @@ test('登记机最近联系、改名和二次确认解绑', async ({ page }, tes
   } finally { await center.stop(); }
 });
 
+test('完整核对清单支持跨页搜索，服务器离线后仍能核对', { tag: '@flow-review-pages' }, async ({ page, request }, testInfo) => {
+  const env = { NODE_ENV: 'production', INITIAL_ADMIN_PASSWORD: 'test-review-pages' };
+  const center = await startApp({ ...env, WAREHOUSE_TERMINAL: '0' });
+  const terminal = await startApp({ ...env, OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1' });
+  let stopped = false;
+  try {
+    const post = async (client, origin, path, data) => {
+      const response = await client.post(origin + '/api/' + path, { data });
+      expect(response.ok()).toBeTruthy();
+      return response.json();
+    };
+    await post(request, center.url, 'login', { username: 'admin', password: env.INITIAL_ADMIN_PASSWORD });
+    await post(page.request, terminal.url, 'login', { username: 'warehouse-admin', password: env.INITIAL_ADMIN_PASSWORD });
+    for (let i = 1; i <= 6; i++) {
+      const { material } = await post(page.request, terminal.url, 'materials', { name: '本机耗材' + i, category: '测试', unit: '盒' });
+      await post(page.request, terminal.url, 'transactions', { materialId: material.id, type: 'in', quantity: i, counterparty: '本机测试' });
+    }
+    for (const [client, url] of [[request, center.url], [page.request, terminal.url]]) {
+      expect((await client.patch(url + '/api/profile', { data: { name: '陈同学' } })).ok()).toBeTruthy();
+    }
+    await post(request, center.url, 'materials', { name: '吸头 ABC', category: '测试', unit: '盒' });
+    const { material } = await post(request, center.url, 'materials', { name: '本机耗材6', category: '测试', unit: '盒' });
+    await post(request, center.url, 'transactions', { materialId: material.id, type: 'in', quantity: 7, counterparty: '服务端私有备注' });
+    const { code } = await post(request, center.url, 'warehouse-sync/settings', { action: 'pairing-code', origin: center.url });
+    await page.goto(terminal.url);
+    const panel = await openWarehouseSync(page, testInfo);
+    await panel.locator('[data-sync-disclosure]').click();
+    await panel.getByLabel('配对码').fill(code);
+    await panel.getByRole('button', { name: '测试连接' }).click();
+    await panel.getByRole('button', { name: '核对历史流水' }).click();
+    await expect(panel).toContainText('仅本机 6 笔，仅服务器 1 笔');
+    await expect(panel).not.toContainText('服务端私有备注');
+    await expect(panel.getByRole('button', { name: '开启同步' })).toHaveCount(0);
+    const snapshot = async (client, url) => {
+      const { materials, transactionTotal } = await (await client.get(url + '/api/bootstrap')).json();
+      return [transactionTotal, materials.find(item => item.name === '本机耗材6').quantity];
+    };
+    const mapping = panel.getByText('核对档案并试算库存');
+    await mapping.click();
+    const person = panel.getByRole('checkbox', { name: '确认对应成员：陈同学' });
+    await person.press('Space');
+    await expect(person).toBeChecked();
+    const navigation = panel.getByRole('navigation', { name: '档案对应分页' });
+    await navigation.getByRole('button', { name: '下一页' }).click();
+    await expect(navigation).toContainText('第 2 / 2 页');
+    const find = panel.getByRole('searchbox', { name: '搜索成员或耗材' });
+    await find.fill('耗材6');
+    await expect(navigation).toContainText('共 1 项');
+    const match = panel.getByRole('checkbox', { name: '确认对应耗材：本机耗材6' });
+    await match.check();
+    const run = panel.getByRole('button', { name: '试算库存' });
+    await run.click();
+    const result = panel.getByRole('table', { name: '试算结果' });
+    await expect(panel).toContainText('已试算 1 笔，未计入 5 笔');
+    await panel.getByRole('searchbox', { name: '搜索试算耗材' }).fill('耗材6');
+    await expect(result.locator('tbody td')).toHaveText(['本机耗材6本机 1 笔', '7 盒', '13 盒']);
+    await result.scrollIntoViewIfNeeded();
+    await panel.locator('.warehouse-sync-modal').screenshot({ path: testInfo.outputPath('estimate.png') });
+    expect(await snapshot(request, center.url)).toEqual([1, 7]);
+    expect(await snapshot(page.request, terminal.url)).toEqual([6, 6]);
+    await center.stop();
+    stopped = true;
+    await find.clear();
+    await expect(person).toBeChecked();
+    await person.uncheck();
+    await expect(result).toHaveCount(0);
+    await run.click();
+    await expect(panel).toContainText('已试算 0 笔，未计入 6 笔');
+    expect(await snapshot(page.request, terminal.url)).toEqual([6, 6]);
+    await mapping.click();
+    const toggle = panel.getByText('查看本机 6 笔差异记录');
+    await toggle.click();
+    const localRows = panel.getByRole('table', { name: '本机差异记录' }).locator('tbody tr');
+    await expect(localRows).toHaveCount(5);
+    await panel.getByRole('button', { name: '下一页' }).click();
+    await expect(localRows).toHaveCount(1);
+    await expect(localRows.first()).toContainText('仅本机');
+    const historySearch = panel.getByRole('searchbox', { name: '按耗材搜索记录' });
+    await historySearch.fill('耗材2');
+    await expect(localRows.first()).toContainText('入库 2 盒');
+    await expect(panel.locator('.warehouse-sync-modal')).toBeVisible();
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
+    await panel.locator('.warehouse-sync-modal').screenshot({ path: testInfo.outputPath('ledger-review.png') });
+    await toggle.click();
+    await panel.getByText('查看 8 项耗材差异').click();
+    const rows = panel.locator('[data-sync-review] details[open] tbody tr');
+    await expect(rows).toHaveCount(5);
+    await panel.getByRole('button', { name: '下一页' }).click();
+    await expect(rows).toHaveCount(3);
+    await expect(rows.filter({ hasText: '吸头 ABC' })).toHaveCount(1);
+    await panel.locator('.warehouse-sync-modal').screenshot({ path: testInfo.outputPath('review.png') });
+    const search = panel.getByRole('searchbox', { name: '搜索差异耗材' });
+    await search.fill('abc');
+    await expect(rows).toHaveCount(1);
+    await search.fill('无此耗材');
+    await expect(panel.getByText('没有匹配的耗材')).toBeVisible();
+    await expect(rows).toHaveCount(0);
+    await search.clear();
+    await expect(rows).toHaveCount(5);
+  } finally {
+    if (!stopped) await center.stop();
+    await terminal.stop();
+  }
+});
+
+test('已有库存原地迁入空服务器，确认前不写入', { tag: '@flow-migrate' }, async ({ page, request }, testInfo) => {
+  const password = 'test-migrate-987';
+  const env = { NODE_ENV: 'production', INITIAL_ADMIN_PASSWORD: password };
+  const center = await startApp({ ...env, WAREHOUSE_TERMINAL: '0' });
+  const terminal = await startApp({ ...env, OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1' });
+  try {
+    const login = async (client, origin, username) => {
+      expect((await client.post(origin + '/api/login', { data: { username, password } })).ok()).toBeTruthy();
+    };
+    await login(request, center.url, 'admin');
+    await login(page.request, center.url, 'admin');
+    await page.goto(center.url);
+    const panel = await openWarehouseSync(page, testInfo);
+    await panel.getByRole('button', { name: '生成配对码' }).click();
+    const ordinary = panel.getByLabel('配对码', { exact: true });
+    await expect(ordinary).toHaveValue(/^OLS1\./);
+    const ordinaryCode = await ordinary.inputValue();
+    await panel.getByRole('button', { name: '生成迁入码' }).click();
+    await page.locator('[data-confirm-submit]').click();
+    const field = panel.getByLabel('迁入码');
+    await expect(panel.getByRole('button', { name: '复制迁入码' })).toBeVisible();
+    await expect(panel.getByRole('button', { name: '复制配对码' })).toHaveCount(0);
+    await expect(field).toHaveValue(/^OLS1\./);
+    const code = await field.inputValue();
+    await login(page.request, terminal.url, 'warehouse-admin');
+    const created = await page.request.post(terminal.url + '/api/materials', { data: { name: '试管', category: '常用', unit: '支' } });
+    const { material } = await created.json();
+    expect((await page.request.post(terminal.url + '/api/transactions', {
+      data: { materialId: material.id, type: 'in', quantity: 7, counterparty: '测试' },
+    })).ok()).toBeTruthy();
+    await page.goto(terminal.url);
+    await openWarehouseSync(page, testInfo);
+    await panel.locator('[data-sync-disclosure]').click();
+    await field.fill(ordinaryCode);
+    await panel.getByRole('button', { name: '测试连接' }).click();
+    await expect(panel.getByRole('status')).toContainText('普通配对码不能上传本机库存');
+    await expect(panel.getByRole('button', { name: '迁入并开启同步' })).toHaveCount(0);
+    await field.fill(code);
+    await panel.getByRole('button', { name: '测试连接' }).click();
+    await expect(panel.getByRole('status')).toContainText('1 笔流水');
+    await panel.locator('.warehouse-sync-modal').screenshot({ path: testInfo.outputPath('migrate.png') });
+    await panel.getByRole('button', { name: '迁入并开启同步' }).click();
+    const stock = async () => (await request.get(center.url + '/api/bootstrap')).json();
+    expect((await stock()).materials).toHaveLength(0);
+    await page.locator('[data-confirm-submit]').click();
+    await expect(panel.getByRole('heading', { name: '库存服务器同步' })).toBeVisible();
+    expect((await stock()).materials[0].quantity).toBe(7);
+  } finally {
+    await Promise.all([terminal.stop(), center.stop()]);
+  }
+});
+
 test('空白单机可选配对，自建服务器仍能发码和接收初始化', { tag: '@flow-pair' }, async ({ page }, testInfo) => {
   const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
   let terminal;
@@ -498,8 +679,14 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
     await panel.getByText('连接库存服务器（可选）', { exact: true }).click();
     await panel.getByLabel('配对码').fill(pairingCode);
     await panel.getByRole('button', { name: '测试连接' }).click();
-    await expect(panel.getByRole('status')).toContainText('测试通过，尚未初始化');
-    await panel.getByRole('button', { name: '连接并初始化' }).click();
+    await expect(panel.getByRole('status')).toContainText(center.url);
+    const start = panel.getByRole('button', { name: '开启同步' });
+    await expect(start).toBeVisible();
+    await panel.getByLabel('配对码').fill('other');
+    await expect(start).toHaveCount(0);
+    await panel.getByLabel('配对码').fill(pairingCode);
+    await panel.getByRole('button', { name: '测试连接' }).click();
+    await start.click();
     await expect(panel.getByRole('heading', { name: '库存服务器同步' })).toBeVisible();
     await expect(panel.getByRole('status')).toHaveText('服务器已连接 · 待同步 0 笔');
     await expect(panel.getByText(`服务器地址：${center.url}`, { exact: false })).toBeVisible();
@@ -913,7 +1100,7 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await expect(warehouseSettings.getByLabel('配对码')).toBeVisible();
   const testConnection = warehouseSettings.getByRole('button', { name: '测试连接' });
   await expect(testConnection).toBeVisible();
-  await expect(warehouseSettings.getByRole('button', { name: '连接并初始化' })).toHaveCount(0);
+  await expect(warehouseSettings.getByRole('button', { name: '开启同步' })).toHaveCount(0);
   let inventoryUnitSync;
   await page.route('**/api/warehouse-sync/settings', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
@@ -922,7 +1109,7 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   });
   await warehouseSettings.getByLabel('配对码').fill('OLS1.test-pairing-code');
   await testConnection.click();
-  await expect(warehouseSettings.getByRole('status')).toContainText('测试通过，尚未初始化 · 4 项耗材 · 6 位成员');
+  await expect(warehouseSettings.getByRole('status')).toContainText('服务器 4 项耗材 · 6 位成员');
   await expect(warehouseSettings.locator('[data-sync-scope]')).toContainText('服务器未说明是否同步库存单元');
   inventoryUnitSync = false;
   await warehouseSettings.getByLabel('配对码').fill('OLS1.other-test-pairing-code');
@@ -1235,7 +1422,8 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     expect((await page.request.post(`${terminal.url}/api/login`, {
       data: { username: 'warehouse-admin', password: initialPassword },
     })).ok()).toBeTruthy();
-    const paired = await page.request.post(terminal.url + settings, { data: { action: 'pair', code } });
+    const { confirmation } = await (await page.request.post(terminal.url + settings, { data: { action: 'test', code } })).json();
+    const paired = await page.request.post(terminal.url + settings, { data: { action: 'pair', code, confirmation } });
     expect(paired.ok()).toBeTruthy();
     const centerStock = async () => (await request.get(`${center.url}/api/bootstrap`)).json();
     const localStock = async () => (await page.request.get(`${terminal.url}/api/bootstrap`)).json();

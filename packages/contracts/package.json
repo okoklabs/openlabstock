@@ -10,6 +10,8 @@
   "exports": {
     "./workspace-profile": "./src/workspace-profile.mjs",
     "./warehouse/baseline": "./src/warehouse/baseline.mjs",
+    "./warehouse/migration": "./src/warehouse/migration.mjs",
+    "./warehouse/history": "./src/warehouse/history.mjs",
     "./warehouse/sync": "./src/warehouse/sync.mjs",
     "./records/page-query": "./src/records/page-query.mjs",
     "./storage-port": "./src/storage/port.mjs"

@@ -179,6 +179,16 @@ test('团队工作台在登录前后使用同一托管配置，只为授权接�
   });
   const origin = `http://127.0.0.1:${await freePort()}`;
   instance = await startServer(origin, dir, {}, ['--import', './tests/fixtures/profile-runtime.mjs']);
+  assert.equal((await request('/api/warehouse-sync/migrate', { origin, method: 'POST', body: {} })).response.status, 404);
+  assert.deepEqual((await request('/api/warehouse-sync/baseline', { origin })).payload,
+    { migrationAvailable: false, migrationReady: false });
+  for (const path of ['/api/warehouse-sync/settings', '/api/shared/warehouse-sync/settings']) {
+    const options = { origin, requestHeaders: { 'x-test-role': 'receiver' } };
+    assert.equal((await request(path, options)).payload.canMigrate, false);
+    const issue = action => request(path, { ...options, method: 'POST', body: { action } });
+    assert.equal((await issue('migration-code')).response.status, 404);
+    assert.equal((await issue('pairing-code')).payload.code, 'pairing-code');
+  }
   const health = await request('/api/health', { origin });
   const settings = await request('/api/public-settings', { origin });
   assert.equal(settings.response.status, 200);
@@ -197,6 +207,53 @@ test('团队工作台在登录前后使用同一托管配置，只为授权接�
     assert.equal(payload.build.capabilities.warehouseSync, role === 'receiver');
     assert.equal(payload.warehouseSettings, role === 'receiver' ? 'receiver' : undefined);
   }
+});
+
+test('托管迁入先授权后读包，拒绝指定团队、非业务字段和错误回执', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-profile-migration-'));
+  const origin = 'http://127.0.0.1:' + await freePort();
+  const instance = await startServer(origin, dir, { TEST_HOSTED_MIGRATION: '1' }, ['--import', './tests/fixtures/profile-runtime.mjs']);
+  t.after(async () => {
+    await stopServer(instance);
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const settings = '/api/warehouse-sync/settings';
+  const options = { origin, requestHeaders: { 'x-test-role': 'receiver' } };
+  assert.equal((await request(settings, options)).payload.canMigrate, true);
+  const issue = role => request(settings, { origin, requestHeaders: { 'x-test-role': role },
+    method: 'POST', body: { action: 'migration-code' } });
+  assert.equal((await issue('member')).response.status, 403);
+  assert.equal((await issue('receiver')).payload.code, 'migration-code');
+  const group = randomUUID();
+  const baseline = {
+    groups: [{ id: group, name: 'group', is_default: 1 }],
+    members: [{ id: randomUUID(), name: 'user', group_id: group, active: 1, username: 'operator' }],
+    inventory: { materials: [], inventory_units: [], inventory_statuses: [], inventory_unit_balances: [] },
+  };
+  const history = { transactions: [], inventory_events: [] };
+  const pack = () => ({ baseline, history,
+    digest: createHash('sha256').update(JSON.stringify([baseline, history])).digest('hex') });
+  const pathName = '/api/warehouse-sync/migrate';
+  const headers = { Authorization: 'Bearer fixture', 'X-Migration-Ticket': 'fixture' };
+  const post = (body, extra = {}, suffix = '') => request(pathName + suffix, {
+    origin, method: 'POST', requestHeaders: { ...headers, ...extra }, body,
+  });
+  assert.equal((await request(pathName, { origin, method: 'POST', body: {} })).response.status, 401);
+  assert.equal((await post({}, { 'X-Migration-Ticket': 'other' })).response.status, 403);
+  assert.equal((await post(pack(), { 'X-OKK-Team-Id': 'elsewhere' })).response.status, 400);
+  assert.equal((await post(pack(), {}, '?teamSlug=elsewhere')).response.status, 400);
+  baseline.members[0].role = 'admin';
+  assert.equal((await post(pack())).response.status, 400);
+  delete baseline.members[0].role;
+  assert.equal((await post(pack(), { 'X-Migration-Ticket': 'mismatch' })).response.status, 409);
+  const { gzipSync } = await import('node:zlib');
+  const result = await fetchForTest(origin + pathName, {
+    method: 'POST', headers: { ...headers, 'Content-Encoding': 'gzip', 'Content-Type': 'application/json' },
+    body: gzipSync(JSON.stringify(pack())),
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await result.json(), { digest: pack().digest });
 });
 
 async function runNodeScript(script, env = {}, args = []) {
@@ -882,7 +939,9 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.ok(preview.materials > 0);
     assert.equal(preview.inventoryUnitSync, true);
     assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.configured, false);
-    const paired = await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code });
+    assert.equal(preview.plan.mode, 'download');
+    assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code, confirmation: 'stale' })).response.status, 409);
+    const paired = await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code, confirmation: preview.confirmation });
     assert.equal(paired.response.status, 200, JSON.stringify(paired.payload));
     const centerData = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
     const terminalData = (await send(terminalOrigin, terminalOwner, '/api/bootstrap')).payload;
@@ -1037,7 +1096,28 @@ test('已有本机数据时可测试云端配对码，但初始化会安全拒�
       body: { action: 'pair', code: pairing.payload.code },
     });
     assert.equal(pair.response.status, 409);
-    assert.match(pair.payload.error, /空白登记机/);
+    assert.equal(testConnection.payload.plan.mode, 'review');
+    assert.equal(testConnection.payload.plan.differences.onlyLocal, 1);
+    assert.equal(testConnection.payload.plan.differences.onlyRemote, testConnection.payload.materials);
+    assert.equal(testConnection.payload.plan.differences.directory, true);
+    assert.equal(testConnection.payload.plan.differences.examples[0].remote, null);
+    assert.equal(testConnection.payload.confirmation, undefined);
+    assert.equal(testConnection.payload.plan.differences.ledger, undefined);
+    const body = { action: 'test', code: pairing.payload.code, reviewHistory: true };
+    assert.equal((await request(settings, { origin: terminalOrigin, session: operator, method: 'POST', body })).response.status, 403);
+    const reviewed = await request(settings, { origin: terminalOrigin, session: terminalOwner, method: 'POST', body });
+    assert.equal(reviewed.response.status, 200);
+    assert.equal(reviewed.payload.confirmation, undefined);
+    assert.deepEqual(reviewed.payload.plan.differences.ledger, {
+      state: 'ready', same: 0, onlyLocal: 0, onlyRemote: 3, changed: 0, examples: [],
+    });
+    assert.doesNotMatch(JSON.stringify(reviewed.payload), /historyIndex|采购单|项目 CELL/);
+    assert.equal(reviewed.payload.plan.differences.mapping, undefined);
+    for (const [session, status] of [[operator, 403], [terminalOwner, 409]]) {
+      const estimate = await request(settings, { origin: terminalOrigin, session, method: 'POST',
+        body: { action: 'review-estimate', planId: 'no-plan', confirmed: [] } });
+      assert.equal(estimate.response.status, status);
+    }
     const after = (await request('/api/bootstrap', { origin: terminalOrigin, session: terminalOwner })).payload;
     assert.deepEqual(after.materials.map(({ id }) => id), before.materials.map(({ id }) => id));
     assert.equal(after.transactionTotal, before.transactionTotal);
@@ -1047,41 +1127,235 @@ test('已有本机数据时可测试云端配对码，但初始化会安全拒�
       origin: terminalOrigin, session, method: 'POST', body: { action: 'workspace', next },
     });
     assert.equal((await switchSlot(null, 'connected')).response.status, 403);
-    assert.equal((await switchSlot(terminalOwner, 'unknown')).response.status, 409);
-    assert.equal((await switchSlot(terminalOwner, 'connected')).response.status, 200);
-    const restart = async () => {
-      await stopServer(terminal);
-      const start = workspace.prepareStart();
-      terminal = await openSlot(start.slot);
-      start.commit();
-      return login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, terminalOrigin);
-    };
-    const connected = await restart();
-    assert.equal(await launch(), '/', 'waiting for pairing takes priority over the startup preference');
-    assert.equal((await request(settings, { origin: terminalOrigin, session: connected })).payload.canInitialize, true);
-    const initialized = await request(settings, { origin: terminalOrigin, session: connected, method: 'POST',
-      body: { action: 'pair', code: pairing.payload.code } });
-    assert.equal(initialized.response.status, 200);
-    const downloaded = (await request('/api/bootstrap', { origin: terminalOrigin, session: connected })).payload;
-    assert.equal(downloaded.startupPage, 'warehouse');
+    assert.equal((await switchSlot(terminalOwner, 'connected')).response.status, 403);
+    await stopServer(terminal);
+    assert.equal(workspace.prepareStart().slot, 'local');
+    terminal = await openSlot('local');
+    const reopened = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, terminalOrigin);
     assert.equal(await launch(), '/warehouse/?handoff=1');
-    assert.equal((await preference(connected, 'workbench')).response.status, 200);
-    assert.ok(downloaded.materials.length > 0);
-    assert.ok(!downloaded.materials.some((m) => m.name === '本机测试耗材'));
-    assert.equal((await switchSlot(connected, 'local')).response.status, 200);
-    const restored = await restart();
-    assert.equal(await launch(), '/');
-    const original = (await request('/api/bootstrap', { origin: terminalOrigin, session: restored })).payload;
-    assert.deepEqual(original.materials, before.materials);
-    assert.equal(original.transactionTotal, before.transactionTotal);
-    assert.equal((await switchSlot(restored, 'connected')).response.status, 200);
-    const reopened = await restart();
-    assert.equal((await request(settings, { origin: terminalOrigin, session: reopened })).payload.configured, true);
+    assert.equal((await request(settings, { origin: terminalOrigin, session: reopened })).payload.configured, false);
+    assert.equal(workspace.status().hasSecondary, false);
+    assert.deepEqual((await request('/api/bootstrap', { origin: terminalOrigin, session: reopened })).payload.materials, before.materials);
     await writeFile(path.join(terminalDir, 'startup.json'), '{broken');
     assert.equal(await launch(), '/');
   } finally {
     await Promise.all([stopServer(center), stopServer(terminal)]);
     await Promise.all([centerDir, terminalDir].map((dir) => rm(dir, { recursive: true, force: true })));
+  }
+});
+
+test('超过 5 MB 的历史流水压缩迁入后与原库存逐笔一致', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-large-migration-'));
+  const local = 'http://127.0.0.1:' + await freePort();
+  const env = { NODE_ENV: 'production', INITIAL_ADMIN_PASSWORD: 'test-large-import' };
+  const terminal = await startServer(local, path.join(dir, 'source'), { ...env, OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1' });
+  const remote = 'http://127.0.0.1:' + await freePort();
+  let receiver;
+  try {
+    receiver = await startServer(remote, path.join(dir, 'target'), env);
+    const source = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, local);
+    const target = await login('admin', env.INITIAL_ADMIN_PASSWORD, remote);
+    const post = async (origin, body, route = '/api/warehouse-sync/settings') => {
+      const result = await request(route, { origin, session: origin === local ? source : target, body, method: 'POST' });
+      assert.ok(result.response.ok, result.payload.error);
+      return result.payload;
+    };
+    const { material } = await post(local, { name: '试管', category: '测试', unit: '支' }, '/api/materials');
+    await post(local, { type: 'in', materialId: material.id, quantity: 1, counterparty: '测试' }, '/api/transactions');
+    const { warehouseSyncReader } = await import('../src/storage/warehouse-sync.mjs');
+    const db = new DatabaseSync(path.join(dir, 'source', 'labstock.sqlite'));
+    let proof;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const row = db.prepare('SELECT * FROM transactions').get();
+      const insert = db.prepare('INSERT INTO transactions VALUES (' + Object.keys(row).map(() => '?').join(',') + ')');
+      for (let i = 1; i < 10000; i++) insert.run(...Object.values({ ...row, id: randomUUID(), note: '验收批次 ' + i }));
+      db.prepare('UPDATE materials SET quantity = 10000 WHERE id = ?').run(material.id);
+      db.exec('COMMIT');
+      const sync = warehouseSyncReader(db);
+      const size = Buffer.byteLength(JSON.stringify(sync.migrationSnapshot()));
+      t.diagnostic('source bytes: ' + size);
+      assert.ok(size > 5_000_000);
+      proof = sync.historyProof();
+    } finally { db.close(); }
+    const { code } = await post(remote, { action: 'migration-code', origin: remote });
+    const { plan, confirmation } = await post(local, { action: 'test', code });
+    assert.equal(plan.transactions, 10000);
+    await post(local, { action: 'migrate', code, confirmation });
+    const stored = new DatabaseSync(path.join(dir, 'target', 'labstock.sqlite'), { readOnly: true });
+    try {
+      assert.equal(warehouseSyncReader(stored).historyProof(), proof);
+      assert.equal(stored.prepare('SELECT quantity FROM materials WHERE id = ?').get(material.id).quantity, 10000);
+    } finally { stored.close(); }
+  } finally {
+    await Promise.all([stopServer(terminal), stopServer(receiver)]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('空服务器首次迁入保留流水与双方所有者，不传登录密码', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-migrate-'));
+  const local = 'http://127.0.0.1:' + await freePort();
+  const env = { NODE_ENV: 'production', INITIAL_ADMIN_PASSWORD: 'test-source-only' };
+  const terminal = await startServer(local, path.join(dir, 'source'), { ...env, OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1' });
+  const remote = 'http://127.0.0.1:' + await freePort();
+  const receiver = await startServer(remote, path.join(dir, 'target'), { ...env, INITIAL_ADMIN_PASSWORD: 'test-target-only' });
+  try {
+    const source = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, local);
+    const target = await login('admin', 'test-target-only', remote);
+    const call = async (origin, body, status = 200, route = '/api/warehouse-sync/settings') => {
+      const result = await request(route, { origin, session: origin === local ? source : target, body, method: body ? 'POST' : 'GET' });
+      assert.equal(result.response.status, status, JSON.stringify(result.payload));
+      return result.payload;
+    };
+    const { material } = await call(local, { name: '移液管', category: '测试', unit: '支' }, 201, '/api/materials');
+    await call(local, { materialId: material.id, type: 'in', quantity: 7, counterparty: '测试' }, 201, '/api/transactions');
+    const { material: tracked } = await call(local, { name: '批次试管', category: '测试', unit: '盒', trackingMode: 'tracked' }, 201, '/api/materials');
+    const { statuses } = await call(local, null, 200, '/api/inventory-units?materialId=' + tracked.id);
+    const { unit } = await call(local, { materialId: tracked.id, unitType: 'lot', label: 'A1',
+      balances: [{ statusId: statuses.find(s => s.code === 'new').id, accessScope: 'shared', quantity: 3 }] }, 201, '/api/inventory-units');
+    const ordinary = await call(remote, { action: 'pairing-code', origin: remote });
+    const review = await call(local, { action: 'test', code: ordinary.code });
+    assert.equal(review.plan.mode, 'review');
+    assert.equal(review.plan.migrationHint, 'request');
+    assert.equal(review.confirmation, undefined);
+    const stale = await call(remote, { action: 'migration-code', origin: remote });
+    const { code } = await call(remote, { action: 'migration-code', origin: remote });
+    const expired = await call(local, { action: 'test', code: stale.code });
+    assert.equal(expired.plan.mode, 'review');
+    assert.equal(expired.plan.migrationHint, 'renew');
+    assert.equal(expired.confirmation, undefined);
+    const preview = await call(local, { action: 'test', code });
+    assert.equal(preview.plan.mode, 'migrate');
+    assert.equal(preview.plan.transactions, 2);
+    const confirmation = preview.confirmation;
+    await call(local, { action: 'pair', code, confirmation }, 409);
+    // Commit on the receiver without delivering the response to the terminal.
+    const { token, migrationTicket } = JSON.parse(Buffer.from(code.slice(5), 'base64url').toString());
+    const { warehouseSyncReader } = await import('../src/storage/warehouse-sync.mjs');
+    const db = new DatabaseSync(path.join(dir, 'source', 'labstock.sqlite'), { readOnly: true });
+    let snapshot;
+    try { snapshot = warehouseSyncReader(db).migrationSnapshot(); } finally { db.close(); }
+    const submit = ticket => request('/api/warehouse-sync/migrate', {
+      origin: remote, method: 'POST', body: snapshot,
+      requestHeaders: { Authorization: 'Bearer ' + token, 'X-Migration-Ticket': ticket },
+    });
+    assert.equal((await submit('expired')).response.status, 409);
+    const original = structuredClone(snapshot);
+    for (const [expected, mutate] of [
+      [409, ({ inventory }) => inventory.materials[0].quantity++],
+      [409, ({ members }) => members[0].group_id = randomUUID()],
+      [409, ({ members }) => members.push({ ...members[0], id: randomUUID(), username: members[0].username.toUpperCase() })],
+      [409, ({ inventory }) => inventory.inventory_units[0].material_id = material.id],
+      [409, ({ inventory }) => inventory.inventory_unit_balances[0].owner_user_id = randomUUID()],
+      [409, (_, history) => history.transactions.push(history.transactions[0])],
+      [409, (_, history) => history.transactions[0].type = 'invalid'],
+      [400, (_, history) => history.transactions[0].quantity = '7'],
+      [400, ({ inventory }) => inventory.materials[0].active = 2],
+      [400, ({ members }) => members[0].password = 'not-allowed'],
+    ]) {
+      snapshot = structuredClone(original);
+      mutate(snapshot.baseline, snapshot.history);
+      snapshot.digest = createHash('sha256').update(JSON.stringify([snapshot.baseline, snapshot.history])).digest('hex');
+      assert.equal((await submit(migrationTicket)).response.status, expected, String(mutate));
+    }
+    assert.equal((await call(remote, null, 200, '/api/bootstrap')).materials.length, 0);
+    snapshot = original;
+    assert.equal((await submit(migrationTicket)).response.status, 200);
+    assert.equal((await submit(migrationTicket)).response.status, 409);
+    const recovered = await call(local, { action: 'test', code });
+    assert.equal(recovered.plan.mode, 'adopt');
+    await call(local, { action: 'pair', code, confirmation: recovered.confirmation });
+    await call(remote, { action: 'migration-code', origin: remote }, 409);
+    for (const origin of [local, remote]) {
+      const stock = await call(origin, null, 200, '/api/bootstrap');
+      assert.equal(stock.materials.find(row => row.id === material.id).quantity, 7);
+      assert.equal(stock.materials.find(row => row.id === tracked.id).quantity, 3);
+      const units = await call(origin, null, 200, '/api/inventory-units?materialId=' + tracked.id);
+      assert.equal(units.units[0].id, unit.id);
+      assert.equal(stock.transactionTotal, 2);
+      assert.equal(stock.user.isOwner, true);
+      assert.equal(stock.user.username, origin === local ? 'warehouse-admin' : 'admin');
+    }
+    await call(remote, { username: 'warehouse-admin', password: env.INITIAL_ADMIN_PASSWORD }, 401, '/api/login');
+  } finally {
+    await Promise.all([stopServer(terminal), stopServer(receiver)]);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('同源备份原地配对：保留历史，重启后只补传新登记', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-resume-'));
+  const local = path.join(dir, 'data');
+  const server = path.join(dir, 'remote');
+  const origin = 'http://127.0.0.1:' + await freePort();
+  const env = { NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
+    INITIAL_ADMIN_PASSWORD: 'test-single-inventory', WAREHOUSE_TERMINAL: '1' };
+  const owner = url => login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, url);
+  const settings = '/api/warehouse-sync/settings';
+  let terminal, receiver;
+  try {
+    terminal = await startServer(origin, local, env);
+    let session = await owner(origin);
+    const post = async (route, body) => {
+      const result = await request(route, { origin, session, requestHeaders: { "X-Request-Id": randomUUID() }, method: 'POST', body });
+      assert.ok(result.response.ok, JSON.stringify(result.payload));
+      return result.payload;
+    };
+    const { material } = await post('/api/materials', { name: '试纸', category: '测试', unit: '盒' });
+    const move = (type, quantity) => post('/api/transactions', { materialId: material.id, type, quantity, counterparty: '测试' });
+    await move('in', 7);
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(server);
+    const db = new DatabaseSync(path.join(local, 'labstock.sqlite'), { readOnly: true });
+    try { await backup(db, path.join(server, 'labstock.sqlite')); } finally { db.close(); }
+    const remote = 'http://127.0.0.1:' + await freePort();
+    receiver = await startServer(remote, server);
+    const admin = await owner(remote);
+    const { code } = (await request(settings, { origin: remote, session: admin, method: 'POST',
+      body: { action: 'pairing-code', origin: remote } })).payload;
+    const preview = await post(settings, { action: 'test', code });
+    assert.equal(preview.plan.mode, 'resume');
+    const { warehouseSyncReader } = await import('../src/storage/warehouse-sync.mjs');
+    const snapshot = new DatabaseSync(path.join(local, 'labstock.sqlite'), { readOnly: true });
+    try {
+      const sync = warehouseSyncReader(snapshot);
+      const baseline = sync.readBaseline('', '', true);
+      const reordered = JSON.parse(JSON.stringify(baseline), (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).reverse()) : value);
+      assert.equal(sync.pairingPlan(reordered, sync.historyProof()).mode, 'resume');
+      const mismatch = sync.pairingPlan(reordered, 'other-history');
+      assert.equal(mismatch.mode, 'review');
+      assert.equal(mismatch.differences.history, 'different');
+      assert.deepEqual(mismatch.differences.examples, []);
+      assert.equal(mismatch.differences.directory, false);
+      reordered.inventory.materials[0].spec = '变更规格';
+      assert.equal(sync.pairingPlan(reordered, sync.historyProof()).differences.profiles, 1);
+      reordered.inventory.materials[0].quantity++;
+      assert.equal(sync.pairingPlan(reordered, sync.historyProof()).differences.quantities, 1);
+    } finally { snapshot.close(); }
+    await post(settings, { action: 'pair', code, confirmation: preview.confirmation });
+    assert.ok((await readdir(path.join(local, 'backups'))).some(name => name.startsWith('pre-sync-')));
+    await stopServer(terminal);
+    terminal = await startServer(origin, local, env);
+    session = await owner(origin);
+    const before = (await request('/api/bootstrap', { origin, session })).payload;
+    assert.equal(before.materials[0].quantity, 7);
+    assert.equal(before.transactionTotal, 1);
+    await move('out', 2);
+    for (let i = 0; i < 100; i++) {
+      const current = (await request('/api/bootstrap', { origin: remote, session: admin })).payload;
+      if (current.transactionTotal > 1) {
+        assert.equal(current.transactionTotal, 2);
+        assert.equal(current.materials[0].quantity, 5);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('新登记未送达');
+  } finally {
+    await Promise.all([stopServer(terminal), stopServer(receiver)]);
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

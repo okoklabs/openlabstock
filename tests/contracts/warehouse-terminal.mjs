@@ -87,7 +87,8 @@ export async function withTerminal(warehouse, run) {
     const port = await listenForTest(relay);
     await restart();
     const code = warehousePairingCode(warehouse.pairing, 'http://127.0.0.1:' + port);
-    await request(warehouseSyncSettingsPath, { action: 'pair', code });
+    const { confirmation } = await request(warehouseSyncSettingsPath, { action: 'test', code });
+    await request(warehouseSyncSettingsPath, { action: 'pair', code, confirmation });
     await run({ request, restart, link, until, status: () => request('/api/warehouse/sync-status') });
     if (failure) throw failure;
   } finally {

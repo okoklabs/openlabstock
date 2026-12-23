@@ -12,10 +12,10 @@ For a shared PC, the local owner can select 「系统设置 → 系统状态 →
 This changes the opening page, not the ledger. On launch, the current browser
 signs out of the workbench before accepting registrations. Pairing is optional.
 
-To keep an existing local ledger, choose 「准备连接服务器」 under
-「仓库同步」 and use Stop OpenLabStock before restarting. The second ledger
-uses the connected subfolder and a separate password. Backups and password
-recovery target only the active ledger. Resolve pending uploads before switching back.
+Under 「仓库同步」, test the connection and check the server before enabling sync.
+The app keeps the same inventory and password. It will not combine unrelated
+stock or open a second database. For an empty self-hosted server, use a migration
+code from the server owner and verify the destination before uploading.
 
 If you forget the local owner password, use Stop OpenLabStock, then open
 「重置本机管理员密码」 from the OpenLabStock Start menu folder. The tool backs

@@ -4,7 +4,9 @@ const projects = ['desktop', 'tablet-900x1200', 'mobile-390x844'];
 const desktopOnly = new Set(['receipt', 'keyboard', 'sidebar']);
 const flows = {
   'first-ledger': '首次使用与恢复入口',
-  workspace: '保留原账本与取消切换',
+  workspace: '原地配对与已有库存保护',
+  'review-pages': '差异清单分页与离线搜索',
+  migrate: '首次迁入空服务器与确认前保护',
   stocktake: '微量盘差登记',
   restore: '单机密码帮助与备份换机', pair: '空白机配对', login: '登录与扫码确认',
   hid: '键盘扫码与旧标签', sync: '同步状态与复核', manual: '离线个人码与手工登记',
@@ -15,7 +17,15 @@ const flows = {
 };
 
 export function flowMatrix(tests) {
-  return Object.entries(flows).map(([key, label]) => {
+  const labels = new Map(Object.entries(flows));
+  for (const { tags } of tests) {
+    for (const tag of tags) {
+      if (!/^@flow-[a-z0-9-]+$/.test(tag)) continue;
+      const key = tag.slice('@flow-'.length);
+      if (!labels.has(key)) labels.set(key, tag);
+    }
+  }
+  return Array.from(labels, ([key, label]) => {
     const cells = projects.map((project) => {
       if (desktopOnly.has(key) && project !== 'desktop') return '不适用';
       const matching = tests.filter((test) => test.project === project && test.tags.includes('@flow-' + key));

@@ -132,6 +132,25 @@ SQLite 两端各保存一个最多 1 MiB 的快照，按内容版本恢复增量
 
 终端仅在持有对应快照时声明 `delta=1&sparseMembers=1`。名单 ID 顺序不变时，服务端可用 `changes.members.byId` 发送分散变更的完整成员行（本例原连续区间传输 120203 字节）。增删、重排、未声明支持时仍可用连续区间或完整快照。终端拒绝重复或未知 ID，恢复后仍校验字段和整份内容版本；异常时不提交，下次重新读取。此优化不更改库存写事务、补传或回执。
 
+### 首次迁入与日常配对
+
+同一份库存只有一个接入流程。空电脑从服务器下载，同源电脑核对库存和历史后原地接入；只有目标为空且所有者签发迁入码，才允许把本机库存和历史发送到服务器。双方有独立流水时停在差异核对，不按名称合并、不覆盖余额，也不另建可写库存。
+
+- 配对能力不代表可迁入。托管团队设置只能在接收端提供 `authorizeWarehouseMigration` 且当前操作者、目标状态都允许时返回 `canMigrate: true`。生成 `migration-code` 时必须重新核对所有者与空库存，授权限时、绑定设备和团队；普通配对不授权上传历史。
+- `POST /api/warehouse-sync/migrate` 只使用服务端解析的团队。先调用 `authorizeWarehouseMigration({ teamSlug, authorization, ticket })`，通过后再解包。公共层按 [传输字段](../packages/contracts/src/warehouse/migration.mjs) 和 [库存规则](../packages/core/src/domain/inventory/migration.mjs) 核对摘要、分组、当前关联与数量；历史快照无需对应仍在职的成员。不得迁入密码、个人码、卡片、会话或管理员权限。
+- 适配器的 `grant.commit(snapshot)` 在一致性备份后，按租户串行化首次迁入。在同一事务内复核授权、设备、目标仍为空且没有迁入回执，保留服务器所有者，写入后复核余额，持久化摘要回执并消耗授权。失败整笔回滚；提交成功才返回 `{ digest }`。丢失响应时先通过原配对流程核对回执，不能再次追加历史。
+- 公共测试覆盖 SQLite 实写和模拟托管接口，不是 PostgreSQL 验收。真实托管端启用前要在隔离库测试双租户、并发迁入、授权过期、写入中断和回执丢失。未实现时仍可普通配对，不显示迁入入口。
+
+首次核对时，服务器可在已授权的历史核对响应中返回 `migrationAvailable: true`，用于提示用户找所有者生成或更换迁入码。它不代替 `migrationReady`、有效迁入凭证或写入时的授权校验。当前库存逐字段比较，忽略对象字段排列，但保留记录顺序、字段类型和历史摘要核对；传输摘要仍基于原始序列化顺序。
+
+#### 两端历史不同的只读核对
+
+首次接入仍以完整历史摘要和当前库存为准。只有本机所有者主动核对时，登记机才在首次基线请求的 `initialize=1&history=1` 上增加 `historyIndex=1`。接收端必须先校验设备和仓库归属，托管适配器须在同一租户快照中读取数据。日常拉取、补传和普通测试连接不下发逐笔索引。
+
+[历史核对契约](../packages/contracts/src/warehouse/history.mjs) 按固定表序、表内编号顺序读取[公共投影](../packages/contracts/src/warehouse/migration.mjs)。每项只包含带表名的记录编号摘要和内容摘要。索引仅用于说明差异，不是合并依据、授权或回执。超过 32,768 笔返回空值而非截断；缺失、格式错误或重复键时不显示统计。服务器明细不进入登记机，浏览器仅收到核对所需的展示字段和临时标识。各类分页沿用同一份有时限的所有者会话预览，重新测试会替换旧清单。
+
+[库存试算](../packages/core/src/application/inventory/merge-preview.mjs)在本机进行，不要求服务器增加写接口。只在索引完整、存在本机独有流水、无待补传且无同号内容冲突时生成计划。向本机 `/api/warehouse-sync/settings` 提交 `review-estimate`、`planId` 和 `confirmed` 候选键列表，不接受客户端提供的数量或目标编号。仅原所有者会话可用，有效期从核对起算 10 分钟；重新试算会替换上次结果分页。试算按核对时的服务器余额逐笔应用本机独有的普通出入库，复用正式数量规则。不是实时余额，也不构成可提交的导入计划。
+
 ### 复用数量库存契约
 
 从固定提交的源码 `tests/contracts/quantity-inventory.mjs` 导入 `quantityInventoryContract`，传入 Node 的 `test` 与 `openFixture(t)`。在源码目录运行 `node --test tests/quantity-inventory-sqlite.test.mjs` 可验证 SQLite 参考实现。测试使用隔离数据，生产包不包含根目录下的 `tests/`。
