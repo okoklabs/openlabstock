@@ -702,6 +702,12 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     });
     assert.equal(unit.response.status, 201, JSON.stringify(unit.payload));
     const unitId = unit.payload.unit.id;
+    const other = await request('/api/inventory-units', {
+      body: { materialId, unitType: 'lot', label: '第二盒', balances: [{ statusId, accessScope: 'shared', quantity: 3 }] },
+      session: owner, origin, method: 'POST',
+    });
+    assert.equal(other.response.status, 201);
+    const otherId = other.payload.unit.id;
     const label = (target) => `items?code=${encodeURIComponent(`https://former-inventory.example.test/?${target}`)}`;
     assert.equal((await call(label(`material=${basic.id}`))).payload.items[0].id, basic.id);
     assert.equal((await call(label(`unit=${unitId}`))).payload.items[0].choices[0].quantity, 2);
@@ -718,10 +724,26 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     const staleSessionId = kioskSessionId;
     await identify({ username: 'student', password: 'demo123' });
     assert.equal((await call('register', batch, staleSessionId)).response.status, 401);
+    const observer = new DatabaseSync(path.join(warehouseDataDir, 'labstock.sqlite'));
+    try {
+      observer.exec(`
+        CREATE TRIGGER guard_unit BEFORE DELETE ON inventory_units BEGIN SELECT RAISE(ABORT, 'unexpected unit rebuild'); END;
+        CREATE TRIGGER guard_status BEFORE DELETE ON inventory_statuses BEGIN SELECT RAISE(ABORT, 'unexpected status rebuild'); END;
+        CREATE TRIGGER guard_balance BEFORE DELETE ON inventory_unit_balances BEGIN SELECT RAISE(ABORT, 'unexpected balance rebuild'); END;
+      `);
+    } finally { observer.close(); }
+    batch.lines.push({ ...batch.lines[1], id: otherId, quantity: 4 });
+    assert.equal((await call('register', batch)).response.status, 409);
+    assert.equal((await call(label(`unit=${unitId}`))).payload.items[0].choices[0].quantity, 2);
+    batch.lines[2].quantity = 2;
     const results = await Promise.all([call('register', batch), call('register', batch)]);
     assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 201]);
     assert.deepEqual(results[0].payload, results[1].payload);
+    assert.equal(results[0].payload.transactionIds.length, 3);
     assert.equal((await call(label(`unit=${unitId}`))).payload.items[0].choices[0].quantity, 1);
+    assert.equal((await call(label(`unit=${otherId}`))).payload.items[0].choices[0].quantity, 1);
+    const after = await request('/api/bootstrap', { session: owner, origin });
+    assert.equal(after.payload.materials.find(item => item.id === materialId).quantity, 2);
 
     await stopServer(process);
     process = await startServer(origin, warehouseDataDir, { WAREHOUSE_TERMINAL: '1' });
