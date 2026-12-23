@@ -5,9 +5,32 @@ import { listenForTest } from '../scripts/test-http-port.mjs';
 import test from 'node:test';
 import fc from 'fast-check';
 import { createWarehouseScheduler } from '../src/server/warehouse-scheduler.mjs';
-import { pullWarehouseBaseline, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead } from '../src/server/warehouse-sync.mjs';
+import { pullWarehouseBaseline, queueWarehouseOperation, queueWarehouseRegistration, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead } from '../src/server/warehouse-sync.mjs';
 
 const terminal = () => ({ mode: 'terminal', warehouseId: 'a', deviceId: 'desk', destination: 'http://127.0.0.1/' });
+
+test('explicit quantity-only scope rejects new unit movements but leaves ordinary and standalone registrations available', () => {
+  const queued = [];
+  const user = { id: randomUUID(), groupId: randomUUID() };
+  const view = { warehouseSync: {
+    head: () => null, isLocalSetupOwner: () => false, inventoryUnitSync: () => false,
+    enqueue: operation => queued.push(operation),
+  } };
+  const now = new Date().toISOString();
+  const material = { id: randomUUID(), kind: 'material', quantity: 1 };
+  const unit = { id: randomUUID(), kind: 'unit', quantity: 1 };
+  const queue = (lines, config = terminal()) => queueWarehouseOperation(view, config, user, { lines }, now, []);
+  queue([material]);
+  queueWarehouseRegistration(view, terminal(), user, { kind: 'quantity', id: material.id, input: { quantity: 1 } }, now, randomUUID());
+  assert.equal(queued.length, 2);
+  assert.throws(() => queue([material, unit]), { statusCode: 409 });
+  for (const operation of ['in', 'out', 'use']) {
+    assert.throws(() => queueWarehouseRegistration(view, terminal(), user,
+      { kind: 'unit', id: unit.id, input: { operation, quantity: 1 } }, now, randomUUID()), { statusCode: 409 });
+  }
+  assert.equal(queue([unit], null), undefined);
+  assert.equal(queued.length, 2);
+});
 
 test('older receiver receipts reject extra decimals before changing the pending review', () => {
   const operationId = randomUUID();

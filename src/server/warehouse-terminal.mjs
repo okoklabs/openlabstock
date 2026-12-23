@@ -35,11 +35,12 @@ function sessionCookie(token, age) {
   return { 'Set-Cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api/warehouse; Max-Age=${age}` };
 }
 
-function itemCatalog(store, user) {
+function itemCatalog(store, user, quantityOnly) {
   const materials = new Map(store.materials.filter((item) => item.active).map((item) => [item.id, item]));
   const items = [...materials.values()].map(({ id, name, spec, unit, trackingMode, quantity }) => ({
     id, name, spec, unit, kind: trackingMode === 'quantity' ? 'material' : 'tracked-material', quantity,
   }));
+  if (quantityOnly) return items;
   for (const entry of store.inventoryUnits) {
     const material = materials.get(entry.materialId);
     if (!entry.active || !material) continue;
@@ -223,13 +224,17 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
       }
       case 'GET /api/warehouse/items': {
         const { user } = requireIdentity(view, request);
-        const catalog = itemCatalog(await readStore(), user);
+        const quantityOnly = view.warehouseSync.inventoryUnitSync() === false;
+        const catalog = itemCatalog(await readStore(), user, quantityOnly);
         const code = url.searchParams.get('code');
         if (code !== null) {
           const target = code.length <= 2048 && inventoryTargetFromQrText(code);
           const match = target && catalog.find((item) => item.id === target.id.toLowerCase()
             && (target.type === 'unit' ? item.kind === 'unit' : item.kind !== 'unit'));
           if (!target) throw failure(400, '请扫描耗材或库存单元标签。');
+          if (quantityOnly && (target.type === 'unit' || match?.kind === 'tracked-material')) {
+            throw failure(409, '服务器不支持库存单元同步，请在库存服务器上登记。');
+          }
           if (!match) throw failure(404, '本机找不到此标签。它可能已归档或属于其他仓库。');
           if (match.kind === 'tracked-material') return sendJson(response, 200, { items: catalog.filter((item) => item.materialId === match.id).slice(0, 30) });
           return sendJson(response, 200, { items: [match] });
