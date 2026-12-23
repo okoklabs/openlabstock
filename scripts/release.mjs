@@ -169,6 +169,7 @@ const required = [
   'src/server/portable-workspace.mjs', 'src/server/portable-backup.mjs', 'src/components/FirstLedger.astro',
   'src/server/windows-update.mjs', 'scripts/release-version.mjs', 'src/server/backup-copy.mjs',
   'src/server/warehouse-sync.mjs', 'src/server/warehouse-migration.mjs',
+  'src/server/warehouse-merge.mjs',
   'packages/contracts/src/warehouse/migration.mjs', 'packages/core/src/domain/inventory/migration.mjs',
   'packages/contracts/src/warehouse/history.mjs',
   'packages/core/src/application/inventory/merge-preview.mjs',

@@ -2029,6 +2029,26 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
           transactionSnapshot = null;
           return;
         }
+        if (command.operation === 'warehouseMergePending') {
+          if (!writeTransactionActive) throw new Error('Warehouse merge requires an active write transaction');
+          writeDatabase.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_pending_merge', ?)").run(JSON.stringify(command.pending));
+          return;
+        }
+        if (command.operation === 'warehouseMergeConfirmed') {
+          if (!writeTransactionActive) throw new Error('Warehouse merge requires an active write transaction');
+          const result = writeDatabase.prepare(`UPDATE metadata SET value = ?, key = ?
+            WHERE key = 'warehouse_pending_merge' AND json_extract(value, '$.digest') = ?`)
+            .run(JSON.stringify(command.receipt), 'warehouse_sent_merge:' + command.receipt.digest, command.receipt.digest);
+          if (result.changes !== 1) throw new Error('Warehouse merge confirmation mismatch');
+          return;
+        }
+        if (command.operation === 'warehouseMergeReceipt') {
+          if (!writeTransactionActive) throw new Error('Warehouse merge requires an active write transaction');
+          writeDatabase.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(
+            'warehouse_merge_receipt:' + command.receipt.digest, JSON.stringify(command.receipt));
+          transactionSnapshot = null;
+          return;
+        }
         if (command.operation === 'quantityTransaction') {
           recordQuantityTransaction(writeDatabase, command);
           return;

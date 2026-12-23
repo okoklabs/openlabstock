@@ -9,7 +9,7 @@ import { selectBackupFolder } from './src/server/backup-copy.mjs';
 import { windowsUpdateChecker } from './src/server/windows-update.mjs';
 import { fileURLToPath } from 'node:url';
 import { openStorage, validateBackupDatabase } from './storage.mjs';
-import { createSqliteMutations, quantityRepository } from './src/server/sqlite-mutations.mjs';
+import { backupForSync, createSqliteMutations, quantityRepository } from './src/server/sqlite-mutations.mjs';
 import { fineAuthConfiguration, loadSupabaseContext, openHostedRuntime } from './src/server/composition/runtime.mjs';
 import { hashPassword, verifyPassword } from './password.mjs';
 import { warehouseMigrationPath, createPairingReview } from './src/server/warehouse-sync.mjs';
@@ -1801,13 +1801,6 @@ function acceptsMigration(request, sync) {
     && canMigrate(sync);
 }
 
-async function backupForSync() {
-  await mkdir(backupDir, { recursive: true });
-  const file = path.join(backupDir, `pre-sync-${randomUUID()}.sqlite`);
-  storage.createBackup(file);
-  validateBackupDatabase(file);
-}
-
 async function readMigration(request) {
   const encoding = request.headers['content-encoding'];
   if (encoding && encoding !== migrationEncoding && encoding !== 'identity') {
@@ -1829,7 +1822,7 @@ async function receiveMigration(request, response) {
   };
   await enqueueMutation(() => {
     check(storage.readView.warehouseSync);
-    return backupForSync();
+    return backupForSync(storage, backupDir);
   });
   await withStorageMutation(async write => {
     check(write.warehouseSync);
@@ -1883,7 +1876,7 @@ async function handleWarehouseSettings(request, response) {
   if (mode === 'terminal' && ['review-page', 'review-estimate'].includes(action) && !warehouseSyncConfig) {
     requireCurrentOwner(view);
     const read = action === 'review-page' ? pairingReview.page : pairingReview.estimate;
-    return sendJson(response, 200, read(input, sessionToken), headers);
+    return sendJson(response, 200, read(input, sessionToken, view.warehouseSync), headers);
   }
   if (action === 'workspace') {
     requireCurrentOwner(view);
@@ -1955,7 +1948,8 @@ async function handleWarehouseSettings(request, response) {
         plan.migrationHint = config.migrationTicket ? 'renew' : 'request';
       }
       plan.differences = pairingReview.preview(plan.differences, sessionToken, reviewHistory
-        ? { index: historyIndex, baseline, sync: view.warehouseSync } : undefined);
+        ? { index: historyIndex, baseline, proof: historyProof, sync: view.warehouseSync,
+          scope: JSON.stringify([new URL(config.destination).origin, config.warehouseId, config.deviceId]) } : undefined);
     } else pairingReview.clear();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
       plan, ...(plan && plan.mode !== 'review' ? { confirmation: fingerprint } : {}),
@@ -1974,7 +1968,7 @@ async function handleWarehouseSettings(request, response) {
     checkWorkspace();
     requireCurrentOwner(view);
     if (warehouseSyncConfig) throw Object.assign(new Error('此电脑已连接服务器。'), { statusCode: 409 });
-    await backupForSync();
+    await backupForSync(storage, backupDir);
     if (plan.mode === 'migrate') {
       const snapshot = view.warehouseSync.migrationSnapshot();
       if (snapshot.digest !== plan.digest) throw Object.assign(new Error('本机数据已变化，请重新测试连接。'), { statusCode: 409 });

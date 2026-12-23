@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
-import { prepareMergePreview } from '../../packages/core/src/application/inventory/merge-preview.mjs';
+import { prepareReviewedMerge, reviewHistory, stillCurrent } from './warehouse-merge.mjs';
 import { normalizeInstanceId } from './instance-health.mjs';
 import { normalizeBatch } from './warehouse-terminal.mjs';
 import {
@@ -63,32 +63,18 @@ export function createPairingReview() {
     clear();
     const lists = new Map();
     const result = firstPage(lists, diff);
-    let plan;
+    let plan, stamp, source;
     if (history && diff.history === 'different') {
-      const lines = [];
-      const ledger = history.sync.compareHistory(history.index, (table, row, example) => {
-        const { material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at } = row;
-        lines.push({ example, member: row.user_name, counterparty: row.counterparty,
-          material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at,
-          manual: table === 'transactions' && row.source_type === 'manual' && row.operation === 'stock'
-            && !row.inventory_unit_id && !row.correction_of_id });
-      });
-      result.ledger = ledger;
-      if (ledger.state === 'ready' && !ledger.changed && !diff.pending && lines.length) {
-        plan = prepareMergePreview(history.sync.readBaseline('', ''), history.baseline, lines);
-        for (const [index, { example, material_id, member, group_name, counterparty }] of lines.entries()) {
-          Object.assign(example, { member, group: group_name, counterparty });
-          if (plan.canReview(index)) example.localIndex = index;
-          else example.reason = plan.reasonFor(material_id);
-        }
-      }
+      const reviewed = reviewHistory(history, diff.pending);
+      result.ledger = reviewed.ledger;
+      ({ plan, stamp, source } = reviewed);
     }
     if (result.ledger?.state === 'ready') result.ledger = firstPage(lists, result.ledger);
     if (plan) {
       result.mapping = firstPage(lists, { examples: plan.examples, total: plan.examples.length, planId: randomUUID() });
     }
     if (lists.size || plan) {
-      current = { lists, session: hash(session), planId: result.mapping?.planId, estimate: plan?.estimate };
+      current = { stamp, source, lists, session: hash(session), planId: result.mapping?.planId, estimate: plan?.estimate };
       expiry = setTimeout(clear, 600000);
       expiry.unref();
     }
@@ -108,17 +94,31 @@ export function createPairingReview() {
     if (page > Math.max(1, Math.ceil(rows.length / pageSize))) throw failure(400, '页码超出核对清单范围。');
     return { total: rows.length, examples: rows.slice((page - 1) * pageSize, page * pageSize) };
   }
-  function estimate({ planId, confirmed, include, recorded }, session) {
+  function estimate({ planId, confirmed, include, recorded }, session, sync) {
     if (!current?.estimate || current.planId !== planId || !current.session.equals(hash(session))) {
       throw failure(409, '本次试算已失效，请重新测试连接并核对历史流水。');
     }
+    current.selection = undefined;
+    if (current.source && (!sync || !stillCurrent(sync, current.source))) {
+      clear();
+      throw failure(409, '本机库存、成员或流水已变化，请重新测试连接并核对历史流水。');
+    }
     const result = current.estimate(confirmed, include, recorded);
+    if (current.stamp && result.included && !result.excluded) {
+      result.estimateId = randomUUID();
+      current.selection = structuredClone({ estimateId: result.estimateId, confirmed, include, recorded });
+    }
     current.lists.delete(current.lastEstimate);
     const preview = firstPage(current.lists, { ...result, total: result.examples.length });
     current.lastEstimate = preview.reviewId;
     return preview;
   }
-  return { preview, page, estimate, clear };
+  function prepare({ planId, estimateId }, session, freshHistory) {
+    if (!current?.selection || current.planId !== planId || current.selection.estimateId !== estimateId
+        || !current.session.equals(hash(session))) throw failure(409, '请完成本次核对并重新试算。');
+    return prepareReviewedMerge(freshHistory, current.stamp, current.selection);
+  }
+  return { preview, page, estimate, prepare, clear };
 }
 
 export function readWarehouseSyncConfig(environment) {

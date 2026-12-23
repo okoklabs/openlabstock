@@ -338,6 +338,9 @@ export function warehouseSyncReader(database) {
     compareHistory: (index, onLocal) => compareHistory(historyReader(database), index, onLocal),
     migrationSnapshot: () => migrationSnapshot(database),
     migrationReceipt: () => JSON.parse(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_migration_receipt'").get()?.value ?? 'null'),
+    mergeReceipt: digest => JSON.parse(database.prepare('SELECT value FROM metadata WHERE key = ?')
+      .get('warehouse_merge_receipt:' + digest)?.value ?? 'null'),
+    pendingMerge: () => JSON.parse(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_pending_merge'").get()?.value ?? 'null'),
     ownerId: () => database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get()?.value,
     pairingPlan(remote, proof, receipt) {
       const sync = warehouseSyncReader(database);
