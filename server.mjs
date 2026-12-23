@@ -1922,8 +1922,10 @@ async function handleWarehouseSettings(request, response) {
   }
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
-  let { baseline, revision, reviewVersion, inventoryUnitSync, historyProof, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
+  const reviewHistory = action === 'test' && !current && input.reviewHistory === true;
+  let { baseline, revision, reviewVersion, inventoryUnitSync, historyProof, historyIndex, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
     initialize: !current, afterOperation, history: !current && !view.warehouseSync.canInitialize(),
+    reviewHistory,
   });
   requireCurrentOwner(view);
   let plan = current ? null : view.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt);
@@ -1948,6 +1950,9 @@ async function handleWarehouseSettings(request, response) {
       }, warehouseScheduler.resume);
     }
     if (plan?.mode === 'review') {
+      if (reviewHistory && plan.differences.history === 'different') {
+        plan.differences.ledger = view.warehouseSync.compareHistory(historyIndex);
+      }
       if (migrationAvailable === true && !plan.differences.pending && !migrationReceipt) {
         plan.migrationHint = config.migrationTicket ? 'renew' : 'request';
       }

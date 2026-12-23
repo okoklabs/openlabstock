@@ -54,23 +54,33 @@ export function createPairingReview() {
   }
   function preview(diff, session) {
     clear();
-    if (diff.examples.length <= pageSize) return diff;
-    const reviewId = randomUUID();
-    current = { reviewId, session: hash(session), rows: diff.examples };
-    expiry = setTimeout(clear, 600000);
-    expiry.unref();
-    return { ...diff, reviewId, examples: diff.examples.slice(0, pageSize) };
+    const lists = new Map();
+    function firstPage(list) {
+      if (list.examples.length <= pageSize) return list;
+      const reviewId = randomUUID();
+      lists.set(reviewId, list.examples);
+      return { ...list, reviewId, examples: list.examples.slice(0, pageSize) };
+    }
+    const result = firstPage(diff);
+    if (diff.ledger?.state === 'ready') result.ledger = firstPage(diff.ledger);
+    if (lists.size) {
+      current = { lists, session: hash(session) };
+      expiry = setTimeout(clear, 600000);
+      expiry.unref();
+    }
+    return result;
   }
   function page({ reviewId, page, query }, session) {
-    if (!current || current.reviewId !== reviewId || !current.session.equals(hash(session))) {
+    const list = current?.lists.get(reviewId);
+    if (!list || !current.session.equals(hash(session))) {
       throw failure(409, '这份核对清单已失效，请重新测试连接。');
     }
     if (!Number.isSafeInteger(page) || page < 1 || typeof query !== 'string' || query.length > 160) {
       throw failure(400, '请检查页码和搜索内容。');
     }
     const term = query.trim().toLowerCase();
-    const rows = term ? current.rows.filter(row => row.name.toLowerCase().includes(term)
-      || row.remoteName?.toLowerCase().includes(term)) : current.rows;
+    const rows = term ? list.filter(row => row.name.toLowerCase().includes(term)
+      || row.remoteName?.toLowerCase().includes(term)) : list;
     if (page > Math.max(1, Math.ceil(rows.length / pageSize))) throw failure(400, '页码超出核对清单范围。');
     return { total: rows.length, examples: rows.slice((page - 1) * pageSize, page * pageSize) };
   }
@@ -136,14 +146,15 @@ export function readWarehousePairingCode(input) {
   }
 }
 
-export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '', history = false } = {}) {
+export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '', history = false, reviewHistory = false } = {}) {
   const url = new URL(warehouseSyncBaselinePath, config.destination);
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
   if (initialize) url.searchParams.set('initialize', '1');
   if (initialize && history) url.searchParams.set('history', '1');
+  if (initialize && history && reviewHistory) url.searchParams.set('historyIndex', '1');
   let response;
   try {
-    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
+    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(reviewHistory ? 30000 : 5000),
       headers: { Authorization: `Bearer ${config.token}`,
         ...(config.migrationTicket ? { 'X-Migration-Ticket': config.migrationTicket } : {}) } });
   } catch {
@@ -358,7 +369,13 @@ export function getWarehouseBaseline(view, config, query) {
   }
   const result = warehouseBaselineEnvelope(config, query, afterOperation,
     sync.readBaseline(config.deviceId, afterOperation, accounts), { inventoryUnitSync: true });
-  if (initialize && query.get('history') === '1' && sync.historyProof) result.historyProof = sync.historyProof();
+  if (initialize && query.get('history') === '1') {
+    if (query.get('historyIndex') === '1' && sync.historyEvidence) {
+      const { historyProof, historyIndex } = sync.historyEvidence();
+      result.historyProof = historyProof;
+      result.historyIndex = historyIndex;
+    } else if (sync.historyProof) result.historyProof = sync.historyProof();
+  }
   if (Number.isInteger(version)) {
     idleRevisions.set(sync, {
       version, accounts, deviceId: config.deviceId, warehouseId: config.warehouseId, afterOperation, revision: result.revision,

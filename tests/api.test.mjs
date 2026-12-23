@@ -1102,6 +1102,16 @@ test('已有本机数据时可测试云端配对码，但初始化会安全拒�
     assert.equal(testConnection.payload.plan.differences.directory, true);
     assert.equal(testConnection.payload.plan.differences.examples[0].remote, null);
     assert.equal(testConnection.payload.confirmation, undefined);
+    assert.equal(testConnection.payload.plan.differences.ledger, undefined);
+    const body = { action: 'test', code: pairing.payload.code, reviewHistory: true };
+    assert.equal((await request(settings, { origin: terminalOrigin, session: operator, method: 'POST', body })).response.status, 403);
+    const reviewed = await request(settings, { origin: terminalOrigin, session: terminalOwner, method: 'POST', body });
+    assert.equal(reviewed.response.status, 200);
+    assert.equal(reviewed.payload.confirmation, undefined);
+    assert.deepEqual(reviewed.payload.plan.differences.ledger, {
+      state: 'ready', same: 0, onlyLocal: 0, onlyRemote: 3, changed: 0, examples: [],
+    });
+    assert.doesNotMatch(JSON.stringify(reviewed.payload), /historyIndex|采购单|项目 CELL/);
     const after = (await request('/api/bootstrap', { origin: terminalOrigin, session: terminalOwner })).payload;
     assert.deepEqual(after.materials.map(({ id }) => id), before.materials.map(({ id }) => id));
     assert.equal(after.transactionTotal, before.transactionTotal);

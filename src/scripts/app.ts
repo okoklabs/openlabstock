@@ -1282,7 +1282,7 @@ function closeInventoryAnomalyFix() {
   });
 }
 
-function eventTypeLabel(event: InventoryEvent) {
+function eventTypeLabel(event: Pick<InventoryEvent, 'eventType'>) {
   return event.eventType === 'use' ? '使用登记'
     : event.eventType === 'use_correction' ? '使用更正'
       : event.eventType === 'state_change' ? '状态变更'
@@ -5220,9 +5220,18 @@ type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMod
   workspace?: { active: 'local' | 'connected'; next: 'local' | 'connected' | null; blocked: boolean; cancelled: boolean; hasSecondary: boolean } | null;
   origin: string | null; lastSyncAt?: string | null };
 
+type LocalLedgerRow = {
+  name: string; occurredAt: string; kind: 'changed' | 'onlyLocal';
+  type: 'in' | 'out' | InventoryEvent['eventType']; quantity: number; unit: string;
+};
+type LedgerComparison = { state: 'limit' | 'unavailable' } | {
+  state: 'ready'; same: number; changed: number; onlyLocal: number; onlyRemote: number;
+  reviewId?: string; examples: LocalLedgerRow[];
+};
 type PairingDifferences = {
   onlyLocal: number; onlyRemote: number; quantities: number; profiles: number;
   directory: boolean; units: boolean; pending: boolean; history: 'same' | 'different' | 'unverified';
+  ledger?: LedgerComparison;
   reviewId?: string;
   examples: { name: string; remoteName?: string; local: string | null; remote: string | null; kind: string }[];
 };
@@ -5232,37 +5241,78 @@ function renderPairingDifferences(container: HTMLElement, diff: PairingDifferenc
     diff.onlyLocal && `仅本机 ${diff.onlyLocal} 项`, diff.onlyRemote && `仅服务器 ${diff.onlyRemote} 项`,
     diff.quantities && `数量或单位不同 ${diff.quantities} 项`, diff.profiles && `档案不同 ${diff.profiles} 项`,
     diff.directory && '成员或分组不同', diff.units && '库存单元或状态不同',
-    diff.history === 'different' && '历史流水不同', diff.history === 'unverified' && '服务器未提供流水核对结果',
+    diff.history === 'different' && !diff.ledger && '历史流水不同', diff.history === 'unverified' && '服务器未提供流水核对结果',
     diff.pending && '本机仍有未同步的登记',
   ].filter(Boolean);
   const summary = document.createElement('p');
   summary.textContent = reasons.join(' · ');
   container.replaceChildren(summary);
   container.hidden = false;
-  if (!diff.examples.length) return;
+  summary.hidden = !reasons.length;
+  const ledger = diff.ledger;
+  if (ledger) {
+    const outcome = document.createElement('p');
+    outcome.setAttribute('role', 'status');
+    container.append(outcome);
+    if (ledger.state === 'ready') {
+      outcome.textContent = `流水与库存事件：一致 ${ledger.same} 笔，仅本机 ${ledger.onlyLocal} 笔，仅服务器 ${ledger.onlyRemote} 笔。`
+        + (ledger.changed ? `另有 ${ledger.changed} 笔编号相同、内容不同，请勿重复登记。` : '')
+        + (ledger.onlyRemote || ledger.changed ? '请在服务器的记录页查看明细。' : '');
+      renderReviewTable(container, ledger, {
+        title: `查看本机 ${ledger.onlyLocal + ledger.changed} 笔差异记录`, total: ledger.onlyLocal + ledger.changed,
+        name: '本机差异记录', search: '按耗材搜索记录', columns: ['耗材与时间', '操作', '差异'],
+        render(row, example) {
+          const first = row.insertCell();
+          first.textContent = example.name;
+          const time = document.createElement('time');
+          time.dateTime = example.occurredAt;
+          time.textContent = formatExportTime(example.occurredAt);
+          first.append(time);
+          const type = example.type === 'in' ? '入库' : example.type === 'out' ? '出库' : eventTypeLabel({ eventType: example.type });
+          row.insertCell().textContent = `${type} ${formatNumber(example.quantity)} ${example.unit}`.trim();
+          row.insertCell().textContent = example.kind === 'changed' ? '同号内容不同' : '仅本机';
+        },
+      });
+    } else {
+      outcome.textContent = ledger.state === 'limit'
+        ? '单端超过 32,768 笔，未做逐笔核对。请分别导出记录核对。'
+        : '未取得完整的服务器核对信息。请分别导出记录核对。';
+    }
+  }
   const total = diff.onlyLocal + diff.onlyRemote + diff.quantities + diff.profiles;
+  renderReviewTable(container, diff, {
+    title: `查看 ${total} 项耗材差异`, total, name: '本机和服务器的耗材差异',
+    search: '搜索差异耗材', columns: ['耗材', '本机', '服务器'],
+    render(row, example) {
+      row.insertCell().textContent = example.name + (example.kind === 'profiles' ? '（档案不同）' : '');
+      row.insertCell().textContent = example.local ?? '无此档案';
+      row.insertCell().textContent = (example.remoteName ? example.remoteName + ' · ' : '') + (example.remote ?? '无此档案');
+    },
+  });
+}
+
+function renderReviewTable<T>(container: HTMLElement, diff: { reviewId?: string; examples: T[] }, options: {
+  title: string; total: number; name: string; search: string; columns: string[];
+  render: (row: HTMLTableRowElement, example: T) => void;
+}) {
+  if (!diff.examples.length) return;
   const details = document.createElement('details');
   const label = document.createElement('summary');
-  label.textContent = `查看 ${total} 项耗材差异`;
+  label.textContent = options.title;
   const table = document.createElement('table');
-  table.setAttribute('aria-label', '本机和服务器的耗材差异');
+  table.setAttribute('aria-label', options.name);
   const head = table.createTHead().insertRow();
-  for (const name of ['耗材', '本机', '服务器']) {
+  for (const name of options.columns) {
     const th = document.createElement('th');
     th.scope = 'col';
     th.textContent = name;
     head.append(th);
   }
   const body = table.createTBody();
-  function showRows(rows: PairingDifferences['examples']) {
+  function showRows(rows: T[]) {
     body.replaceChildren();
     table.hidden = !rows.length;
-    for (const example of rows) {
-      const row = body.insertRow();
-      row.insertCell().textContent = example.name + (example.kind === 'profiles' ? '（档案不同）' : '');
-      row.insertCell().textContent = example.local ?? '无此档案';
-      row.insertCell().textContent = (example.remoteName ? example.remoteName + ' · ' : '') + (example.remote ?? '无此档案');
-    }
+    for (const example of rows) options.render(body.insertRow(), example);
   }
   showRows(diff.examples);
   details.append(label, table);
@@ -5270,7 +5320,7 @@ function renderPairingDifferences(container: HTMLElement, diff: PairingDifferenc
   if (!diff.reviewId) return;
   const search = document.createElement('input');
   search.type = 'search';
-  search.placeholder = '搜索差异耗材';
+  search.placeholder = options.search;
   search.setAttribute('aria-label', search.placeholder);
   search.maxLength = 160;
   const field = document.createElement('div');
@@ -5279,7 +5329,7 @@ function renderPairingDifferences(container: HTMLElement, diff: PairingDifferenc
   table.before(field);
   const nav = document.createElement('nav');
   nav.className = 'record-pagination';
-  nav.setAttribute('aria-label', '耗材差异分页');
+  nav.setAttribute('aria-label', options.name + '分页');
   function arrow(direction: 'previous' | 'next', title: string) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -5307,7 +5357,7 @@ function renderPairingDifferences(container: HTMLElement, diff: PairingDifferenc
     next.disabled = page * size >= count;
     range.textContent = count ? `第 ${page} / ${Math.ceil(count / size)} 页，共 ${count} 项` : '没有匹配的耗材';
   }
-  setRange(total);
+  setRange(options.total);
   function loadPage(target: number, delay = 0) {
     const id = ++serial;
     window.clearTimeout(timer);
@@ -5316,7 +5366,7 @@ function renderPairingDifferences(container: HTMLElement, diff: PairingDifferenc
     timer = window.setTimeout(async () => {
       if (!details.isConnected) return;
       try {
-        const data = await api<{ total: number; examples: PairingDifferences['examples'] }>('/api/warehouse-sync/settings', {
+        const data = await api<{ total: number; examples: T[] }>('/api/warehouse-sync/settings', {
           method: 'POST', body: JSON.stringify({ action: 'review-page', reviewId: diff.reviewId, page: target, query: search.value }),
         });
         if (id !== serial || !details.isConnected) return;
@@ -5429,6 +5479,7 @@ function ensureWarehouseSyncModal() {
     review.replaceChildren();
     review.hidden = true;
     actions.querySelector('[data-start-sync]')?.remove();
+    actions.querySelector('[data-compare-history]')?.remove();
     scope.hidden = true;
     status.textContent = '';
   };
@@ -5640,17 +5691,17 @@ function ensureWarehouseSyncModal() {
         code.readOnly = false;
         codeField.hidden = false;
       }
-      const preview = async () => {
+      const preview = async (reviewHistory = false) => {
         const pairingCode = code.value.trim();
         clearPreview();
         const version = previewVersion;
         if (!pairingCode) { code.focus(); throw new Error('请先粘贴配对码或迁入码。'); }
-        status.textContent = '正在核对库存…';
+        status.textContent = reviewHistory ? '正在逐笔核对流水和库存事件…' : '正在核对库存…';
         const result = await api<{ origin: string; materials: number; members: number; inventoryUnitSync?: boolean | null;
           plan?: { mode: 'download' | 'resume' | 'review' | 'adopt' | 'migrate'; localMaterials: number;
             members?: number; transactions?: number; events?: number; differences?: PairingDifferences;
             migrationHint?: 'request' | 'renew' }; confirmation?: string }>(endpoint,
-          { method: 'POST', body: JSON.stringify({ action: 'test', code: pairingCode }) });
+          { method: 'POST', body: JSON.stringify({ action: 'test', code: pairingCode, ...(reviewHistory ? { reviewHistory } : {}) }) });
         if (request !== generation || version !== previewVersion) return;
         const { plan, confirmation } = result;
         status.textContent = `${result.origin} · 服务器 ${result.materials} 项耗材 · ${result.members} 位成员`;
@@ -5662,6 +5713,15 @@ function ensureWarehouseSyncModal() {
               : '请核对服务器地址和数据来源。';
             status.textContent = `未开启同步，原库存不变。${next}\n${result.origin}\n本机 ${plan.localMaterials} 项耗材 · 服务器 ${result.materials} 项耗材`;
             renderPairingDifferences(review, plan.differences);
+            if (!plan.migrationHint && plan.differences.history === 'different' && !plan.differences.ledger) {
+              const compare = addAction('核对历史流水', false, () => preview(true));
+              compare.dataset.compareHistory = '';
+            }
+            if (reviewHistory) {
+              const target = review.querySelector<HTMLElement>('summary') ?? status;
+              if (target === status) target.tabIndex = -1;
+              target.focus();
+            }
             scope.hidden = true;
           } else {
             status.textContent += '。无法核对两端数据，未开启同步。';
@@ -5944,8 +6004,9 @@ function ensureDatabaseBackupPanel() {
       const response = await fetch('/api/admin/database-restore', { method: 'POST', headers: { 'Content-Type': 'application/vnd.sqlite3', 'X-OpenLabStock-Restore-Token': approved.token }, body: file });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error ?? '数据库恢复失败');
+      if (payload.ok !== true) throw new Error('未收到恢复结果，请先重新登录并核对库存');
       closeModals();
-      showLogin('恢复完成，请使用备份里的账号和密码登录。');
+      showLogin('', { notice: '恢复完成，请使用备份里的账号和密码登录。' });
     } catch (failure) {
       const message = (failure as Error).message;
       if (requestSelection === selection) status.textContent = `${message}。再次尝试前请重新验证密码。`;

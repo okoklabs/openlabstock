@@ -3,20 +3,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { hashPassword } from '../../password.mjs';
 import { checkMigrationBalances } from '../../packages/core/src/domain/inventory/migration.mjs';
 import { inventoryTables, ledgerColumns } from '../../packages/contracts/src/warehouse/migration.mjs';
+import { historyEvidence, compareHistory } from '../../packages/contracts/src/warehouse/history.mjs';
 import { diffBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
 import { operationLines } from '../../packages/contracts/src/warehouse/sync.mjs';
 
 // Proof of a common backup, not a substitute for matching the live inventory.
-function historyProof(database) {
-  const digest = createHash('sha256');
-  for (const table of ['transactions', 'inventory_events']) {
-    digest.update(table);
-    for (const row of database.prepare(`SELECT ${ledgerColumns[table]} FROM ${table} ORDER BY id`).iterate()) {
-      digest.update(JSON.stringify(row));
-    }
-  }
-  return digest.digest('hex');
-}
+const historyReader = database => table =>
+  database.prepare(`SELECT ${ledgerColumns[table]} FROM ${table} ORDER BY id`).iterate();
+const historyProof = database => historyEvidence(historyReader(database)).historyProof;
 
 export function readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts = false) {
   const ownTransaction = !database.isTransaction;
@@ -340,6 +334,8 @@ export function warehouseSyncReader(database) {
       AND (SELECT count(*) FROM groups) = 1 AND EXISTS (SELECT 1 FROM groups WHERE is_default = 1 AND name = '默认组')
       AS ready`).get().ready),
     historyProof: () => historyProof(database),
+    historyEvidence: () => historyEvidence(historyReader(database), true),
+    compareHistory: index => compareHistory(historyReader(database), index),
     migrationSnapshot: () => migrationSnapshot(database),
     migrationReceipt: () => JSON.parse(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_migration_receipt'").get()?.value ?? 'null'),
     ownerId: () => database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get()?.value,

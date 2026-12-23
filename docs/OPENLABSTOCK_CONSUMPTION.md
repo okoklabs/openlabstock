@@ -143,6 +143,12 @@ SQLite 两端各保存一个最多 1 MiB 的快照，按内容版本恢复增量
 
 首次核对时，服务器可在已授权的历史核对响应中返回 `migrationAvailable: true`，用于提示用户找所有者生成或更换迁入码。它不代替 `migrationReady`、有效迁入凭证或写入时的授权校验。当前库存逐字段比较，忽略对象字段排列，但保留记录顺序、字段类型和历史摘要核对；传输摘要仍基于原始序列化顺序。
 
+#### 两端历史不同的只读核对
+
+首次接入仍以完整历史摘要和当前库存为准。只有本机所有者主动核对时，登记机才在首次基线请求的 `initialize=1&history=1` 上增加 `historyIndex=1`。接收端必须先校验设备和仓库归属，托管适配器须在同一租户快照中读取数据。日常拉取、补传和普通测试连接不下发逐笔索引。
+
+[历史核对契约](../packages/contracts/src/warehouse/history.mjs) 按固定表序、表内编号顺序读取[公共投影](../packages/contracts/src/warehouse/migration.mjs)。每项只包含带表名的记录编号摘要和内容摘要。索引仅用于说明差异，不是合并依据、授权或回执。超过 32,768 笔返回空值而非截断；缺失、格式错误或重复键时不显示统计。服务器明细不进入登记机，浏览器仅收到数量和本机差异的展示字段。两类分页沿用同一份有时限的所有者会话预览，重新测试会替换旧清单。
+
 ### 复用数量库存契约
 
 从固定提交的源码 `tests/contracts/quantity-inventory.mjs` 导入 `quantityInventoryContract`，传入 Node 的 `test` 与 `openFixture(t)`。在源码目录运行 `node --test tests/quantity-inventory-sqlite.test.mjs` 可验证 SQLite 参考实现。测试使用隔离数据，生产包不包含根目录下的 `tests/`。
