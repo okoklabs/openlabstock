@@ -1,7 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { parseCookies } from './http-input.mjs';
 import { inventoryTargetFromQrText, materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
-import { balancesForUnit, inventoryUnitDisplayLabel, statusesForMaterial } from '../../packages/core/src/domain/inventory/detail.mjs';
 
 const cookieName = 'openlabstock_warehouse';
 const idleMs = 2 * 60_000;
@@ -35,35 +34,7 @@ function sessionCookie(token, age) {
   return { 'Set-Cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api/warehouse; Max-Age=${age}` };
 }
 
-function itemCatalog(store, user, quantityOnly) {
-  const materials = new Map(store.materials.filter((item) => item.active).map((item) => [item.id, item]));
-  const items = [...materials.values()].map(({ id, name, spec, unit, trackingMode, quantity }) => ({
-    id, name, spec, unit, kind: trackingMode === 'quantity' ? 'material' : 'tracked-material', quantity,
-  }));
-  if (quantityOnly) return items;
-  for (const entry of store.inventoryUnits) {
-    const material = materials.get(entry.materialId);
-    if (!entry.active || !material) continue;
-    const statuses = statusesForMaterial(store, material.id);
-    const eligibleStatuses = new Map(statuses.filter((status) => status.usable && !status.terminal).map((status) => [status.id, status]));
-    const choices = balancesForUnit(store, entry.id).flatMap((balance) => {
-      const status = eligibleStatuses.get(balance.statusId);
-      if (!status || balance.quantity <= 0 || (balance.accessScope !== 'shared' && balance.ownerUserId !== user.id)) return [];
-      return [{
-        statusId: status.id, statusName: status.name, accessScope: balance.accessScope,
-        positionCode: balance.positionCode, quantity: balance.quantity,
-      }];
-    });
-    items.push({
-      id: entry.id, materialId: material.id, kind: 'unit', name: material.name,
-      spec: inventoryUnitDisplayLabel(entry), unit: material.unit, choices,
-      statuses: [...eligibleStatuses.values()].map(({ id, name }) => ({ id, name })),
-    });
-  }
-  return items;
-}
-
-export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, getSession, canManageUser, readBadgeKey, checkPassword, checkCardAttempt, register, audit, enqueueSync, syncOverview }) {
+export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, canManageUser, readBadgeKey, checkPassword, checkCardAttempt, register, audit, enqueueSync, syncOverview }) {
   const sessions = new Map();
 
   function identify(view, request) {
@@ -124,9 +95,8 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
       case 'GET /api/warehouse/members': {
         const actor = requireWorkBenchUser(view, request);
         if (actor.role !== 'admin') throw failure(403, '请先在工作台以管理员身份登录。');
-        const store = await readStore();
-        const members = store.users.filter((user) => user.active && canManageUser(actor, user))
-          .map(({ id, name, username }) => ({ id, name, username, cardBound: view.hasWarehouseCard(id) }));
+        const members = view.readWarehouseMembers().filter((user) => canManageUser(actor, user))
+          .map(({ id, name, username, cardBound }) => ({ id, name, username, cardBound: Boolean(cardBound) }));
         return sendJson(response, 200, { members });
       }
       case 'GET /api/warehouse/credentials': {
@@ -224,24 +194,15 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, readStore, get
       }
       case 'GET /api/warehouse/items': {
         const { user } = requireIdentity(view, request);
-        const quantityOnly = view.warehouseSync.inventoryUnitSync() === false;
-        const catalog = itemCatalog(await readStore(), user, quantityOnly);
         const code = url.searchParams.get('code');
-        if (code !== null) {
-          const target = code.length <= 2048 && inventoryTargetFromQrText(code);
-          const match = target && catalog.find((item) => item.id === target.id.toLowerCase()
-            && (target.type === 'unit' ? item.kind === 'unit' : item.kind !== 'unit'));
-          if (!target) throw failure(400, '请扫描耗材或库存单元标签。');
-          if (quantityOnly && (target.type === 'unit' || match?.kind === 'tracked-material')) {
-            throw failure(409, '服务器不支持库存单元同步，请在库存服务器上登记。');
-          }
-          if (!match) throw failure(404, '本机找不到此标签。它可能已归档或属于其他仓库。');
-          if (match.kind === 'tracked-material') return sendJson(response, 200, { items: catalog.filter((item) => item.materialId === match.id).slice(0, 30) });
-          return sendJson(response, 200, { items: [match] });
-        }
-        const query = (url.searchParams.get('q') ?? '').trim().slice(0, 120).toLowerCase();
-        const items = catalog.filter((item) => item.kind !== 'tracked-material'
-          && (!query || `${item.name} ${item.spec}`.toLowerCase().includes(query))).slice(0, 30);
+        const target = code !== null && code.length <= 2048 && inventoryTargetFromQrText(code);
+        if (code !== null && !target) throw failure(400, '请扫描耗材或库存单元标签。');
+        const query = target ? '' : (url.searchParams.get('q') ?? '').trim().slice(0, 120).toLowerCase();
+        const { items, unsupported, tracked } = view.readWarehouseCatalog({
+          target: target ? { type: target.type, id: target.id.toLowerCase() } : null, query, userId: user.id,
+        });
+        if (unsupported) throw failure(409, '服务器不支持库存单元同步，请在库存服务器上登记。');
+        if (target && !tracked && !items.length) throw failure(404, '本机找不到此标签。它可能已归档或属于其他仓库。');
         return sendJson(response, 200, { items });
       }
       case 'POST /api/warehouse/register': {

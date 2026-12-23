@@ -1,0 +1,63 @@
+import { inventoryUnitDisplayLabel, statusesForMaterial } from '../../packages/core/src/domain/inventory/detail.mjs';
+
+export function warehouseMembers(db) {
+  return db.prepare(`SELECT u.id, u.username, u.name, u.role, c.user_id IS NOT NULL AS cardBound
+    FROM users u LEFT JOIN warehouse_cards c ON c.user_id = u.id WHERE u.active = 1`).all();
+}
+
+// Called inside one read snapshot. Stop at the existing result limit before loading
+// choices, and never materialize another member's private balances.
+export function warehouseCatalog(db, { target, query, userId, quantityOnly }) {
+  const items = [];
+  const matches = (name, spec) => !query || (name + ' ' + spec).toLowerCase().includes(query);
+  const limit = 30;
+  let tracked = false;
+  if (target?.type === 'unit' && quantityOnly) return { unsupported: true };
+  if (target?.type !== 'unit') {
+    const sql = 'SELECT id, name, spec, unit, quantity, tracking_mode FROM materials WHERE active = 1';
+    const rows = target ? db.prepare(sql + ' AND id = ?').iterate(target.id)
+      : db.prepare(sql + " AND tracking_mode = 'quantity'").iterate();
+    for (const { id, name, spec, unit, quantity, tracking_mode } of rows) {
+      if (tracking_mode !== 'quantity') {
+        if (quantityOnly) return { unsupported: true };
+        tracked = true;
+        break;
+      }
+      if (matches(name, spec)) items.push({ id, name, spec, unit, quantity, kind: 'material' });
+      if (items.length === limit || target) return { items };
+    }
+    if (quantityOnly || (target && !tracked)) return { items };
+  }
+
+  const sql = `SELECT u.id, u.material_id AS materialId, u.unit_type AS unitType, u.label,
+    u.position_code AS positionCode, m.name, m.unit FROM inventory_units u
+    JOIN materials m ON m.id = u.material_id WHERE u.active = 1 AND m.active = 1`;
+  const rows = target ? db.prepare(sql + (target.type === 'unit' ? ' AND u.id = ?' : ' AND u.material_id = ? ORDER BY u.rowid')).iterate(target.id)
+    : db.prepare(sql + ' ORDER BY u.rowid').iterate();
+  const selected = new Map();
+  for (const row of rows) {
+    const spec = inventoryUnitDisplayLabel(row);
+    if (!matches(row.name, spec)) continue;
+    const item = { id: row.id, materialId: row.materialId, kind: 'unit', name: row.name, spec, unit: row.unit, choices: [] };
+    selected.set(row.id, item);
+    items.push(item);
+    if (items.length === limit) break;
+  }
+  if (!selected.size) return { items, tracked };
+  const ids = [...new Set([...selected.values()].map(item => item.materialId))];
+  const inventoryStatuses = db.prepare(`SELECT id, material_id AS materialId, name, sort_order AS sortOrder, active
+    FROM inventory_statuses WHERE usable = 1 AND terminal = 0 AND material_id IN (${ids.map(() => '?')})`).all(...ids);
+  const byMaterial = new Map(ids.map(id => [id, statusesForMaterial({ inventoryStatuses }, id)
+    .map(({ id, name }) => ({ id, name }))]));
+  for (const item of selected.values()) item.statuses = byMaterial.get(item.materialId);
+  const balances = db.prepare(`SELECT inventory_unit_id AS unitId, status_id AS statusId,
+    access_scope AS accessScope, position_code AS positionCode, quantity FROM inventory_unit_balances
+    WHERE inventory_unit_id IN (${[...selected.keys()].map(() => '?')})
+    AND quantity > 0 AND (access_scope = 'shared' OR owner_user_id = ?)`).iterate(...selected.keys(), userId);
+  for (const { unitId, statusId, accessScope, positionCode, quantity } of balances) {
+    const item = selected.get(unitId);
+    const status = item.statuses.find(candidate => candidate.id === statusId);
+    if (status) item.choices.push({ statusId, statusName: status.name, accessScope, positionCode, quantity });
+  }
+  return { items };
+}

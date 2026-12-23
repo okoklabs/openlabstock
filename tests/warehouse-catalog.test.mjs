@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { warehouseCatalog, warehouseMembers } from '../src/storage/warehouse-catalog.mjs';
+
+test('warehouse lookups need no history, credentials or other members’ private balances', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE users(id, name, username, role, active);
+    CREATE TABLE warehouse_cards(user_id);
+    INSERT INTO users VALUES ('u', 'A', 'a', 'member', 1), ('v', 'B', 'b', 'member', 0);
+    INSERT INTO warehouse_cards VALUES ('u');
+    CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active);
+    INSERT INTO materials VALUES ('a','普通','A%','盒',2,'quantity',1),
+      ('b','追踪','','瓶',0,'tracked',1), ('c','归档','','瓶',0,'tracked',0);
+    CREATE TABLE inventory_units(id TEXT PRIMARY KEY, material_id, unit_type, label, position_code, active);
+    INSERT INTO inventory_units VALUES ('hidden','c','lot','隐藏','',1), ('inactive','b','lot','停用','',0);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+      INSERT INTO inventory_units SELECT 'u'||i, 'b', 'lot', 'Lot'||i, 'A', 1 FROM n;
+    CREATE TABLE inventory_statuses(id, material_id, name, sort_order, active, usable, terminal);
+    INSERT INTO inventory_statuses VALUES ('s','b','新品',2,1,1,0), ('t','b','使用中',1,1,1,0),
+      ('x','b','已用完',0,1,1,1), ('y','b','禁用',0,0,1,0), ('z','b','锁定',0,1,0,0);
+    CREATE TABLE inventory_unit_balances(inventory_unit_id, status_id, access_scope, owner_user_id, position_code, quantity);
+    CREATE INDEX by_unit ON inventory_unit_balances(inventory_unit_id);
+    INSERT INTO inventory_unit_balances SELECT id,'s','shared','','',1 FROM inventory_units;
+    INSERT INTO inventory_unit_balances VALUES ('u5000','t','user','u','A',2), ('u5000','t','user','v','B',3),
+      ('u5000','x','shared','','',4), ('u5000','y','shared','','',5), ('u5000','z','shared','','',6);
+  `);
+  assert.deepEqual(warehouseMembers(db).map(row => [row.id, row.cardBound]), [['u', 1]]);
+  const lookup = (options = {}) => warehouseCatalog(db, { userId: 'u', ...options }).items;
+  const scan = (id, type = 'unit') => lookup({ target: { type, id } });
+  assert.equal(lookup().length, 30);
+  assert.equal(lookup({ query: 'a%' })[0].id, 'a');
+  assert.equal(scan('b', 'material').length, 30);
+  assert.deepEqual(scan('hidden'), []);
+  assert.deepEqual(scan('inactive'), []);
+  const last = scan('u5000');
+  assert.deepEqual(lookup({ query: 'lot5000-a' }), last);
+  assert.deepEqual(last[0].statuses.map(s => s.id), ['t', 's']);
+  assert.deepEqual(last[0].choices.map(c => c.quantity), [1, 2]);
+  assert.deepEqual(lookup({ userId: 'v', target: { type: 'unit', id: 'u5000' } })[0].choices.map(c => c.quantity), [1, 3]);
+  assert.deepEqual(lookup({ quantityOnly: true }), scan('a', 'material'));
+});

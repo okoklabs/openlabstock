@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { warehouseCatalog, warehouseMembers } from './src/storage/warehouse-catalog.mjs';
 import { migrateWarehouseSync, warehouseSyncReader, warehouseSyncWriter } from './src/storage/warehouse-sync.mjs';
 
 const DATABASE_FILE = 'labstock.sqlite';
@@ -1334,20 +1335,12 @@ function readBootstrapHistory(database) {
   return { transactions, inventoryEvents };
 }
 
-function readStoreSnapshot(database, options = {}) {
+function readSnapshot(database, read) {
   database.exec('BEGIN');
   let transactionActive = true;
   try {
     database.prepare('SELECT 1 FROM metadata LIMIT 1').get();
-    const exportedAt = new Date().toISOString();
-    const store = rowsToStore(database, options);
-    const snapshot = { store, exportedAt };
-    if (options.bootstrap) {
-      const { limit, scope } = options.bootstrap;
-      const userId = scope(store.users);
-      store.transactions = queryTransactions(database, { userId, limit });
-      snapshot.history = readBootstrapHistory(database);
-    }
+    const snapshot = read();
     database.exec('COMMIT');
     transactionActive = false;
     return snapshot;
@@ -1357,6 +1350,21 @@ function readStoreSnapshot(database, options = {}) {
     }
     throw error;
   }
+}
+
+function readStoreSnapshot(database, options = {}) {
+  return readSnapshot(database, () => {
+    const exportedAt = new Date().toISOString();
+    const store = rowsToStore(database, options);
+    const snapshot = { store, exportedAt };
+    if (options.bootstrap) {
+      const { limit, scope } = options.bootstrap;
+      const userId = scope(store.users);
+      store.transactions = queryTransactions(database, { userId, limit });
+      snapshot.history = readBootstrapHistory(database);
+    }
+    return snapshot;
+  });
 }
 
 function escapedLikeTerm(value) {
@@ -1900,6 +1908,10 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
 
     const readView = {
       warehouseSync: warehouseSyncReader(readDatabase),
+      readWarehouseMembers: () => warehouseMembers(readDatabase),
+      readWarehouseCatalog: (options) => readSnapshot(readDatabase, () => warehouseCatalog(readDatabase, {
+        ...options, quantityOnly: readView.warehouseSync.inventoryUnitSync() === false,
+      })),
       readStore: () => readStoreSnapshot(readDatabase).store,
       readCurrentInventoryStore: () => readStoreSnapshot(readDatabase, { includeHistory: false }).store,
       readStoreSnapshot: () => readStoreSnapshot(readDatabase),
