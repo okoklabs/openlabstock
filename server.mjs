@@ -1793,11 +1793,12 @@ function warehouseSettingsMode(request, user) {
 
 let migrationGrant;
 const pairingReview = createPairingReview();
+const canMigrate = sync => sync.canInitialize() && !sync.migrationReceipt();
 function acceptsMigration(request, sync) {
   return migrationGrant && migrationGrant.expires > Date.now()
     && migrationGrant.ticket === request.headers['x-migration-ticket']
     && migrationGrant.config === warehouseSyncConfig && sync.ownerId() === migrationGrant.ownerId
-    && sync.canInitialize() && !sync.migrationReceipt();
+    && canMigrate(sync);
 }
 
 async function backupForSync() {
@@ -1870,7 +1871,7 @@ async function handleWarehouseSettings(request, response) {
       canInitialize: mode === 'terminal' && !config && !workspaceState?.next
         && !(workspaceSlot === 'local' && workspaceState?.hasSecondary) && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
-      ...(mode === 'receiver' ? { inventoryUnitSync: true, canMigrate: view.warehouseSync.canInitialize() && !view.warehouseSync.migrationReceipt() } : {}),
+      ...(mode === 'receiver' ? { inventoryUnitSync: true, canMigrate: canMigrate(view.warehouseSync) } : {}),
       ...warehouseSyncOverview(view, config, warehouseScheduler.snapshot()),
     }, headers);
   }
@@ -1898,7 +1899,7 @@ async function handleWarehouseSettings(request, response) {
       requireCurrentOwner(write);
       config = warehouseSyncConfig ?? newWarehouseReceiver();
       let code;
-      if (ticket && (!write.warehouseSync.canInitialize() || write.warehouseSync.migrationReceipt())) {
+      if (ticket && !canMigrate(write.warehouseSync)) {
         throw Object.assign(new Error('仅空服务器可以首次迁入。'), { statusCode: 409 });
       }
       try { code = warehousePairingCode(config, origin, ticket); }
@@ -1921,12 +1922,12 @@ async function handleWarehouseSettings(request, response) {
   }
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
-  let { baseline, revision, reviewVersion, inventoryUnitSync, historyProof, migrationReady, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
+  let { baseline, revision, reviewVersion, inventoryUnitSync, historyProof, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
     initialize: !current, afterOperation, history: !current && !view.warehouseSync.canInitialize(),
   });
   requireCurrentOwner(view);
   let plan = current ? null : view.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt);
-  if (migrationReady && config.migrationTicket && plan?.mode === 'review' && !view.warehouseSync.head()) {
+  if (migrationReady === true && config.migrationTicket && plan?.mode === 'review' && !view.warehouseSync.head()) {
     const snapshot = view.warehouseSync.migrationSnapshot();
     if (snapshot.baseline.members.some(user => baseline.members.some(server => server.id === user.id ||
         server.username.toLowerCase() === user.username.toLowerCase()))) {
@@ -1946,8 +1947,12 @@ async function handleWarehouseSettings(request, response) {
         write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: supported });
       }, warehouseScheduler.resume);
     }
-    if (plan?.mode === 'review') plan.differences = pairingReview.preview(plan.differences, sessionToken);
-    else pairingReview.clear();
+    if (plan?.mode === 'review') {
+      if (migrationAvailable === true && !plan.differences.pending && !migrationReceipt) {
+        plan.migrationHint = config.migrationTicket ? 'renew' : 'request';
+      }
+      plan.differences = pairingReview.preview(plan.differences, sessionToken);
+    } else pairingReview.clear();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
       plan, ...(plan && plan.mode !== 'review' ? { confirmation: fingerprint } : {}),
       materials: baseline.inventory.materials.length, members: baseline.members.length, inventoryUnitSync: supported }, headers);
@@ -2007,6 +2012,7 @@ async function handleApi(request, response, url) {
     const result = await serveWarehouseBaseline(view, warehouseSyncConfig, url.searchParams, withStorageMutation);
     if (url.searchParams.get('initialize') === '1' && url.searchParams.get('history') === '1') {
       result.migrationReady = Boolean(acceptsMigration(request, view.warehouseSync));
+      result.migrationAvailable = canMigrate(view.warehouseSync);
       if (result.migrationReady) result.migrationEncoding = migrationEncoding;
       result.migrationReceipt = view.warehouseSync.migrationReceipt();
     }
@@ -3389,6 +3395,10 @@ const server = createServer(async (request, response) => {
       const result = await sharedPostgresRuntime.handleWarehouseDevice({ teamSlug: hostTeamSlug,
         path: url.pathname, query: url.searchParams, headers: request.headers,
         body: method === 'POST' ? await readJsonBody(request) : {} });
+      if (url.pathname === warehouseSyncBaselinePath && !supportsHostedMigration
+        && (result.body?.migrationReady || result.body?.migrationAvailable)) {
+        return sendJson(response, result.status, { ...result.body, migrationReady: false, migrationAvailable: false });
+      }
       return sendJson(response, result.status, result.body);
     }
     const mappedSharedPath = hostTeamSlug ? sharedHostApiPath(url.pathname) : null;

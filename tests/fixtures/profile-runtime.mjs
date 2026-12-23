@@ -20,6 +20,9 @@ registerHooks({
             };
           },
         } : {}),
+        handleWarehouseDevice() {
+          return { status: 200, body: { migrationAvailable: true, migrationReady: true } };
+        },
         handle(request, { body }) {
           const role = request.headers['x-test-role'];
           if (!role) return { status: 401, body: { error: 'sign in' } };

@@ -180,6 +180,8 @@ test('团队工作台在登录前后使用同一托管配置，只为授权接�
   const origin = `http://127.0.0.1:${await freePort()}`;
   instance = await startServer(origin, dir, {}, ['--import', './tests/fixtures/profile-runtime.mjs']);
   assert.equal((await request('/api/warehouse-sync/migrate', { origin, method: 'POST', body: {} })).response.status, 404);
+  assert.deepEqual((await request('/api/warehouse-sync/baseline', { origin })).payload,
+    { migrationAvailable: false, migrationReady: false });
   for (const path of ['/api/warehouse-sync/settings', '/api/shared/warehouse-sync/settings']) {
     const options = { origin, requestHeaders: { 'x-test-role': 'receiver' } };
     assert.equal((await request(path, options)).payload.canMigrate, false);
@@ -1197,10 +1199,16 @@ test('空服务器首次迁入保留流水与双方所有者，不传登录密�
     const { unit } = await call(local, { materialId: tracked.id, unitType: 'lot', label: 'A1',
       balances: [{ statusId: statuses.find(s => s.code === 'new').id, accessScope: 'shared', quantity: 3 }] }, 201, '/api/inventory-units');
     const ordinary = await call(remote, { action: 'pairing-code', origin: remote });
-    assert.equal((await call(local, { action: 'test', code: ordinary.code })).plan.mode, 'review');
+    const review = await call(local, { action: 'test', code: ordinary.code });
+    assert.equal(review.plan.mode, 'review');
+    assert.equal(review.plan.migrationHint, 'request');
+    assert.equal(review.confirmation, undefined);
     const stale = await call(remote, { action: 'migration-code', origin: remote });
     const { code } = await call(remote, { action: 'migration-code', origin: remote });
-    assert.equal((await call(local, { action: 'test', code: stale.code })).plan.mode, 'review');
+    const expired = await call(local, { action: 'test', code: stale.code });
+    assert.equal(expired.plan.mode, 'review');
+    assert.equal(expired.plan.migrationHint, 'renew');
+    assert.equal(expired.confirmation, undefined);
     const preview = await call(local, { action: 'test', code });
     assert.equal(preview.plan.mode, 'migrate');
     assert.equal(preview.plan.transactions, 2);
@@ -1296,10 +1304,19 @@ test('同源备份原地配对：保留历史，重启后只补传新登记', as
     const snapshot = new DatabaseSync(path.join(local, 'labstock.sqlite'), { readOnly: true });
     try {
       const sync = warehouseSyncReader(snapshot);
-      const mismatch = sync.pairingPlan(sync.readBaseline('', '', true), 'other-history');
+      const baseline = sync.readBaseline('', '', true);
+      const reordered = JSON.parse(JSON.stringify(baseline), (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).reverse()) : value);
+      assert.equal(sync.pairingPlan(reordered, sync.historyProof()).mode, 'resume');
+      const mismatch = sync.pairingPlan(reordered, 'other-history');
       assert.equal(mismatch.mode, 'review');
       assert.equal(mismatch.differences.history, 'different');
       assert.deepEqual(mismatch.differences.examples, []);
+      assert.equal(mismatch.differences.directory, false);
+      reordered.inventory.materials[0].spec = '变更规格';
+      assert.equal(sync.pairingPlan(reordered, sync.historyProof()).differences.profiles, 1);
+      reordered.inventory.materials[0].quantity++;
+      assert.equal(sync.pairingPlan(reordered, sync.historyProof()).differences.quantities, 1);
     } finally { snapshot.close(); }
     await post(settings, { action: 'pair', code, confirmation: preview.confirmation });
     assert.ok((await readdir(path.join(local, 'backups'))).some(name => name.startsWith('pre-sync-')));

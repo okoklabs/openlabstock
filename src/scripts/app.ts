@@ -5648,7 +5648,8 @@ function ensureWarehouseSyncModal() {
         status.textContent = '正在核对库存…';
         const result = await api<{ origin: string; materials: number; members: number; inventoryUnitSync?: boolean | null;
           plan?: { mode: 'download' | 'resume' | 'review' | 'adopt' | 'migrate'; localMaterials: number;
-            members?: number; transactions?: number; events?: number; differences?: PairingDifferences }; confirmation?: string }>(endpoint,
+            members?: number; transactions?: number; events?: number; differences?: PairingDifferences;
+            migrationHint?: 'request' | 'renew' }; confirmation?: string }>(endpoint,
           { method: 'POST', body: JSON.stringify({ action: 'test', code: pairingCode }) });
         if (request !== generation || version !== previewVersion) return;
         const { plan, confirmation } = result;
@@ -5656,7 +5657,10 @@ function ensureWarehouseSyncModal() {
         showScope(result.inventoryUnitSync);
         if (!plan || !confirmation || plan.mode === 'review') {
           if (plan?.differences) {
-            status.textContent = `未开启同步，原库存不变。请核对服务器地址和数据来源。\n${result.origin}\n本机 ${plan.localMaterials} 项耗材 · 服务器 ${result.materials} 项耗材`;
+            const next = plan.migrationHint === 'renew' ? '迁入码已失效，请让服务器所有者重新生成迁入码。'
+              : plan.migrationHint === 'request' ? '普通配对码不能上传本机库存。请让服务器所有者在「仓库同步」生成迁入码。'
+              : '请核对服务器地址和数据来源。';
+            status.textContent = `未开启同步，原库存不变。${next}\n${result.origin}\n本机 ${plan.localMaterials} 项耗材 · 服务器 ${result.materials} 项耗材`;
             renderPairingDifferences(review, plan.differences);
             scope.hidden = true;
           } else {

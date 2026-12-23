@@ -123,13 +123,13 @@ function applyMaterialQuantityDelta(database, baseline, baseBaseline, changes) {
   if (JSON.stringify(diffBaseline(baseBaseline, baseline)) !== JSON.stringify(changes)) return false;
   if (!inventoryMatches(database, baseBaseline.inventory)) return false;
   const expectedGroups = database.prepare('SELECT id, name, is_default FROM groups ORDER BY id').all();
-  if (JSON.stringify(expectedGroups) !== JSON.stringify(baseBaseline.groups)) return false;
+  if (!sameRows(expectedGroups, baseBaseline.groups)) return false;
   // Only graphical pairing adds a local-only owner. A seeded installation can
   // share its owner with the receiver, so keep it in the comparison by default.
   const accountField = baseBaseline.members[0]?.username ? ', username' : '';
   const mirroredUsers = database.prepare(`SELECT id, name, group_id, active${accountField} FROM users
     WHERE id IS NOT (SELECT value FROM metadata WHERE key = 'warehouse_sync_local_owner') ORDER BY id`).all();
-  if (JSON.stringify(mirroredUsers) !== JSON.stringify(baseBaseline.members)) return false;
+  if (!sameRows(mirroredUsers, baseBaseline.members)) return false;
   if (changedCollections.length === 0) return true;
   const previous = baseBaseline.inventory.materials;
   const change = changes.materials;
@@ -207,13 +207,29 @@ function outboxHead(database, forUpload) {
   return oldest;
 }
 
+// SQLite returns null-prototype rows; JSON field order is not inventory data.
+// Compare flat values exactly, keeping row order and wire fingerprints intact.
+function sameFields(left, right, compare = Object.is) {
+  if (!right || typeof right !== 'object' || Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key =>
+    Object.hasOwn(right, key) && compare(left[key], right[key], key));
+}
+
+function sameRows(left, right) {
+  return Array.isArray(right) && left.length === right.length && left.every((row, index) => sameFields(row, right[index]));
+}
+
+function sameBaseline(left, right) {
+  return sameFields(left, right, (a, b, key) => key === 'inventory' ? sameFields(a, b, sameRows) : sameRows(a, b));
+}
+
 // This is a read-only explanation, never authority to write or to match by name.
 export function pairingDifferences(local, remote, history) {
-  const changes = diffBaseline(local, remote);
   const result = {
     onlyLocal: 0, onlyRemote: 0, quantities: 0, profiles: 0,
-    directory: Boolean(changes.groups || changes.members),
-    units: Boolean(changes.inventory_units || changes.inventory_statuses || changes.inventory_unit_balances),
+    directory: !sameRows(local.groups, remote.groups) || !sameRows(local.members, remote.members),
+    units: inventoryTables.some(([table]) => table !== 'materials' && !sameRows(local.inventory[table], remote.inventory[table])),
     history, examples: [],
   };
   const describe = row => row ? `${row.quantity} ${row.unit}` : null;
@@ -229,7 +245,7 @@ export function pairingDifferences(local, remote, history) {
     const other = remaining.get(row.id);
     if (!other) add('onlyLocal', row, null);
     else if (row.quantity !== other.quantity || row.unit !== other.unit) add('quantities', row, other);
-    else if (JSON.stringify(row) !== JSON.stringify(other)) add('profiles', row, other);
+    else if (!sameFields(row, other)) add('profiles', row, other);
     remaining.delete(row.id);
   }
   for (const row of remaining.values()) add('onlyRemote', null, row);
@@ -264,7 +280,7 @@ function installMigration(database, snapshot, ownerId) {
   const stored = migrationSnapshot(database);
   checkMigrationBalances(stored.baseline, stored.history);
   stored.baseline.members = stored.baseline.members.filter(member => member.id !== ownerId);
-  if (JSON.stringify([stored.baseline, stored.history]) !== JSON.stringify([baseline, history])) {
+  if (!sameBaseline(stored.baseline, baseline) || !sameFields(stored.history, history, sameRows)) {
     throw migrationError('迁入数据核对失败，服务器库存未更改。请确认两端版本一致。');
   }
 }
@@ -335,11 +351,11 @@ export function warehouseSyncReader(database) {
       const history = !proof ? 'unverified' : proof === historyProof(database) ? 'same' : 'different';
       if (receipt && history === 'same' && !sync.head() && receipt.digest === migrationSnapshot(database).digest) {
         const members = remote.members.filter(member => member.id !== receipt.ownerId);
-        if (members.length + 1 === remote.members.length && JSON.stringify(local) === JSON.stringify({ ...remote, members })) {
+        if (members.length + 1 === remote.members.length && sameBaseline(local, { ...remote, members })) {
           return { mode: 'adopt', localMaterials };
         }
       }
-      if (!sync.head() && history === 'same' && JSON.stringify(local) === JSON.stringify(remote)) {
+      if (!sync.head() && history === 'same' && sameBaseline(local, remote)) {
         return { mode: 'resume', localMaterials };
       }
       return { mode: 'review', localMaterials, differences: {

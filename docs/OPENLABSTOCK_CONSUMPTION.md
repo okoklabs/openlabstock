@@ -141,6 +141,8 @@ SQLite 两端各保存一个最多 1 MiB 的快照，按内容版本恢复增量
 - 适配器的 `grant.commit(snapshot)` 在一致性备份后，按租户串行化首次迁入。在同一事务内复核授权、设备、目标仍为空且没有迁入回执，保留服务器所有者，写入后复核余额，持久化摘要回执并消耗授权。失败整笔回滚；提交成功才返回 `{ digest }`。丢失响应时先通过原配对流程核对回执，不能再次追加历史。
 - 公共测试覆盖 SQLite 实写和模拟托管接口，不是 PostgreSQL 验收。真实托管端启用前要在隔离库测试双租户、并发迁入、授权过期、写入中断和回执丢失。未实现时仍可普通配对，不显示迁入入口。
 
+首次核对时，服务器可在已授权的历史核对响应中返回 `migrationAvailable: true`，用于提示用户找所有者生成或更换迁入码。它不代替 `migrationReady`、有效迁入凭证或写入时的授权校验。当前库存逐字段比较，忽略对象字段排列，但保留记录顺序、字段类型和历史摘要核对；传输摘要仍基于原始序列化顺序。
+
 ### 复用数量库存契约
 
 从固定提交的源码 `tests/contracts/quantity-inventory.mjs` 导入 `quantityInventoryContract`，传入 Node 的 `test` 与 `openFixture(t)`。在源码目录运行 `node --test tests/quantity-inventory-sqlite.test.mjs` 可验证 SQLite 参考实现。测试使用隔离数据，生产包不包含根目录下的 `tests/`。

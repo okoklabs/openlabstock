@@ -532,6 +532,10 @@ test('已有库存原地迁入空服务器，确认前不写入', { tag: '@flow-
     await login(page.request, center.url, 'admin');
     await page.goto(center.url);
     const panel = await openWarehouseSync(page, testInfo);
+    await panel.getByRole('button', { name: '生成配对码' }).click();
+    const ordinary = panel.getByLabel('配对码', { exact: true });
+    await expect(ordinary).toHaveValue(/^OLS1\./);
+    const ordinaryCode = await ordinary.inputValue();
     await panel.getByRole('button', { name: '生成迁入码' }).click();
     await page.locator('[data-confirm-submit]').click();
     const field = panel.getByLabel('迁入码');
@@ -548,6 +552,10 @@ test('已有库存原地迁入空服务器，确认前不写入', { tag: '@flow-
     await page.goto(terminal.url);
     await openWarehouseSync(page, testInfo);
     await panel.locator('[data-sync-disclosure]').click();
+    await field.fill(ordinaryCode);
+    await panel.getByRole('button', { name: '测试连接' }).click();
+    await expect(panel.getByRole('status')).toContainText('普通配对码不能上传本机库存');
+    await expect(panel.getByRole('button', { name: '迁入并开启同步' })).toHaveCount(0);
     await field.fill(code);
     await panel.getByRole('button', { name: '测试连接' }).click();
     await expect(panel.getByRole('status')).toContainText('1 笔流水');
