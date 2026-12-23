@@ -54,7 +54,7 @@
 
 `verify:auto` 会根据实际文件变化选择 `check:docs`、`verify:ui`、`verify:quick` 或完整 `verify`。单独交付高风险改动时运行完整 `verify`。同一改动直接制作候选包时，从最小回归进入 `release:prepare -- --next`，由它对升版后的输入执行本地完整验证。
 
-GitHub `Quality` 在完整验证后运行 `corepack pnpm run test:e2e`，以桌面、900px 平板和 `390 x 844` 手机视口检查登录、二维码定位、确认登记及库存只写入一次；响应式记录列表也会确认耗材标识按设备密度统一显示或隐藏。首次在本机运行前执行 `corepack pnpm exec playwright install chromium`；测试只使用系统临时目录中的隔离数据库，失败截图、trace 和 HTML 报告位于被 Git 忽略的 Playwright 输出目录。
+GitHub `Quality` 并行执行完整验证和无头 Chromium 安装，两项均成功后运行 `corepack pnpm run test:e2e --workers=2`（仅在该工作流启用双进程，同一视口内的同一测试文件保持串行），以桌面、900px 平板和 `390 x 844` 手机视口检查登录、二维码定位、确认登记及库存只写入一次；响应式记录列表也会确认耗材标识按设备密度统一显示或隐藏。首次在本机运行前执行 `corepack pnpm exec playwright install chromium`；测试只使用系统临时目录中的隔离数据库，失败截图、trace 和 HTML 报告位于被 Git 忽略的 Playwright 输出目录。
 
 完整浏览器回归启用 `OPENLABSTOCK_FLOW_MATRIX=1` 时，`scripts/flow-matrix.mjs` 按稳定的 `@flow-*` 标签汇总三种视口的实际结果，输出到控制台及 GitHub 任务摘要。必测项缺失、跳过、重试才过或失败均不能放行；仅明确的桌面专属项在其他视口不适用。新增关键流程时同步登记标签和适用范围。局部调试不要启用此变量。模拟设备不能替代 Windows 实机、物理外设或独立托管环境的验收。
 

@@ -38,13 +38,22 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify release targets
-        run: pnpm run verify
-
-      - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Verify release targets and prepare headless Chromium
+        shell: bash
+        run: |
+          # Overlap independent prerequisites, but never run browser tests on a failed build.
+          pnpm exec playwright install --with-deps --only-shell chromium &
+          browser_pid=$!
+          verify_status=0
+          browser_status=0
+          pnpm run verify || verify_status=$?
+          wait "$browser_pid" || browser_status=$?
+          if (( verify_status || browser_status )); then
+            echo "::error::Verification exit: $verify_status; Chromium setup exit: $browser_status"
+            exit 1
+          fi
 
       - name: Run browser smoke tests
         env:
           OPENLABSTOCK_FLOW_MATRIX: '1'
-        run: pnpm run test:e2e
+        run: pnpm run test:e2e --workers=2

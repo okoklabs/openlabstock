@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { runPackageCommand } from './package-manager.mjs';
 import {
   AUDIT_MAX_AGE_MS,
+  assertStableInputs,
   dependencyState,
   documentationState,
   evidenceIsFresh,
@@ -52,15 +53,20 @@ const auditFresh = !force && !process.argv.includes('--refresh-audit')
 run('check:naming', ['run', 'check:naming']);
 if (!publicFresh) run('check:public', ['run', 'check:public']);
 if (!docsFresh) run('check:docs', ['run', 'check:docs']);
+let testedRuntime = currentRuntime;
 if (!runtimeFresh) {
   run('astro', ['run', 'check']);
   run('build', ['run', 'build']);
+  testedRuntime = verificationState(rootDir);
+  assertStableInputs(currentRuntime, testedRuntime, { allowBuild: true });
   run('tests', ['test']);
 }
 if (!licensesFresh) run('check:licenses', ['run', 'check:licenses']);
 if (!auditFresh) run('production-audit', ['audit', '--prod']);
 
 const verifiedState = verificationState(rootDir);
+assertStableInputs(testedRuntime, verifiedState);
+assertStableInputs(currentPublic, repositoryState(rootDir), { allowBuild: !runtimeFresh });
 const verifiedDependencies = dependencyState(rootDir);
 const verifiedLicenses = licenseState(rootDir);
 const receipt = {
