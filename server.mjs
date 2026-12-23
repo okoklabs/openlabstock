@@ -1908,7 +1908,7 @@ async function handleWarehouseSettings(request, response) {
     if (current) {
       await withStorageMutation((write) => {
         requireCurrentOwner(write);
-        write.warehouseSync.markReviewCapability(reviewVersion);
+        write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: supported });
       }, warehouseScheduler.resume);
     }
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
@@ -1927,8 +1927,7 @@ async function handleWarehouseSettings(request, response) {
     bindWarehouseSync(write, config);
     write.warehouseSync.initialize(revision, baseline, actor.id, initialPassword);
     write.warehouseSync.saveSettings(config);
-    write.warehouseSync.markReviewCapability(reviewVersion);
-    write.warehouseSync.saveInventoryUnitSync(supported);
+    write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: supported });
     write.warehouseSync.markSyncSuccess(new Date().toISOString());
     await appendAuditLog(request, actor, { action: 'warehouse.sync_pair', targetType: 'warehouse_sync',
       targetId: config.deviceId, summary: '连接登记机与中心库存' });

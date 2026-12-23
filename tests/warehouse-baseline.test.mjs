@@ -180,8 +180,7 @@ for (const changed of [false, true]) test(`reconnect supersedes a queued pull (c
   const writes = [];
   const write = { warehouseSync: {
     applyBaseline: (update) => { writes.push(update.revision); return true; },
-    markReviewCapability: (version) => writes.push(version),
-    saveInventoryUnitSync: (scope) => writes.push(scope),
+    saveCapabilities: ({ reviewVersion, inventoryUnitSync }) => writes.push(reviewVersion, inventoryUnitSync),
     markSyncSuccess: () => writes.push('success'),
   } };
   const queued = Promise.withResolvers();

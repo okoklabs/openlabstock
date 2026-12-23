@@ -352,8 +352,7 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
 // can invalidate a response while the request is in flight.
 export function commitWarehouseBaseline(sync, update) {
   if (!sync.applyBaseline(update)) return false;
-  sync.markReviewCapability(update.reviewVersion);
-  sync.saveInventoryUnitSync(update.inventoryUnitSync);
+  sync.saveCapabilities(update);
   sync.markSyncSuccess(new Date().toISOString());
   return true;
 }

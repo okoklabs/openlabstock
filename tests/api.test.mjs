@@ -1081,6 +1081,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     const delivered = [];
     let allowBaseline = false;
     let legacyReceiver = true;
+    let unitSupport = true;
     let pauseUploads = true;
     const failuresAt = [0, 0, 21];
     let holdBaseline;
@@ -1105,8 +1106,13 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
           method: incoming.method, body: upload ? Buffer.concat(chunks) : undefined,
           headers: { 'Content-Type': 'application/json', Authorization: incoming.headers.authorization },
         });
-        const body = await upstream.text();
-        if (!upload && upstream.ok) pulls.push(JSON.parse(body));
+        let body = await upstream.text();
+        if (!upload && upstream.ok) {
+          const snapshot = JSON.parse(body);
+          snapshot.inventoryUnitSync = unitSupport;
+          body = JSON.stringify(snapshot);
+          pulls.push(snapshot);
+        }
         if (!upload && upstream.ok && holdBaseline) await holdBaseline();
         if (upload && upstream.ok && delivered.length === 12 && !droppedReceipt) {
           droppedReceipt = JSON.parse(body);
@@ -1363,9 +1369,17 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await retry(ownerA, reduceInput)).response.status, 400);
     legacyReceiver = false;
     allowBaseline = true;
-    const refreshed = await direct(terminalA, ownerA, '/api/warehouse-sync/settings', { action: 'test' });
+    const beforeRefresh = await status(terminalA, ownerA);
+    for (unitSupport of [false, undefined, true]) {
+      const refreshed = await direct(terminalA, ownerA, '/api/warehouse-sync/settings', { action: 'test' });
+      assert.equal(refreshed.response.status, 200, JSON.stringify(refreshed.payload));
+      const saved = await status(terminalA, ownerA);
+      assert.equal(saved.inventoryUnitSync, unitSupport ?? null);
+      assert.equal(saved.lastSyncAt, beforeRefresh.lastSyncAt);
+      assert.equal(saved.blocked.operationId, reduceConflict.operationId);
+      assert.equal(saved.blocked.attempt, reduceConflict.attempt);
+    }
     allowBaseline = false;
-    assert.equal(refreshed.response.status, 200, JSON.stringify(refreshed.payload));
     const updatedConflict = (await status(terminalA, ownerA)).blocked;
     assert.equal(updatedConflict.operationId, reduceConflict.operationId);
     assert.equal(updatedConflict.decimalReview, true);

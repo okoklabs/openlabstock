@@ -186,11 +186,14 @@ export function warehouseSyncWriter(database, clearSnapshot) {
       (operation_id, attempt, decision) VALUES (?, ?, ?)`).run(operationId, attempt, JSON.stringify(review)),
     markSyncSuccess: (time) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_last_success', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(time),
-    markReviewCapability: (version) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_review_version', ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(version === 2 ? '2' : version === 1 ? '1' : '0'),
-    saveInventoryUnitSync: (supported) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_inventory_units', ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE metadata.value <> excluded.value`)
-      .run(supported === true ? '1' : supported === false ? '0' : ''),
+    saveCapabilities({ reviewVersion, inventoryUnitSync }) {
+      database.prepare(`INSERT INTO metadata (key, value) VALUES
+        ('warehouse_sync_review_version', ?), ('warehouse_sync_inventory_units', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE metadata.value <> excluded.value`).run(
+        reviewVersion === 2 ? '2' : reviewVersion === 1 ? '1' : '0',
+        inventoryUnitSync === true ? '1' : inventoryUnitSync === false ? '0' : '',
+      );
+    },
     applyBaseline({ afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline }) {
       const reader = warehouseSyncReader(database);
       if (reader.head() || reader.lastOperation() !== afterOperation || reader.baselineRevision() !== expectedRevision) return false;
