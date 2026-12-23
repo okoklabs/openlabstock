@@ -20,7 +20,7 @@ function fail(message) {
   throw new Error(message);
 }
 
-function runGit(args, { cwd = rootDir, allowFailure = false, inherit = false } = {}) {
+function runGit(args, { cwd = rootDir, inherit = false } = {}) {
   const result = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
@@ -28,7 +28,7 @@ function runGit(args, { cwd = rootDir, allowFailure = false, inherit = false } =
     stdio: inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
   });
   if (result.error) throw result.error;
-  if (!allowFailure && result.status !== 0) {
+  if (result.status !== 0) {
     const detail = String(result.stderr ?? result.stdout ?? '').trim();
     fail(`git ${args.join(' ')} failed (${result.status}): ${detail || 'no error output'}`);
   }
@@ -39,9 +39,6 @@ function runGit(args, { cwd = rootDir, allowFailure = false, inherit = false } =
   };
 }
 
-function nulList(value) {
-  return String(value ?? '').split('\0').filter(Boolean).map((entry) => entry.replaceAll('\\', '/')).sort();
-}
 
 function packageVersion(repositoryRoot = rootDir) {
   const metadata = JSON.parse(readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'));
@@ -104,25 +101,37 @@ function assertCanonicalRemote(remote, repositoryRoot = rootDir) {
   return { name: remote, canonical: fetch.canonical };
 }
 
-function blobAt(repositoryRoot, ref, relativePath) {
-  return runGit(['rev-parse', `${ref}:${relativePath}`], { cwd: repositoryRoot, allowFailure: true }).stdout.trim();
-}
-
-function workingBlob(repositoryRoot, relativePath) {
-  return runGit(['hash-object', `--path=${relativePath}`, '--', relativePath], {
-    cwd: repositoryRoot,
-    allowFailure: true,
-  }).stdout.trim();
+function workingBlobs(repositoryRoot, paths) {
+  const blobs = new Map();
+  // Keep Windows command lines bounded. Git still applies each path's clean filters.
+  for (let start = 0; start < paths.length;) {
+    let end = start;
+    let length = 0;
+    while (end < paths.length && length < 8000) length += paths[end++].length + 3;
+    const batch = paths.slice(start, end);
+    const output = runGit(['hash-object', '--', ...batch], { cwd: repositoryRoot }).stdout;
+    const hashes = output.trim().split(/\r?\n/);
+    if (hashes.length !== batch.length) fail('Git 返回的文件指纹数量不匹配');
+    batch.forEach((entry, index) => blobs.set(entry, hashes[index]));
+    start = end;
+  }
+  return blobs;
 }
 
 export function comparePublicTree(repositoryRoot, publicRef, candidatePaths = allRepositoryPaths(repositoryRoot)) {
-  const publicPaths = nulList(runGit(['ls-tree', '-r', '--name-only', '-z', publicRef], { cwd: repositoryRoot }).stdout);
+  const listing = runGit(['ls-tree', '-r', '-z', publicRef], { cwd: repositoryRoot }).stdout;
+  const publicBlobs = new Map();
+  for (const record of listing.split('\0').filter(Boolean)) {
+    const tab = record.indexOf('\t');
+    publicBlobs.set(record.slice(tab + 1), record.slice(0, tab).split(' ')[2]);
+  }
+  const publicPaths = [...publicBlobs.keys()].sort();
   const candidateSet = new Set(candidatePaths);
-  const publicSet = new Set(publicPaths);
-  const missingFromPublic = candidatePaths.filter((entry) => !publicSet.has(entry));
+  const missingFromPublic = candidatePaths.filter((entry) => !publicBlobs.has(entry));
   const extraInPublic = publicPaths.filter((entry) => !candidateSet.has(entry));
-  const changed = candidatePaths.filter((entry) => publicSet.has(entry)
-    && workingBlob(repositoryRoot, entry) !== blobAt(repositoryRoot, publicRef, entry));
+  const common = candidatePaths.filter((entry) => publicBlobs.has(entry));
+  const local = workingBlobs(repositoryRoot, common);
+  const changed = common.filter((entry) => local.get(entry) !== publicBlobs.get(entry));
   return {
     matches: missingFromPublic.length === 0 && extraInPublic.length === 0 && changed.length === 0,
     candidateFiles: candidatePaths.length,
