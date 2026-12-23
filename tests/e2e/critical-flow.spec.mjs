@@ -791,7 +791,9 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
     await panel.getByRole('button', { name: '测试连接' }).click();
     await start.click();
     await expect(panel.getByRole('heading', { name: '库存服务器同步' })).toBeVisible();
-    await expect(panel.getByRole('status')).toHaveText('服务器已连接 · 待同步 0 笔');
+    await expect(panel.getByRole('status')).toHaveText('登记已同步');
+    await panel.getByText('哪些数据会同步？').click();
+    await expect(panel.getByText(/成员资料由服务器更新/)).toBeVisible();
     await expect(panel.getByText(`服务器地址：${center.url}`, { exact: false })).toBeVisible();
     await expect(panel.locator('a[href="/warehouse/"]')).toHaveCount(0);
     await expect(panel.getByLabel('配对码')).toBeHidden();
@@ -1008,6 +1010,32 @@ test('已核对的旧编号可扫码和直达，不改变库存', { tag: '@flow-
   expect(after.materials.find(row => row.id === material.id).quantity).toBe(material.quantity);
 });
 
+test('首次读取登记机状态失败会自动恢复，不重复换人或提交登记', { tag: '@flow-sync' }, async ({ page }) => {
+  let reads = 0;
+  const writes = [];
+  await page.clock.install();
+  page.on('request', request => {
+    if (request.method() === 'POST') writes.push(new URL(request.url()).pathname);
+  });
+  await page.route('**/api/warehouse/status', route => {
+    if (++reads === 1) return route.abort();
+    if (reads === 2) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: { sync: { enabled: true, connection: 'online', pending: 2, conflict: 0 } } });
+  });
+  await page.goto(baseUrl + '/warehouse/');
+  await expect(page.locator('#notice')).toContainText('暂时连不上本机登记服务');
+  await expect(page.locator('#identify')).toBeHidden();
+  await page.clock.fastForward(1600);
+  await expect.poll(() => reads).toBe(2);
+  await page.clock.fastForward(3100);
+  await expect(page.locator('#identify')).toBeVisible();
+  await expect(page.locator('#notice')).toBeEmpty();
+  await expect(page.locator('#sync-indicator')).toHaveText('2 笔待上传');
+  await page.getByText('使用本机账号密码').click();
+  await expect(page.locator('#login-form')).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test('仓库同步区分断网、服务器连通和待管理员核对的登记', { tag: '@flow-sync' }, async ({ page }, testInfo) => {
   if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 1024, height: 600 });
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });
@@ -1025,16 +1053,16 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
 
   await page.goto(`${baseUrl}/warehouse/`);
   const indicator = page.locator('#sync-indicator');
-  await expect(indicator).toHaveText('暂时连不上服务器 · 待同步 2 笔');
+  await expect(indicator).toHaveText('服务器未连接 · 2 笔待上传');
   await expect(page.locator('#inventory-sync-scope')).toContainText('按批次、单件或格位管理的物品，请在库存服务器上登记');
   Object.assign(status, { connection: 'online', pending: 1, conflict: 1, applied: 1 });
   await page.reload();
-  await expect(indicator).toHaveText('服务器已连接 · 待同步 1 笔 · 需管理员核对 1 笔');
+  await expect(indicator).toHaveText('1 笔需管理员核对 · 1 笔待上传');
   await expect(page.locator('body')).not.toContainText(materialName);
   await expect(page.locator('body')).not.toContainText(reason);
 
   let connection = 'unauthorized';
-  let localFailure = false;
+  let localFailure = true;
   await page.route('**/api/warehouse-sync/settings', (route) => {
     if (localFailure) return route.abort();
     if (route.request().method() === 'POST') {
@@ -1048,25 +1076,28 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await page.clock.install();
   await page.goto(baseUrl);
   const panel = await openWarehouseSync(page, testInfo);
-  await expect(panel).toContainText('服务器拒绝连接，已暂停');
+  await expect(panel).toContainText('暂时无法读取本机同步设置');
+  localFailure = false;
+  await panel.getByRole('button', { name: '重新读取设置' }).click();
+  await expect(panel).toContainText('同步已暂停');
   localFailure = true;
   await page.clock.fastForward(5100);
   await expect(panel).toContainText('无法读取本机同步状态');
   localFailure = false;
   await page.clock.fastForward(5100);
-  await expect(panel).toContainText('服务器拒绝连接，已暂停');
+  await expect(panel).toContainText('同步已暂停');
   await expect(panel).toContainText('核对登记机配对信息');
-  await expect(panel).toContainText('其他耗材可继续同步');
+  await expect(panel).not.toContainText('其他耗材可继续同步');
+  await expect(panel.getByRole('button', { name: '测试连接' })).toHaveClass(/primary/);
   await expect(panel).toContainText('只同步按总数量登记的耗材');
   await panel.screenshot({ path: testInfo.outputPath('sync-paused.png') });
   await panel.getByRole('button', { name: '测试连接' }).click();
   await page.clock.fastForward(2100);
   await expect(panel).toContainText('约 18 秒后自动重试连接');
-  await expect(panel).toContainText('请先核对未同步的登记');
-  await expect(panel).toContainText('服务器暂时不可用 · 待同步 1 笔 · 需管理员核对 1 笔');
+  await expect(panel).toContainText('服务器暂时不可用 · 1 笔需管理员核对 · 1 笔待上传');
   expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy();
   await panel.getByRole('link', { name: '核对未同步的登记' }).click();
-  await expect(page.locator('#sync-review-summary span')).toHaveText(['服务器暂时不可用', '待同步 1 笔', '需管理员核对 1 笔', '已同步到服务器 1 笔']);
+  await expect(page.locator('#sync-review-summary span')).toHaveText(['服务器暂时不可用', '1 笔需管理员核对', '1 笔待上传', '已同步到服务器 1 笔']);
   await expect(page.locator('#sync-review-advice')).toContainText('约 90 秒后自动重试连接');
   const details = page.locator('#sync-conflict');
   await expect(details).toContainText('这笔登记未同步，没有改动服务器库存。');
@@ -1148,7 +1179,7 @@ test('同步详情在本机中断后恢复同一笔草稿，管理员退出后�
   await expect(page.locator('body')).not.toContainText('服务器已连接');
   mode = 'unauthorized';
   await page.clock.fastForward(5100);
-  await expect(summary).toContainText('服务器拒绝连接');
+  await expect(summary).toContainText('同步已暂停');
   await expect(page.locator('#sync-review-advice')).toContainText('返回工作台');
   await expect(note).toHaveValue('现场核对中');
   await expect(note).toBeVisible();
@@ -1598,7 +1629,7 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     await page.getByRole('button', { name: '核对清单' }).click();
     await page.getByLabel('去向', { exact: true }).fill('仓库扫码同步测试');
     await page.getByRole('button', { name: '确认出库' }).click();
-    await expect(page.locator('#notice')).toContainText('已保存在这台电脑，等待服务器确认，无需重复登记');
+    await expect(page.locator('#notice')).toContainText('已在本机保存。上传进度见同步状态，请勿重复登记');
     await expect.poll(status).toMatchObject({ pending: 1, applied: 0 });
     expect((await centerStock()).transactionTotal).toBe(before.transactionTotal);
 

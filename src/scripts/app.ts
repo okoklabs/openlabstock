@@ -5464,21 +5464,33 @@ function ensureWarehouseSyncModal() {
         instruction.className = 'field-hint';
         instruction.dataset.syncMemberHelp = '';
         status.after(instruction);
-        const memberHelp = document.createElement('p');
-        memberHelp.className = 'field-hint';
+        const memberHelp = document.createElement('details');
         memberHelp.dataset.syncMemberHelp = '';
-        memberHelp.textContent = '成员资料由服务器更新。密码、个人码和校园卡仅在本机生效，请到「成员管理」设置。';
+        const helpTitle = document.createElement('summary');
+        helpTitle.textContent = '哪些数据会同步？';
+        const info = document.createElement('p');
+        info.className = 'field-hint';
+        info.textContent = '成员资料由服务器更新。密码、个人码和校园卡仅在本机生效，请到「成员管理」设置。';
+        const included = document.createElement('p');
+        included.className = 'field-hint';
+        memberHelp.append(helpTitle, included, info);
         instruction.after(memberHelp);
         function render(next: WarehouseSetupStatus) {
           renderWorkspace(next);
-          const summary = warehouseSyncSummary(next, true);
+          const summary = warehouseSyncSummary(next);
           if (status.textContent !== summary) status.textContent = summary;
           intro.textContent = warehouseSyncAdvice(next);
-          showScope(next.inventoryUnitSync);
-          review.className = next.conflict ? 'button primary' : 'button';
+          const limited = next.inventoryUnitSync !== true;
+          included.textContent = limited ? '' : warehouseInventoryScope(true);
+          included.hidden = limited;
+          if (limited) showScope(next.inventoryUnitSync);
+          else scope.hidden = true;
+          const paused = next.connection === 'unauthorized';
+          testConnection.className = paused ? 'button primary' : 'button';
+          review.className = next.conflict && !paused ? 'button primary' : 'button';
           review.textContent = next.conflict ? '核对未同步的登记' : '查看同步详情';
           instruction.replaceChildren(`服务器地址：${next.origin}`, document.createElement('br'),
-            `最近成功同步：${next.lastSyncAt ? formatExportTime(next.lastSyncAt) : '暂无'}`);
+            `上次成功收发数据：${next.lastSyncAt ? formatExportTime(next.lastSyncAt) : '暂无'}`);
           schedule(next);
         }
         let revision = 0;
@@ -5512,8 +5524,7 @@ function ensureWarehouseSyncModal() {
         function schedule(current: WarehouseSyncProgress) {
           timer = window.setTimeout(refresh, Math.min(5, (current.retryInSeconds ?? 4) + 1) * 1000);
         }
-        render(config);
-        addAction('测试连接', false, async () => {
+        const testConnection = addAction('测试连接', false, async () => {
           revision++;
           window.clearTimeout(timer);
           status.textContent = '正在测试连接…';
@@ -5526,6 +5537,7 @@ function ensureWarehouseSyncModal() {
             if (visible()) schedule({ retryInSeconds: 1 });
           }
         });
+        render(config);
         return;
       } else {
         heading.textContent = config.workspace?.active === 'connected' ? '等待连接服务器' : '单机工作台';
@@ -5633,7 +5645,14 @@ function ensureWarehouseSyncModal() {
       };
       addAction('测试连接', false, preview);
     } catch (error) {
-      if (request === generation) status.textContent = (error as Error).message;
+      if (request !== generation) return;
+      const failure = error as Error & { status?: number };
+      if (failure.status && failure.status < 500 && failure.status !== 429) {
+        status.textContent = failure.message;
+        return;
+      }
+      status.textContent = '暂时无法读取本机同步设置。请确认本机服务已启动，再重新读取。';
+      addAction('重新读取设置', true, () => loadPanel(showPairing));
     }
   }
 

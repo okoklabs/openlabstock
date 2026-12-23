@@ -1,8 +1,8 @@
 const connectionLabels = {
   online: '服务器已连接',
-  unreachable: '暂时连不上服务器',
+  unreachable: '服务器未连接',
   serverBusy: '服务器暂时不可用',
-  unauthorized: '服务器拒绝连接，已暂停',
+  unauthorized: '同步已暂停',
   attention: '服务器同步异常',
   checking: '正在检查服务器连接',
 };
@@ -15,7 +15,7 @@ export type WarehouseSyncProgress = {
   inventoryUnitSync?: boolean | null;
 };
 
-export const warehouseQueuedReceipt = '已保存在这台电脑，等待服务器确认，无需重复登记。';
+export const warehouseQueuedReceipt = '已在本机保存。上传进度见同步状态，请勿重复登记。';
 export const warehouseStatusUnavailable = '暂时无法读取本机同步状态，正在自动重试。';
 
 export function warehouseInventoryScope(supported?: boolean | null) {
@@ -25,28 +25,31 @@ export function warehouseInventoryScope(supported?: boolean | null) {
 }
 
 export function warehouseSyncAdvice(status: WarehouseSyncProgress, inReview = false) {
-  const review = inReview ? '' : '请先核对未同步的登记。关联的登记会等待，连接正常时其他耗材可继续同步。';
   if (status.connection === 'unauthorized') {
-    const reconnect = inReview ? '请返回工作台，打开「仓库同步」核对配对信息，再点「测试连接」。'
-      : '请核对登记机配对信息，再点「测试连接」。';
-    return status.conflict ? review + reconnect : reconnect;
+    return inReview ? '服务器拒绝连接。请返回工作台，在「仓库同步」核对配对信息并测试连接。'
+      : '服务器拒绝连接。请核对登记机配对信息，再点「测试连接」。';
   }
   if (status.connection === 'online' || status.connection === 'checking') {
-    return status.conflict ? review : '断网时登记保存在这台电脑，恢复连接后自动同步。';
+    if (status.conflict) return inReview ? '' : '请核对原单。相关登记会等待，其他耗材可继续同步。';
+    return status.pending ? '登记已在本机保存，等待服务器确认。请勿重复登记。' : '断网仍可登记，重连后自动上传。';
   }
   const retry = status.retryInSeconds ? `约 ${status.retryInSeconds} 秒后自动重试连接。` : '系统会自动重试连接。';
   const followUp = status.connection === 'attention' ? '若持续失败，请核对服务器地址和版本。'
-    : inReview && status.conflict ? '' : '本机登记已保留，无需重复提交。';
-  return (status.conflict ? review : '') + retry + followUp;
+    : inReview ? '' : '可继续在本机登记。';
+  return retry + followUp;
 }
 
-export function warehouseSyncParts(status: WarehouseSyncProgress, showZeroCounts = false) {
-  const parts = [connectionLabels[status.connection ?? 'checking']];
-  if (showZeroCounts || status.pending) parts.push(`待同步 ${status.pending ?? 0} 笔`);
-  if (status.conflict) parts.push(`需管理员核对 ${status.conflict} 笔`);
+export function warehouseSyncParts(status: WarehouseSyncProgress, detailed = false) {
+  const parts: string[] = [];
+  const online = status.connection === 'online';
+  // A successful connection doesn't acknowledge a queued operation.
+  if (detailed || !online) parts.push(connectionLabels[status.connection ?? 'checking']);
+  if (status.conflict) parts.push(`${status.conflict} 笔需管理员核对`);
+  if (status.pending) parts.push(`${status.pending} 笔待上传`);
+  if (!parts.length) return [status.pending === 0 && status.conflict === 0 ? '登记已同步' : connectionLabels.online];
   return parts;
 }
 
-export function warehouseSyncSummary(status: WarehouseSyncProgress, showZeroCounts = false) {
-  return warehouseSyncParts(status, showZeroCounts).join(' · ');
+export function warehouseSyncSummary(status: WarehouseSyncProgress) {
+  return warehouseSyncParts(status).join(' · ');
 }
