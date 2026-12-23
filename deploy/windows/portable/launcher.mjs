@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -7,7 +7,6 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 
 const host = '127.0.0.1';
 const port = Number(process.env.OPENLABSTOCK_PORTABLE_PORT ?? 4388);
@@ -171,8 +170,6 @@ async function recoverOwner() {
     console.log('已取消，未修改本机密码。');
     return;
   }
-  const backup = spawnSync(process.execPath, [fileURLToPath(new URL('scripts/backup.mjs', app)), '--keep-existing'], { stdio: 'inherit' });
-  if (backup.status !== 0) throw new Error('备份未成功，未重置密码。请检查磁盘空间和本机数据目录权限。');
   await import(new URL('scripts/reset-owner-password.mjs', app));
 }
 

@@ -20,6 +20,9 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      actions: read
+      contents: read
     if: github.repository == 'okoklabs/openlabstock'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -71,14 +74,37 @@ jobs:
             exit 1
           }
 
+      - name: Locate trusted Quality run on main
+        if: github.event_name == 'push'
+        id: quality
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promote-main.mjs locate
+
+      - name: Download exact main build
+        if: steps.quality.outputs.run != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.quality.outputs.run }}
+          name: ${{ steps.quality.outputs.artifact }}
+          path: ../openlabstock-releases
+
+      - name: Verify main package against tagged checkout
+        if: steps.quality.outputs.run != ''
+        run: node scripts/promote-main.mjs verify && pnpm audit --prod
+
       - name: Verify and build release assets
+        if: steps.quality.outputs.run == ''
         run: pnpm run verify && pnpm run release
 
       - name: Install Chromium
+        if: steps.quality.outputs.run == ''
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run browser smoke tests
-        run: pnpm run test:e2e
+        if: steps.quality.outputs.run == ''
+        run: pnpm run test:e2e --workers=2
 
       - name: Exercise native installation, upgrade and rollback
         env:

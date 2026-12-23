@@ -191,8 +191,8 @@ test('团队工作台在登录前后使用同一托管配置，只为授权接�
   }
 });
 
-async function runNodeScript(script, env = {}) {
-  const processHandle = spawn(process.execPath, [script], {
+async function runNodeScript(script, env = {}, args = []) {
+  const processHandle = spawn(process.execPath, [script, ...args], {
     cwd: rootDir,
     env: { ...process.env, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -3444,7 +3444,16 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: { username: 'old_owner_admin', name: '不应创建', password: 'password8', role: 'admin' },
   })).response.status, 403);
 
-  const resetOwner = await runNodeScript('scripts/reset-owner-password.mjs', { DATA_DIR: dataDir });
+  const recovery = 'scripts/reset-owner-password.mjs';
+  const lookup = await runNodeScript(recovery, { DATA_DIR: dataDir }, ['--show-account']);
+  assert.equal(lookup.stdout.trim(), '登录账号：owner_successor');
+  const failedReset = await runNodeScript(recovery, { DATA_DIR: dataDir, BACKUP_DIR: dataDir + '/labstock.sqlite' });
+  assert.notEqual(failedReset.exitCode, 0);
+  assert.doesNotMatch(failedReset.stdout, /临时密码/);
+  assert.equal((await request('/api/bootstrap', { session: successorSession })).response.status, 200);
+  await login('owner_successor', 'ownerpass8');
+  const resetOwner = await runNodeScript(recovery, { DATA_DIR: dataDir });
+  assert.match(resetOwner.stdout, /SQLite integrity_check：ok/);
   assert.equal(resetOwner.exitCode, 0, resetOwner.stderr);
   const temporaryPassword = resetOwner.stdout.match(/临时密码：(\S+)/)?.[1];
   assert.ok(temporaryPassword, resetOwner.stdout);
