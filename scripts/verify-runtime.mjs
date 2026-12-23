@@ -1,8 +1,23 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkspaceProfile } from '../packages/contracts/src/workspace-profile.mjs';
 import { releaseArtifactNames, isPackageReleaseVersion } from './release-version.mjs';
+
+// Use the same check for a packaged server and a deployment's anonymous login page.
+export async function verifyPublicSettings(health, response) {
+  if (response.status !== 200 || response.redirected) throw new Error('Public settings request failed');
+  const directives = response.headers.get('cache-control')?.toLowerCase().split(',').map(value => value.trim());
+  if (!directives?.includes('no-store')) throw new Error('Public settings must use no-store');
+  let settings;
+  try { settings = await response.json(); }
+  catch { throw new Error('Expected public settings JSON'); }
+  if (!health?.build || !health.version || settings?.version !== health.version
+      || !isDeepStrictEqual(settings.build, health.build)) {
+    throw new Error('Public settings build differs from health');
+  }
+}
 
 export function verifyRuntime(health, { tag, commit, mode, packages }) {
   if (typeof tag !== 'string' || releaseArtifactNames(tag)?.releaseTag !== tag

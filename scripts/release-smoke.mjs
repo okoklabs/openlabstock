@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { startPackagedServer, stopChild, waitForHealth } from './packaged-server.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { verifyRuntime } from './verify-runtime.mjs';
+import { verifyPublicSettings, verifyRuntime } from './verify-runtime.mjs';
 import { releaseArtifactNames } from './release-version.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { freePort } from './test-http-port.mjs';
@@ -88,8 +88,9 @@ try {
       mode: 'self-hosted', packages: { core: versionOf('core'), contracts: versionOf('contracts') },
     });
   }
-  const publicSettings = await fetch(`${origin}/api/public-settings`).then((response) => response.json());
-  if (publicSettings.version !== packageMetadata.version) throw new Error('Public settings version does not match package.json');
+  await verifyPublicSettings(health, await fetch(`${origin}/api/public-settings`, {
+    redirect: 'error', signal: AbortSignal.timeout(5000),
+  }));
   const loginResponse = await fetch(`${origin}/api/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
@@ -99,9 +100,8 @@ try {
   const cookie = loginResponse.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
   const bootstrapResponse = await fetch(`${origin}/api/bootstrap`, { headers: { Cookie: cookie } });
   const bootstrap = await bootstrapResponse.json();
-  if (bootstrap.version !== health.version || !isDeepStrictEqual(publicSettings.build, health.build)
-      || !isDeepStrictEqual(bootstrap.build, health.build)) {
-    throw new Error('Packaged build differs across health, public settings and bootstrap');
+  if (bootstrap.version !== health.version || !isDeepStrictEqual(bootstrap.build, health.build)) {
+    throw new Error('Packaged build differs across health and bootstrap');
   }
   if (!bootstrapResponse.ok || bootstrap.user?.role !== 'admin' || !bootstrap.user?.isOwner) throw new Error('Packaged bootstrap owner check failed');
   if (bootstrap.materials?.length !== 0 || bootstrap.transactionTotal !== 0) throw new Error('Production smoke database is not empty');

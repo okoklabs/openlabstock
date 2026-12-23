@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createBuildInfo } from '../src/server/build-info.mjs';
-import { verifyRuntime } from '../scripts/verify-runtime.mjs';
+import { verifyPublicSettings, verifyRuntime } from '../scripts/verify-runtime.mjs';
 
 const pin = { tag: '20261223-r10', commit: 'a'.repeat(40), mode: 'self-hosted' };
 const metadata = { sourceCommit: pin.commit, appVersion: '2026.12.23-r10', coreVersion: '0.1.0', contractsVersion: '0.2.0' };
@@ -23,6 +23,16 @@ test('runtime verification rejects partial, stale and contradictory build inform
   assert.throws(() => verifyRuntime({ ...health, build: createBuildInfo(hosted) }, expected), /local-only/);
   const build = createBuildInfo({ ...hosted, capabilities: { backupRestore: false } });
   assert.deepEqual(verifyRuntime({ ...health, build }, expected), expected);
+});
+
+test('public settings must match the running build and stay out of persistent caches', async () => {
+  const settings = { version: health.version, build: health.build };
+  const response = (data, policy = 'private, No-Store') => Response.json(data, { headers: { 'Cache-Control': policy } });
+  await verifyPublicSettings(health, response(settings));
+  await assert.rejects(verifyPublicSettings(health, response(settings, 'public, no-cache')), /no-store/);
+  await assert.rejects(verifyPublicSettings(health, response({ ...settings, version: 'old' })), /differs/);
+  await assert.rejects(verifyPublicSettings(health, response({ ...settings, build: { ...health.build, sourceCommit: 'old' } })), /differs/);
+  await assert.rejects(verifyPublicSettings(health, new Response(null, { status: 304 })), /request failed/);
 });
 
 test('runtime CLI prints only verified fields and never echoes malformed input', () => {

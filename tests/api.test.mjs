@@ -2028,12 +2028,14 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(initialPublicSettings.payload.settings.appName, 'OpenLabStock');
   assert.equal(Object.hasOwn(initialPublicSettings.payload.settings, 'loginUsername'), false);
   assert.equal(initialPublicSettings.payload.version, expectedVersion);
-  assert.equal(initialPublicSettings.response.headers.get('cache-control'), 'public, no-cache');
-  assert.match(initialPublicSettings.response.headers.get('etag') ?? '', /^"[a-f0-9]{16}"$/);
-  const unchangedPublicSettings = await fetch(`${baseUrl}/api/public-settings`, {
-    headers: { 'If-None-Match': initialPublicSettings.response.headers.get('etag') },
+  assert.equal(initialPublicSettings.response.headers.get('cache-control'), 'no-store');
+  assert.equal(initialPublicSettings.response.headers.has('etag'), false);
+  const settingsHead = await fetch(`${baseUrl}/api/public-settings`, {
+    method: 'HEAD', headers: { 'If-None-Match': '"previous-version"' },
   });
-  assert.equal(unchangedPublicSettings.status, 304);
+  assert.equal(settingsHead.status, 200);
+  assert.equal(settingsHead.headers.get('cache-control'), 'no-store');
+  assert.equal(await settingsHead.text(), '');
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const failedLogin = await request('/api/login', { method: 'POST', body: { username: 'rate_limit_test', password: 'wrong' } });
