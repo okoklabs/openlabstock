@@ -30,20 +30,48 @@ export function readWarehouseBaseline(database, deviceId, afterOperation, includ
   }
 }
 
-function applyWarehouseBaseline(database, baseline, { initializingOwner, initialPassword } = {}) {
+// Compare the live ledger inside the write transaction, not just the cached
+// revision. A local registration can have changed balances since the last pull.
+function inventoryMatches(database, inventory) {
+  for (const [table, columns, order] of inventoryTables) {
+    const expected = inventory[table];
+    const fields = columns.split(',');
+    let index = 0;
+    for (const row of database.prepare(`SELECT ${columns} FROM ${table} ORDER BY ${order}`).iterate()) {
+      const target = expected[index++];
+      if (!target || fields.some(field => row[field] !== target[field])) return false;
+    }
+    if (index !== expected.length) return false;
+  }
+  return true;
+}
+
+function applyWarehouseBaseline(database, baseline, options = {}) {
+  applyWarehouseDirectory(database, baseline, options);
+  if (!options.initializingOwner && inventoryMatches(database, baseline.inventory)) return;
+  replaceWarehouseInventory(database, baseline.inventory);
+}
+
+function applyWarehouseDirectory(database, baseline, { initializingOwner, initialPassword }) {
   const defaultGroup = baseline.groups.find((group) => group.is_default === 1);
   if (!defaultGroup || baseline.groups.filter((group) => group.is_default === 1).length !== 1) throw new Error('Invalid warehouse default group');
-  const existingGroups = database.prepare('SELECT id FROM groups').all();
+  const existingGroups = database.prepare('SELECT id, name, is_default FROM groups').all();
   const centerGroups = new Set(baseline.groups.map((group) => group.id));
-  // Free up names before applying renames, including two groups swapping names.
-  database.exec("UPDATE groups SET is_default = 0, name = hex(randomblob(16)) || ':' || id");
-  const saveGroup = database.prepare(`INSERT INTO groups (id, name, is_default) VALUES (?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET name = excluded.name, is_default = excluded.is_default`);
-  for (const group of baseline.groups) saveGroup.run(group.id, group.name, group.is_default);
+  const currentGroups = new Map(existingGroups.map(group => [group.id, group]));
+  if (existingGroups.length !== baseline.groups.length || baseline.groups.some(group => {
+    const current = currentGroups.get(group.id);
+    return !current || current.name !== group.name || current.is_default !== group.is_default;
+  })) {
+    // Free up names before applying renames, including two groups swapping names.
+    database.exec("UPDATE groups SET is_default = 0, name = hex(randomblob(16)) || ':' || id");
+    const saveGroup = database.prepare(`INSERT INTO groups (id, name, is_default) VALUES (?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, is_default = excluded.is_default`);
+    for (const group of baseline.groups) saveGroup.run(group.id, group.name, group.is_default);
+  }
 
   const ownerId = database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get().value;
   const members = new Map(baseline.members.map((member) => [member.id, member]));
-  const localUsers = database.prepare('SELECT id, name, group_id FROM users').all();
+  const localUsers = database.prepare('SELECT id, name, group_id, active FROM users').all();
   const localIds = new Set(localUsers.map(({ id }) => id));
   const saveMember = database.prepare('UPDATE users SET name = ?, group_id = ?, active = ? WHERE id = ?');
   const removeSessions = database.prepare('DELETE FROM sessions WHERE user_id = ?');
@@ -53,17 +81,22 @@ function applyWarehouseBaseline(database, baseline, { initializingOwner, initial
     if (!centerGroups.has(groupId)) throw new Error('Invalid warehouse member group');
     const active = user.id === ownerId ? 1 : member?.active ?? 0;
     if (user.id !== initializingOwner && (!active || groupId !== user.group_id)) removeSessions.run(user.id);
-    saveMember.run(member?.name ?? user.name, groupId, active, user.id);
+    const name = member?.name ?? user.name;
+    if (name !== user.name || groupId !== user.group_id || active !== user.active) {
+      saveMember.run(name, groupId, active, user.id);
+    }
   }
   insertBaselineMembers(database, baseline.members.filter(({ id }) => !localIds.has(id)), initialPassword);
   const removeGroup = database.prepare('DELETE FROM groups WHERE id = ?');
   for (const group of existingGroups) if (!centerGroups.has(group.id)) removeGroup.run(group.id);
+}
 
+function replaceWarehouseInventory(database, inventory) {
   for (const [table] of inventoryTables.toReversed()) database.exec(`DELETE FROM ${table}`);
   for (const [table, columns] of inventoryTables) {
     const fields = columns.split(',');
     const insert = database.prepare(`INSERT INTO ${table} (${columns}) VALUES (${fields.map(() => '?').join(',')})`);
-    for (const row of baseline.inventory[table]) insert.run(...fields.map((field) => row[field]));
+    for (const row of inventory[table]) insert.run(...fields.map((field) => row[field]));
   }
 }
 
@@ -72,10 +105,7 @@ function applyMaterialQuantityDelta(database, baseline, baseBaseline, changes) {
   if (!baseBaseline || !changes || changedCollections.some((key) => key !== 'materials')) return false;
   if (!inventoryTables.every(([table]) => Array.isArray(baseBaseline.inventory?.[table]) && Array.isArray(baseline?.inventory?.[table]))) return false;
   if (JSON.stringify(diffBaseline(baseBaseline, baseline)) !== JSON.stringify(changes)) return false;
-  for (const [table, columns, order] of inventoryTables) {
-    const currentRows = database.prepare('SELECT ' + columns + ' FROM ' + table + ' ORDER BY ' + order).all();
-    if (JSON.stringify(currentRows) !== JSON.stringify(baseBaseline.inventory[table])) return false;
-  }
+  if (!inventoryMatches(database, baseBaseline.inventory)) return false;
   const expectedGroups = database.prepare('SELECT id, name, is_default FROM groups ORDER BY id').all();
   if (JSON.stringify(expectedGroups) !== JSON.stringify(baseBaseline.groups)) return false;
   // Only graphical pairing adds a local-only owner. A seeded installation can

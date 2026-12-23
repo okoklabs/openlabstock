@@ -325,6 +325,13 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     assert.equal(observer.prepare('SELECT name FROM materials WHERE id = ?').get('material-1').name, 'Renamed');
     assert.equal(observer.prepare('SELECT count(*) AS count FROM sessions WHERE token_hash = ?').get('local-session').count, 1);
     assert.equal(observer.prepare('SELECT count(*) AS count FROM warehouse_badges WHERE user_id = ?').get('member-1').count, 1);
+    observer.exec("CREATE TRIGGER guard_directory_sync BEFORE DELETE ON materials BEGIN SELECT RAISE(ABORT, 'directory change rebuilt inventory'); END");
+    observer.exec(`
+      CREATE TRIGGER guard_owner BEFORE UPDATE ON users WHEN OLD.id = 'owner-1'
+        BEGIN SELECT RAISE(ABORT, 'unchanged owner updated'); END;
+      CREATE TRIGGER guard_groups BEFORE UPDATE ON groups
+        BEGIN SELECT RAISE(ABORT, 'unchanged groups updated'); END;
+    `);
     const disabled = structuredClone(changedMetadata);
     disabled.members[0].active = 0;
     storage.beginWrite();
@@ -351,6 +358,19 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     assert.equal(storage.readView.warehouseSync.needsMemberDirectoryRefresh(), false);
     const newcomer = observer.prepare('SELECT username, role, active, length(password_hash) AS hash_length FROM users WHERE id = ?').get(newId);
     assert.deepEqual({ ...newcomer }, { username: 'member-12345678', role: 'member', active: 1, hash_length: 128 });
+    observer.exec('DROP TRIGGER guard_directory_sync');
+    // A directory-only server patch must still repair a locally divergent balance.
+    observer.prepare('UPDATE materials SET quantity = ? WHERE id = ?').run(99, 'material-1');
+    const renamed = structuredClone(legacy);
+    renamed.members[0].name = 'Updated member';
+    storage.beginWrite();
+    assert.equal(storage.writeView.warehouseSync.applyBaseline({
+      afterOperation: '', revision: 'revision-5', baseline: renamed, expectedRevision: 'revision-4',
+      deltaChanges: diffBaseline(legacy, renamed), baseBaseline: legacy,
+    }), true);
+    storage.commitWrite();
+    assert.equal(observer.prepare('SELECT name FROM users WHERE id = ?').get('member-1').name, 'Updated member');
+    assert.equal(observer.prepare('SELECT quantity FROM materials WHERE id = ?').get('material-1').quantity, 2);
     assert.equal(observer.prepare('SELECT count(*) AS count FROM warehouse_badges WHERE user_id = ?').get('member-1').count, 1);
     assert.equal(observer.prepare('SELECT active FROM users WHERE id = ?').get('owner-1').active, 1);
   } finally {
