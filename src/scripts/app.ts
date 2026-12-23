@@ -5215,6 +5215,7 @@ function selectSettingsPanel(panel: SettingsPanel) {
 }
 
 type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean;
+  device?: { id: string; name: string; lastSeenAt: string | null } | null;
   workspace?: { active: 'local' | 'connected'; next: 'local' | 'connected' | null; blocked: boolean; cancelled: boolean; hasSecondary: boolean } | null;
   origin: string | null; lastSyncAt?: string | null };
 
@@ -5227,6 +5228,11 @@ function ensureWarehouseSyncModal() {
     <details class="warehouse-settings-connection" data-sync-connection open>
       <summary data-sync-disclosure hidden>连接库存服务器（可选）</summary>
       <p class="field-hint" data-sync-explanation hidden></p>
+      <div class="field" data-device-details hidden>
+        <label for="sync-device-name">登记机名称</label>
+        <input id="sync-device-name" maxlength="40" autocomplete="off" />
+        <span class="field-hint" data-last-contact></span>
+      </div>
       <div class="field" data-sync-code-field hidden>
         <label for="warehouse-pairing-code">配对码</label>
         <input id="warehouse-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴服务器生成的配对码" />
@@ -5321,6 +5327,8 @@ function ensureWarehouseSyncModal() {
     const request = ++generation;
     workspacePanel.hidden = true;
     heading.textContent = warehouseSettingsMode() === 'terminal' ? '本机同步' : '连接仓库登记机';
+    const details = $('[data-device-details]', panel)!;
+    details.hidden = true;
     intro.textContent = '';
     disclosure.hidden = true;
     explanation.hidden = true;
@@ -5342,6 +5350,29 @@ function ensureWarehouseSyncModal() {
         intro.textContent = '复制配对码，在仓库电脑的「侧栏 → 仓库同步」中展开「连接库存服务器」，再粘贴配对码。';
         status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
         showScope(config.inventoryUnitSync);
+        const device = config.device;
+        if (device) {
+          details.hidden = false;
+          const name = $<HTMLInputElement>('#sync-device-name', details)!;
+          name.value = device.name;
+          $('[data-last-contact]', details)!.textContent = device.lastSeenAt
+            ? '最近联系：' + new Date(device.lastSeenAt).toLocaleString('zh-CN') : '尚未收到登记机的连接请求';
+          status.textContent = '';
+          const change = async (action: 'rename' | 'unbind') => {
+            await api(endpoint, { method: 'POST', body: JSON.stringify({ action, deviceId: device.id,
+              origin: window.location.origin, ...(action === 'rename' ? { name: name.value.trim() } : {}) }) });
+            if (request === generation) await loadPanel();
+          };
+          addAction('保存名称', false, async () => {
+            if (!name.value.trim()) { name.focus(); throw new Error('请输入登记机名称。'); }
+            await change('rename');
+          });
+          addAction('解除绑定', false, async () => {
+            if (await askConfirmation({ title: '解除与「' + device.name + '」的绑定？',
+              message: '请先在登记机确认没有待上传或待核对的记录。解绑后旧配对码立即失效，未上传的记录将无法自动补传。服务器上的历史流水会保留。',
+              confirmLabel: '确认解绑' }) && request === generation) await change('unbind');
+          });
+        }
         addAction(config.configured ? '显示配对码' : '生成配对码', true, async () => {
           const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({ action: 'pairing-code', origin: window.location.origin }) });
           if (request !== generation) return;

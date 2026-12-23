@@ -325,6 +325,43 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
   } finally { await app.stop(); }
 });
 
+test('登记机最近联系、改名和二次确认解绑', async ({ page }, testInfo) => {
+  const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
+  try {
+    let device = { id: 'device-1', name: '仓库登记机', lastSeenAt: new Date().toISOString() };
+    await page.route('**/api/warehouse-sync/settings', (route) => {
+      if (route.request().method() === 'POST') {
+        const data = route.request().postDataJSON();
+        expect(data.deviceId).toBe(device.id);
+        expect(data.origin).toBe(center.url);
+        if (data.action === 'rename') device.name = data.name;
+        else { expect(data.action).toBe('unbind'); device = null; }
+        return route.fulfill({ json: { updated: true } });
+      }
+      return route.fulfill({ json: { mode: 'receiver', configured: Boolean(device), device, inventoryUnitSync: false } });
+    });
+    await page.request.post(center.url + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+    await page.goto(center.url);
+    const panel = await openWarehouseSync(page, testInfo);
+    await expect(panel).toContainText('最近联系');
+    await panel.getByLabel('登记机名称').fill('A 仓');
+    await panel.getByText('保存名称').click();
+    await expect.poll(() => device.name).toBe('A 仓');
+    await panel.getByText('解除绑定').click();
+    const confirmation = page.locator('[data-modal="confirm"]');
+    await expect(confirmation).toContainText('A 仓');
+    await expect(confirmation).toContainText('未上传');
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toBeHidden();
+    await expect(panel.getByLabel('登记机名称')).toHaveValue('A 仓');
+    expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy();
+    await panel.getByText('解除绑定').click();
+    await confirmation.getByText('确认解绑').click();
+    await expect(panel.getByText('生成配对码', { exact: true })).toBeVisible();
+    await expect(panel.getByLabel('登记机名称')).toBeHidden();
+  } finally { await center.stop(); }
+});
+
 test('空白单机可选配对，自建服务器仍能发码和接收初始化', { tag: '@flow-pair' }, async ({ page }, testInfo) => {
   const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
   let terminal;
