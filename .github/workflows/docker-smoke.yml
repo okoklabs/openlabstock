@@ -17,10 +17,10 @@ on:
       - "password.mjs"
       - "server.mjs"
       - "storage.mjs"
-      - "src/server/**"
-      - "scripts/backup.mjs"
-      - "scripts/instance-agent.mjs"
-      - "scripts/reset-owner-password.mjs"
+      - "astro.config.mjs"
+      - "public/**"
+      - "src/**"
+      - "scripts/**"
   pull_request:
     paths:
       - ".github/workflows/docker-smoke.yml"
@@ -36,10 +36,10 @@ on:
       - "password.mjs"
       - "server.mjs"
       - "storage.mjs"
-      - "src/server/**"
-      - "scripts/backup.mjs"
-      - "scripts/instance-agent.mjs"
-      - "scripts/reset-owner-password.mjs"
+      - "astro.config.mjs"
+      - "public/**"
+      - "src/**"
+      - "scripts/**"
   workflow_dispatch:
 
 permissions:
