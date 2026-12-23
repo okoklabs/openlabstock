@@ -8,6 +8,7 @@ import { freePort } from './test-http-port.mjs';
 import { compareReleaseVersions, releaseArtifactNames } from './release-version.mjs';
 import { startPackagedServer, stopChild, waitForHealth } from './packaged-server.mjs';
 import { verifyRuntime } from './verify-runtime.mjs';
+import { createUpgradeScenario } from './upgrade-scenario.mjs';
 import { readReleasePin } from './release-manifest.mjs';
 
 const args = process.argv.slice(2);
@@ -59,70 +60,44 @@ async function unpack(root, release) {
   return cwd;
 }
 
-async function runServer(temporaryRoot, dataDir, release, check) {
+async function runServer(temporaryRoot, dataDir, release, action) {
   const port = await freePort();
   const origin = 'http://127.0.0.1:' + port;
   const { child, output } = startPackagedServer({ temporaryRoot, port, dataDir, password });
   try {
     const health = await waitForHealth(origin, child, output);
     verifyRuntime(health, release);
-    const headers = { Origin: origin, 'Content-Type': 'application/json' };
-    const api = async (route, data) => {
-      const response = await fetch(origin + '/api/' + route, {
-        method: data ? 'POST' : 'GET', headers, body: JSON.stringify(data), signal: AbortSignal.timeout(5000),
+    await scenario(origin, action);
+    if (action === 'seed') {
+      execFileSync(process.execPath, ['scripts/backup.mjs', '--keep-existing'], {
+        cwd: temporaryRoot, env: { DATA_DIR: dataDir, BACKUP_DIR: backupDir }, timeout: 30000,
       });
-      if (!response.ok) throw new Error(route + ' returned ' + response.status);
-      if (route === 'login') headers.Cookie = response.headers.get('set-cookie').split(';')[0];
-      return response.json();
-    };
-    await api('login', { username: 'admin', password });
-    await check(api);
+    }
   } finally { await stopChild(child); }
 }
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'openlabstock-upgrade-'));
 const password = randomUUID();
+const scenario = createUpgradeScenario(password);
 const dataDir = path.join(root, 'data');
 const backupDir = path.join(root, 'snapshots');
 const recovery = path.join(root, 'recovery');
 try {
   const oldRoot = await unpack(root, previous);
   const newRoot = await unpack(root, next);
-  let materialId, original;
-  const stock = async (api, quantity, count) => {
-    const state = await api('bootstrap');
-    assert.equal(state.user.isOwner, true);
-    assert.equal(state.materials.find(item => item.id === materialId)?.quantity, quantity);
-    assert.equal(state.transactionTotal, count);
-    assert.deepEqual(state.transactions.find(item => item.id === original.id), original);
-  };
-  await runServer(oldRoot, dataDir, previous, async api => {
-    const { material } = await api('materials', { name: 'Upgrade test', category: 'Test', unit: 'pcs', trackingMode: 'quantity' });
-    materialId = material.id;
-    const { transaction } = await api('transactions', { materialId, type: 'in', quantity: 7, counterparty: 'Supplier' });
-    original = (await api('bootstrap')).transactions.find(item => item.id === transaction.id);
-    assert.ok(original);
-    await stock(api, 7, 1);
-    execFileSync(process.execPath, ['scripts/backup.mjs', '--keep-existing'], {
-      cwd: oldRoot, env: { DATA_DIR: dataDir, BACKUP_DIR: backupDir }, timeout: 30000,
-    });
-  });
+  await runServer(oldRoot, dataDir, previous, 'seed');
   const backups = readdirSync(backupDir).filter(name => name.endsWith('.sqlite'));
   assert.equal(backups.length, 1);
   const backup = path.join(backupDir, backups[0]);
   const manifest = JSON.parse(readFileSync(backup + '.json', 'utf8'));
   assert.equal(sha(readFileSync(backup)), manifest.sha256.toLowerCase());
   console.log(previous.tag, 'verified original transaction and consistent backup');
-  await runServer(newRoot, dataDir, next, async api => {
-    await stock(api, 7, 1);
-    await api('transactions', { materialId, type: 'out', quantity: 2, counterparty: 'Project' });
-    await stock(api, 5, 2);
-  });
-  await runServer(newRoot, dataDir, next, api => stock(api, 5, 2));
+  await runServer(newRoot, dataDir, next, 'withdraw');
+  await runServer(newRoot, dataDir, next, 'restart');
   console.log(next.tag, 'verified upgrade, withdrawal and restart');
   mkdirSync(recovery);
   copyFileSync(backup, path.join(recovery, 'labstock.sqlite'));
-  await runServer(oldRoot, recovery, previous, api => stock(api, 7, 1));
+  await runServer(oldRoot, recovery, previous, 'rollback');
   console.log(previous.tag, 'verified rollback from original backup');
 } finally {
   rmSync(root, { recursive: true, force: true });

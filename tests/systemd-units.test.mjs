@@ -100,6 +100,11 @@ test('systemd installer isolates configurable instances', () => {
   for (const option of ['--app-dir', '--data-dir', '--env-file', '--backup-dir', '--service-name', '--port', '--lock-file', '--update-script']) {
     assert.match(install, new RegExp(option.replaceAll('-', '\\-')));
   }
+  const backupDefault = 'BACKUP_DIR="${BACKUP_DIR:-$DATA_DIR/backups}"';
+  for (const script of [install, entrypoint]) {
+    assert.ok(script.indexOf(backupDefault) > script.indexOf('--data-dir=*)'));
+    assert.doesNotMatch(script, /BACKUP_DIR=.*:-\/var\/lib\/openlabstock\/backups/);
+  }
   assert.match(install, /BACKUP_SERVICE_NAME="\$\{SERVICE_NAME\}-backup"/);
   assert.match(install, /OPENLABSTOCK_LOCK_FILE=\$LOCK_FILE/);
   assert.match(entrypoint, /export OPENLABSTOCK_UPDATE_SCRIPT="\$UPDATE_SCRIPT"/);

@@ -22,6 +22,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Install pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -52,6 +53,20 @@ jobs:
             echo "::error::Verification exit: $verify_status; Chromium setup exit: $browser_status"
             exit 1
           fi
+
+      - name: Exercise native deployment changes on a fresh VM
+        if: github.event_name != 'push'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- \
+              deploy/systemd deploy/openlabstock.sh deploy/openlabstock.service tests/systemd-smoke.mjs scripts/upgrade-scenario.mjs \
+              .github/workflows/quality.yml .github/workflows/release.yml; then
+            exit 0
+          fi
+          pnpm run release
+          node tests/systemd-smoke.mjs
 
       - name: Run browser smoke tests
         env:
