@@ -80,6 +80,11 @@ jobs:
       - name: Run browser smoke tests
         run: pnpm run test:e2e
 
+      - name: Exercise native installation, upgrade and rollback
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: node tests/systemd-smoke.mjs
+
       - name: Stage tested production archive
         shell: bash
         env:
