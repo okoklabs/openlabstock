@@ -1898,7 +1898,7 @@ async function handleWarehouseSettings(request, response) {
         requirePairingOwner(write);
         if (warehouseSyncConfig) throw Object.assign(new Error('此电脑已连接服务器。'), { statusCode: 409 });
         bindWarehouseSync(write, config);
-        write.warehouseSync.initialize(revision, baseline, setupOwner ? actor.id : null, initialPassword, pairingMode);
+        write.warehouseSync.initialize(revision, baseline, setupOwner ? actor.id : null, initialPassword, pairingMode, remote.materialLabels);
         write.warehouseSync.saveSettings(config);
         write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: readInventoryUnitSync(inventoryUnitSync) });
         write.warehouseSync.markSyncSuccess(new Date().toISOString());
@@ -1963,7 +1963,7 @@ async function handleWarehouseSettings(request, response) {
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
   const reviewHistory = action === 'test' && !current && input.reviewHistory === true;
-  let { baseline, revision, reviewVersion, inventoryUnitSync, historyProof, historyIndex, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
+  let { baseline, revision, reviewVersion, inventoryUnitSync, materialLabels, historyProof, historyIndex, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
     initialize: !current, afterOperation, history: !current && !view.warehouseSync.canInitialize(),
     reviewHistory,
   });
@@ -1980,7 +1980,7 @@ async function handleWarehouseSettings(request, response) {
       members: snapshot.baseline.members.length, transactions: snapshot.history.transactions.length,
       events: snapshot.history.inventory_events.length };
   }
-  const fingerprint = createHash('sha256').update(JSON.stringify([code, revision, plan, historyProof, inventoryUnitSync])).digest('hex');
+  const fingerprint = createHash('sha256').update(JSON.stringify([code, revision, plan, historyProof, inventoryUnitSync, materialLabels])).digest('hex');
   const supported = readInventoryUnitSync(inventoryUnitSync);
   if (action === 'test') {
     if (current) {
@@ -2020,12 +2020,12 @@ async function handleWarehouseSettings(request, response) {
   });
   delete config.migrationTicket;
   if (plan.mode === 'migrate') {
-    ({ baseline, revision, reviewVersion, inventoryUnitSync, historyProof, migrationReceipt } =
+    ({ baseline, revision, reviewVersion, inventoryUnitSync, materialLabels, historyProof, migrationReceipt } =
       await checkWarehouseConnection(config, { initialize: true, history: true }));
     plan = view.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt);
     if (plan.mode !== 'adopt') return sendJson(response, 409, { error: '服务器已收到数据，请重新核对两端库存。' });
   }
-  const connection = pairing(config, { baseline, revision, reviewVersion, inventoryUnitSync }, null, plan.mode);
+  const connection = pairing(config, { baseline, revision, reviewVersion, inventoryUnitSync, materialLabels }, null, plan.mode);
   await withStorageMutation(async (write) => {
     checkPendingMerge();
     if (warehouseSyncConfig || write.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt).mode !== plan.mode) {

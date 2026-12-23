@@ -32,9 +32,9 @@ async function instance(t) {
       throw error;
     })).map(file => path.join(backupDir, file));
   }
-  const register = (quantity, type = 'in') => mutations.withStorageMutation(async view => {
+  const register = (quantity, type = 'in', materialName = '吸头') => mutations.withStorageMutation(async view => {
     const result = await executeQuantityRegistration({
-      input: { materialName: '吸头', unit: '盒', quantity, type, counterparty: '测试', note: '原始备注' },
+      input: { materialName, unit: '盒', quantity, type, counterparty: '测试', note: '原始备注' },
       repository: quantityRepository(view, view.writeStore), user: member, now: new Date(), createId: randomUUID,
     });
     assert.equal(result.ok, true, result.error);
@@ -48,8 +48,9 @@ async function instance(t) {
   };
 }
 
-async function setup(t) {
+async function setup(t, recordedOnly = false) {
   const from = await instance(t), to = await instance(t);
+  if (recordedOnly) for (const site of [from, to]) await site.register(7, 'in', '全部已登记');
   await to.register(7);
   await from.register(7);
   const first = await from.register(0.2);
@@ -115,6 +116,18 @@ test('两个独立 SQLite 实例只追加确认过的流水，备份完整，重
   } finally { audit.close(); }
 });
 
+test('某耗材所有流水均已登记时只接续旧码，不再计入库存', async t => {
+  const { from, to, commit, batch } = await setup(t, true);
+  const material = site => site.sync.readBaseline('', '', true).inventory.materials.find(item => item.name === '全部已登记');
+  const oldId = material(from).id;
+  const currentId = material(to).id;
+  assert.equal(batch.transactions.some(row => row.materialId === currentId), false);
+  assert.deepEqual(to.sync.materialLabels(), []);
+  await commit();
+  assert.equal(material(to).quantity, 7);
+  assert.equal(new Map(to.sync.materialLabels()).get(oldId), currentId);
+});
+
 test('第二笔、回执或审计写入中断时整批回滚', async t => {
   const { to, grant, commit } = await setup(t);
   const write = to.db.writeView.writeStore;
@@ -129,6 +142,7 @@ test('第二笔、回执或审计写入中断时整批回滚', async t => {
     assert.ok(written >= 1);
     assert.deepEqual(to.state(), [7, 1]);
     assert.equal(to.sync.mergeReceipt(grant.digest), null);
+    assert.deepEqual(to.sync.materialLabels(), []);
   }
   to.db.writeView.writeStore = write;
   const [a, b] = await Promise.all([commit(), commit()]);

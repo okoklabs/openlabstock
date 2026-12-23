@@ -203,6 +203,7 @@ export async function checkWarehouseConnection(config, { initialize = false, aft
   }
   const payload = await response.json().catch(() => null);
   if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
+    || (payload.materialLabels !== undefined && !Array.isArray(payload.materialLabels))
     || payload.afterOperation !== afterOperation || !payload.baseline
     || payload.revision !== hash(JSON.stringify([1, afterOperation, payload.baseline])).toString('hex')
     || (initialize && !validSetupBaseline(payload.baseline))) {
@@ -404,6 +405,12 @@ export function getWarehouseBaseline(view, config, query) {
   }
   const result = warehouseBaselineEnvelope(config, query, afterOperation,
     sync.readBaseline(config.deviceId, afterOperation, accounts), { inventoryUnitSync: true });
+  // Only reviewed merges create label bindings. Supply them on new pairing
+  // and recovery, not on every stock or directory refresh.
+  if (initialize) {
+    const labels = sync.materialLabels?.();
+    if (labels?.length) result.materialLabels = labels;
+  }
   // Read the receipt on the same synchronous pass as the first snapshot.
   // An older backup may still know the device but not the committed batch.
   if (initialize && query.has('mergeAttempt')) {

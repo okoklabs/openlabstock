@@ -91,16 +91,19 @@ export function prepareReviewedMerge(history, stamp, selection) {
   checkCoverage(history, checked.plan, confirmed);
   const selected = new Set(include);
   const transactions = [];
+  const labels = new Map();
   for (const [index, row] of rows.entries()) {
-    if (!selected.has(index)) continue;
     const target = checked.plan.targetFor(index);
     if (!target) throw stale();
+    // A duplicate movement is skipped, but its physical label still exists.
+    if (target.materialId !== row.material_id) labels.set(row.material_id, target.materialId);
+    if (!selected.has(index)) continue;
     transactions.push({ id: row.id, ...target, materialName: row.material_name, userName: row.user_name,
       groupName: row.group_name, type: row.type, quantity: row.quantity, unit: row.unit,
       occurredAt: row.occurred_at, counterparty: row.counterparty, note: row.note });
   }
   transactions.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
-  const batch = { scope: history.scope, stamp, target: version(history.baseline, history.proof), transactions };
+  const batch = { scope: history.scope, stamp, target: version(history.baseline, history.proof), transactions, labels: [...labels] };
   return { batch, digest: digest(batch), source: checked.source.version };
 }
 
@@ -123,7 +126,8 @@ const transactionKeys = ['id', 'materialId', 'userId', 'groupId', 'materialName'
 
 function validateBatch(batch) {
   if (!batch || typeof batch.scope !== 'string' || !batch.scope || !isProof(batch.stamp)
-      || !isProof(batch.target) || Object.keys(batch).length !== 4 || !Array.isArray(batch.transactions)
+      || !isProof(batch.target) || Object.keys(batch).length !== 5 || !Array.isArray(batch.transactions)
+      || !Array.isArray(batch.labels) || batch.labels.length > historyReviewLimit
       || !batch.transactions.length || batch.transactions.length > historyReviewLimit) {
     throw failure(400, '合并清单不完整，请重新核对。');
   }
@@ -173,7 +177,7 @@ export function inspectReviewedMerge(view, batch) {
     return { ...row, targetMaterial: material.name, targetMember: view.readActiveUser(row.userId).name,
       before: before.quantity, after: material.quantity };
   });
-  return { digest: digest(batch), rows };
+  return { digest: digest(batch), rows, labels: view.warehouseSync.inspectLabels(batch.labels) };
 }
 
 export async function commitReviewedMerge(input, { mutations, getStorage, authorize, backupDir }) {
@@ -188,6 +192,7 @@ export async function commitReviewedMerge(input, { mutations, getStorage, author
     const existing = view.warehouseSync.mergeReceipt(id);
     if (existing) return existing;
     verifyTarget(view.warehouseSync, batch);
+    view.warehouseSync.inspectLabels(batch.labels);
     await backupForSync(storage, backupDir);
     backedUp = storage;
   });
@@ -201,7 +206,7 @@ export async function commitReviewedMerge(input, { mutations, getStorage, author
     const now = new Date();
     for (const row of batch.transactions) view.writeStore(planMovement(view, row, now));
     const receipt = { digest: id, count: batch.transactions.length, occurredAt: now.toISOString() };
-    view.writeStore({ operation: 'warehouseMergeReceipt', receipt });
+    view.writeStore({ operation: 'warehouseMergeReceipt', receipt, labels: batch.labels });
     view.writeStore({ operation: 'auditLog', log: {
       id: randomUUID(), actorUserId: owner.id, actorName: owner.name, actorRole: owner.role,
       action: 'warehouse.merge', targetType: 'warehouse_sync', targetId: id, requestId: randomUUID(),
@@ -236,7 +241,7 @@ export function sendReviewedMerge({ review, selection, session, confirmation, at
     const final = review.prepare(selection, session, { ...remote, sync });
     if (final.digest !== id) throw stale();
     const pending = { digest: id, count: batch.transactions.length, scope: batch.scope, ownerId: sync.ownerId() };
-    if (attempt) Object.assign(pending, { attempt, source: final.source });
+    if (attempt) Object.assign(pending, { attempt, source: final.source, labels: batch.labels });
     await transaction(view => view.writeStore({ operation: 'warehouseMergePending', pending }));
     const receipt = await confirmReceipt(transaction, pending, await send(batch), preparePairing);
     review.clear();

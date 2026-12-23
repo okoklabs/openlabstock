@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { warehouseCatalog, warehouseMembers } from './src/storage/warehouse-catalog.mjs';
+import { checkMaterialLabels, readMaterialLabels } from './src/storage/material-labels.mjs';
 import { migrateWarehouseSync, warehouseSyncReader, warehouseSyncWriter } from './src/storage/warehouse-sync.mjs';
 
 const DATABASE_FILE = 'labstock.sqlite';
@@ -1394,6 +1395,11 @@ function readStoreSnapshot(database, options = {}) {
       const userId = scope(store.users);
       store.transactions = queryTransactions(database, { userId, limit });
       snapshot.history = readBootstrapHistory(database);
+      const labels = readMaterialLabels(database);
+      if (labels.length) {
+        const materials = new Map(store.materials.map(item => [item.id, item]));
+        for (const [label, id] of labels) (materials.get(id).previousLabels ??= []).push(label);
+      }
     }
     return snapshot;
   });
@@ -2052,6 +2058,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
         }
         if (command.operation === 'warehouseMergeReceipt') {
           if (!writeTransactionActive) throw new Error('Warehouse merge requires an active write transaction');
+          checkMaterialLabels(writeDatabase, command.labels, { merging: true, save: true });
           writeDatabase.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(
             'warehouse_merge_receipt:' + command.receipt.digest, JSON.stringify(command.receipt));
           transactionSnapshot = null;

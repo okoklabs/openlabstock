@@ -1222,9 +1222,10 @@ async function mergeOverHttp(t, interrupt) {
       const response = await forward();
       const result = await response.text();
       if (action === 'commit' && interruption === 'after' && response.ok) return outgoing.destroy();
-      if (interruption === 'missing-proof' && incoming.url.includes('mergeAttempt=')) {
+      if (['missing-proof', 'missing-label'].includes(interruption) && incoming.url.includes('mergeAttempt=')) {
         const snapshot = JSON.parse(result);
-        delete snapshot.merge;
+        if (interruption === 'missing-proof') delete snapshot.merge;
+        else delete snapshot.materialLabels;
         return outgoing.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(snapshot));
       }
       outgoing.writeHead(response.status, { 'Content-Type': 'application/json' }).end(result);
@@ -1258,6 +1259,8 @@ async function mergeOverHttp(t, interrupt) {
     }
     await call(url, { materialId: material.id, type: 'in', quantity: url === local ? 6 : 7, counterparty: '测试' }, 201, '/api/transactions');
   }
+  const oldId = (await call(local, null, 200, '/api/bootstrap')).materials[0].id;
+  const currentId = (await call(remote, null, 200, '/api/bootstrap')).materials[0].id;
   const { code } = await call(remote, { action: 'pairing-code', origin });
   const stock = async url => {
     const data = await call(url, null, 200, '/api/bootstrap');
@@ -1282,6 +1285,8 @@ async function mergeOverHttp(t, interrupt) {
     await call(local, submit, 409);
     assert.equal((await call(local)).pendingMerge, null);
     const inbox = (await call(remote, { action: 'merge-inbox' })).request;
+    assert.equal(inbox.labelTotal, 1);
+    assert.deepEqual(inbox.labels.map(row => [row.label, row.materialId, row.name]), [[oldId, currentId, '移液管']]);
     assert.deepEqual(inbox.rows.map(row => [row.before, row.after, row.targetMember]), [[7, 13, '测试登记员']]);
     assert.equal(inbox.digest, digest);
     assert.equal(inbox.key, undefined);
@@ -1305,6 +1310,7 @@ async function mergeOverHttp(t, interrupt) {
     const after = await call(local, null, 200, '/api/bootstrap');
     assert.deepEqual(after.transactions, original.transactions);
     const materialId = after.materials[0].id;
+    assert.deepEqual(after.materials[0].previousLabels, [oldId]);
     assert.notEqual(materialId, original.materials[0].id);
     assert.equal(materialId, (await call(remote, null, 200, '/api/bootstrap')).materials[0].id);
     assert.deepEqual(await stock(remote), [13, 2]);
@@ -1314,6 +1320,18 @@ async function mergeOverHttp(t, interrupt) {
     await call(local, { newPassword: 'offline-member-password' }, 200, '/api/users/' + member.id + '/reset-password');
     const operator = await login('admin', 'offline-member-password', local);
     await stopServer(receiver);
+    const kiosk = { cookie: '' };
+    const identity = await request('/api/warehouse/identify', { origin: local, session: kiosk, method: 'POST',
+      body: { username: 'admin', password: 'offline-member-password' } });
+    const scan = code => request('/api/warehouse/items?code=' + encodeURIComponent(code), {
+      origin: local, session: kiosk, requestHeaders: { 'X-Warehouse-Session': identity.payload.sessionId } });
+    assert.equal(identity.response.status, 200);
+    const scanned = await scan('https://old.example.test/?material=' + oldId.toUpperCase());
+    assert.equal(scanned.response.status, 200, JSON.stringify(scanned.payload));
+    assert.equal(scanned.payload.items[0].id, materialId);
+    assert.equal((await scan('https://old.example.test/?unit=' + oldId)).response.status, 404);
+    assert.equal((await scan(randomUUID())).response.status, 404);
+    assert.deepEqual(await stock(local), [13, 2]);
     const added = await request('/api/transactions', { origin: local, session: operator, method: 'POST',
       body: { materialId, type: 'out', quantity: 2, counterparty: '断网后领用' }, requestHeaders: { 'X-Request-Id': randomUUID() } });
     assert.equal(added.response.status, 201, JSON.stringify(added.payload));
@@ -1350,6 +1368,8 @@ async function mergeOverHttp(t, interrupt) {
   await call(local, { action: 'pair', code }, 409);
   interruption = 'missing-proof';
   await call(local, { action: 'merge-recover', code }, 409);
+  interruption = 'missing-label';
+  await call(local, { action: 'merge-recover', code }, 409);
   assert.deepEqual(await stock(local), [6, 1]);
   interruption = undefined;
   // Simulate a disk write failing on the final statement, after installing
@@ -1363,9 +1383,10 @@ async function mergeOverHttp(t, interrupt) {
     assert.equal((await call(local)).pendingMerge, second.confirmation);
     assert.deepEqual(await stock(local), [6, 1]);
     assert.equal(db.prepare("SELECT count(*) AS n FROM metadata WHERE key IN ('warehouse_sync_binding', 'warehouse_sync_settings')").get().n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM metadata WHERE key GLOB 'warehouse_material_label:*'").get().n, 0);
     db.exec('DROP TRIGGER fail_final_confirmation');
   } finally { db.close(); }
-  assert.deepEqual(actions, ['lookup', 'lookup']);
+  assert.deepEqual(actions, ['lookup', 'lookup', 'lookup']);
   actions.length = 0;
   const result = await call(local, { action: 'merge-recover', code });
   assert.equal(result.digest, second.confirmation);
@@ -1377,6 +1398,11 @@ async function mergeOverHttp(t, interrupt) {
   assert.equal((await call(local)).configured, true);
   assert.deepEqual(await stock(local), [13, 1]);
   await restart();
+  for (const url of [local, remote]) {
+    const [material] = (await call(url, null, 200, '/api/bootstrap')).materials;
+    assert.equal(material.id, currentId);
+    assert.deepEqual(material.previousLabels, [oldId]);
+  }
   assert.deepEqual(await stock(local), [13, 1]);
   assert.equal((await call(local)).configured, true);
 }

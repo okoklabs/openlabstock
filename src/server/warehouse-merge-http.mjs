@@ -71,9 +71,9 @@ export function createMergeTransport({ mutations, getStorage, getConfig, backupD
     checkScope(config, batch?.scope);
     if (current()) throw fail(409, '请先处理服务器上已有的合并请求。');
     const view = getStorage().readView;
-    const { digest, rows } = inspectReviewedMerge(view, batch);
+    const { digest, rows, labels } = inspectReviewedMerge(view, batch);
     const attempt = randomUUID(), key = randomUUID();
-    inbox = { attempt, key, config, digest, rows, batch, ownerId: view.warehouseSync.ownerId(),
+    inbox = { attempt, key, config, digest, rows, labels, batch, ownerId: view.warehouseSync.ownerId(),
       scope: batch.scope, expires: Date.now() + 600000 };
     expiry = setTimeout(clear, 600000);
     expiry.unref();
@@ -102,11 +102,12 @@ export function createMergeTransport({ mutations, getStorage, getConfig, backupD
   function inspect(input) {
     const item = current();
     if (!item) return { request: null };
-    const { attempt, digest, expires, rows, approved, scope } = item;
+    const { attempt, digest, expires, rows, labels, approved, scope } = item;
     const page = input.page ?? 1;
-    if (!Number.isSafeInteger(page) || page < 1 || (page - 1) * 20 >= rows.length
+    if (!Number.isSafeInteger(page) || page < 1 || (page - 1) * 20 >= Math.max(rows.length, labels.length)
         || (page > 1 && input.attempt !== attempt)) throw expired();
     return { request: { attempt, digest, scope, expires, approved: Boolean(approved),
+      labelTotal: labels.length, labels: labels.slice((page - 1) * 20, page * 20),
       total: rows.length, rows: rows.slice((page - 1) * 20, page * 20) } };
   }
 
@@ -174,7 +175,13 @@ export function createMergeTransport({ mutations, getStorage, getConfig, backupD
     async function preparePairing(pending, receipt) {
       const remote = await checkWarehouseConnection(config, { initialize: true, mergeAttempt: pending.attempt });
       const proof = remote.merge;
+      const labels = new Map();
+      for (const pair of remote.materialLabels ?? []) {
+        if (!Array.isArray(pair) || pair.length !== 2 || labels.has(pair[0])) throw expired();
+        labels.set(pair[0], pair[1]);
+      }
       if (proof?.attempt !== pending.attempt || proof.scope !== scope
+          || !pending.labels || pending.labels.some(([label, id]) => labels.get(label) !== id)
           || proof.receipt?.digest !== receipt.digest || proof.receipt.count !== receipt.count
           || proof.receipt.occurredAt !== receipt.occurredAt) {
         throw fail(409, '服务器库存与本次合并回执不符，已保留本机数据。');

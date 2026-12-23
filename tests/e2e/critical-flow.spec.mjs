@@ -906,6 +906,30 @@ test('键盘扫码重试与旧域名标签只定位，不提交库存', { tag: '
   expect((await readBootstrap(page)).transactionTotal).toBe(before.transactionTotal);
 });
 
+test('已核对的旧编号可扫码和直达，不改变库存', { tag: '@flow-hid' }, async ({ page }) => {
+  const oldId = '10189823-1b0f-4712-bb78-b1707215f552';
+  const login = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'student', password: 'demo123' } });
+  expect(login.ok()).toBeTruthy();
+  const before = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  const material = before.materials.find(row => row.trackingMode === 'quantity' && row.quantity > 0);
+  material.previousLabels = [oldId];
+  await page.route('**/api/bootstrap', route => route.fulfill({ json: before }));
+  await page.goto(`${baseUrl}/?material=${oldId}`);
+  const modal = page.locator('[data-modal="transaction"]');
+  await expect(modal).toHaveClass(/open/);
+  await expect(page.locator('#material-name')).toHaveValue(material.name);
+  await modal.getByRole('button', { name: '取消' }).click();
+  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  const code = page.getByLabel('耗材码或库存单元码');
+  await code.fill(`https://former-inventory.example.test/?material=${oldId.toUpperCase()}`);
+  await code.press('Enter');
+  await expect(modal).toHaveClass(/open/);
+  await expect(page.locator('#material-name')).toHaveValue(material.name);
+  const after = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(after.transactionTotal).toBe(before.transactionTotal);
+  expect(after.materials.find(row => row.id === material.id).quantity).toBe(material.quantity);
+});
+
 test('仓库同步区分断网、服务器连通和待管理员核对的登记', { tag: '@flow-sync' }, async ({ page }, testInfo) => {
   if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 1024, height: 600 });
   const owner = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'admin', password: 'admin123' } });

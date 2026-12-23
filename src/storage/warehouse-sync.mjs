@@ -6,6 +6,7 @@ import { inventoryTables, ledgerColumns } from '../../packages/contracts/src/war
 import { historyEvidence, compareHistory } from '../../packages/contracts/src/warehouse/history.mjs';
 import { diffBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
 import { operationLines } from '../../packages/contracts/src/warehouse/sync.mjs';
+import { checkMaterialLabels, readMaterialLabels } from './material-labels.mjs';
 
 // Proof of a common backup, not a substitute for matching the live inventory.
 const historyReader = database => table =>
@@ -326,6 +327,8 @@ export function warehouseSyncReader(database) {
     directoryRevision: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_directory_revision'").get()?.value ?? '',
     needsMemberDirectoryRefresh: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_member_directory'").get()?.value !== '1',
     readBaseline: (deviceId, afterOperation, includeAccounts) => readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts),
+    materialLabels: () => readMaterialLabels(database),
+    inspectLabels: labels => checkMaterialLabels(database, labels, { merging: true }),
     binding: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_binding'").get()?.value,
     settings: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_settings'").get()?.value,
     canInitialize: () => Boolean(database.prepare(`SELECT
@@ -395,9 +398,10 @@ export function warehouseSyncWriter(database, clearSnapshot) {
     },
     bind: (binding) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_binding', ?)").run(binding),
     saveSettings: (config) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_settings', ?)").run(JSON.stringify(config)),
-    initialize(revision, baseline, localOwner, password, mode) {
+    initialize(revision, baseline, localOwner, password, mode, labels = []) {
       if (mode === 'adopt') applyWarehouseDirectory(database, baseline, {});
       if (localOwner || mode === 'merge') applyWarehouseBaseline(database, baseline, { initializingOwner: localOwner, initialPassword: password });
+      checkMaterialLabels(database, labels, { save: true });
       const save = database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
       save.run('warehouse_sync_baseline', revision);
       if (localOwner) save.run('warehouse_sync_local_owner', localOwner);

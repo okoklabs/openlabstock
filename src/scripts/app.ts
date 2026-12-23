@@ -54,7 +54,7 @@ type UserRole = 'admin' | 'inventory' | 'member';
 type User = { id: string; username: string; name: string; note: string; role: UserRole; groupId: string; tagIds: string[]; active: boolean; lastLoginAt: string | null; isOwner: boolean; accountManagedBy?: 'fine' };
 type DirectoryUser = { id: string; name: string; note: string; role: UserRole; groupId: string; tagIds: string[]; isOwner: boolean };
 type TrackingMode = 'quantity' | 'stateful' | 'tracked';
-type Material = { id: string; name: string; category: string; quantity: number; availableQuantity: number; safetyStock: number; expiryWarningDays: number; unit: string; spec: string; trackingMode: TrackingMode; positionCodeHelp: string; usageContextHelp: string; active: boolean; updatedAt: string };
+type Material = { id: string; previousLabels?: string[]; name: string; category: string; quantity: number; availableQuantity: number; safetyStock: number; expiryWarningDays: number; unit: string; spec: string; trackingMode: TrackingMode; positionCodeHelp: string; usageContextHelp: string; active: boolean; updatedAt: string };
 type InventoryStatus = { id: string; materialId: string; code: string; name: string; usable: boolean; terminal: boolean; active: boolean; sortOrder: number; quantity?: number };
 type ExpiryInfo = { status: 'none' | 'normal' | 'expiring' | 'expired'; daysRemaining: number | null; expiryDate: string };
 type ExpiryAlert = { materialId: string; materialName: string; inventoryUnitId: string; inventoryUnitLabel: string; expiryDate: string; status: 'expiring' | 'expired'; daysRemaining: number; quantity: number; unit: string };
@@ -1872,6 +1872,12 @@ function openTransactionForMaterial(material: Material, type: 'in' | 'out', pres
   if (!mobileDrawerMedia.matches) requestAnimationFrame(() => $<HTMLInputElement>('#material-quantity')?.focus());
 }
 
+function materialForLabel(materials: Material[], id: string) {
+  const label = id.toLowerCase();
+  return materials.find(item => item.id === id || item.id === label)
+    ?? materials.find(item => item.previousLabels?.includes(label));
+}
+
 async function acceptScannedText(value: string, source: 'code' | 'image' = 'image') {
   if (!state || scannerResultHandled) return;
   const target = inventoryTargetFromQrText(value);
@@ -1889,8 +1895,7 @@ async function acceptScannedText(value: string, source: 'code' | 'image' = 'imag
     if (!isTeamWorkspace) toast('已定位库存单元，请确认明细后登记');
     return;
   }
-  const materialId = target.id;
-  const material = state.materials.find((candidate) => candidate.id === materialId);
+  const material = materialForLabel(state.materials, target.id);
   if (!material) {
     setScannerStatus('该二维码对应的耗材不在当前系统中，可能来自其他实验室或已被永久删除。', true);
     return;
@@ -2507,12 +2512,12 @@ function consumeInventoryLink() {
     toast('二维码中的耗材编号无效');
     return;
   }
-  const material = state.materials.find((candidate) => candidate.id === materialId);
+  const material = materialForLabel(state.materials, materialId);
   if (!material) {
     toast('二维码对应的耗材不存在，可能已被删除');
     return;
   }
-  if (material.active) scannedInventoryLink = { parameter: 'material', id: materialId };
+  if (material.active) scannedInventoryLink = { parameter: 'material', id: material.id };
   openTransactionForMaterial(material, 'out');
 }
 

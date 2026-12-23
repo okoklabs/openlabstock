@@ -1,4 +1,5 @@
 import { inventoryUnitDisplayLabel, statusesForMaterial } from '../../packages/core/src/domain/inventory/detail.mjs';
+import { resolveMaterialLabel } from './material-labels.mjs';
 
 export function warehouseMembers(db) {
   return db.prepare(`SELECT u.id, u.username, u.name, u.role, c.user_id IS NOT NULL AS cardBound
@@ -13,6 +14,7 @@ export function warehouseCatalog(db, { target, query, userId, quantityOnly }) {
   const limit = 30;
   let tracked = false;
   if (target?.type === 'unit' && quantityOnly) return { unsupported: true };
+  if (target?.type === 'material') target = { ...target, id: resolveMaterialLabel(db, target.id) };
   if (target?.type !== 'unit') {
     const sql = 'SELECT id, name, spec, unit, quantity, tracking_mode FROM materials WHERE active = 1';
     const rows = target ? db.prepare(sql + ' AND id = ?').iterate(target.id)
