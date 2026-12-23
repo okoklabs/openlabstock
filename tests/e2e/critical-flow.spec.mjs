@@ -720,7 +720,9 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await expect(page.locator('body')).not.toContainText(reason);
 
   let connection = 'unauthorized';
+  let localFailure = false;
   await page.route('**/api/warehouse-sync/settings', (route) => {
+    if (localFailure) return route.abort();
     if (route.request().method() === 'POST') {
       expect(route.request().postDataJSON()).toEqual({ action: 'test' });
       connection = 'serverBusy';
@@ -729,20 +731,28 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
     return route.fulfill({ json: { ...status, connection, retryInSeconds: connection === 'serverBusy' ? 18 : null,
       mode: 'terminal', configured: true, canInitialize: false, origin: 'https://inventory.example.org' } });
   });
+  await page.clock.install();
   await page.goto(baseUrl);
   const panel = await openWarehouseSync(page, testInfo);
+  await expect(panel).toContainText('服务器拒绝连接，已暂停');
+  localFailure = true;
+  await page.clock.fastForward(5100);
+  await expect(panel).toContainText('无法读取本机同步状态');
+  localFailure = false;
+  await page.clock.fastForward(5100);
   await expect(panel).toContainText('服务器拒绝连接，已暂停');
   await expect(panel).toContainText('核对登记机配对信息');
   await expect(panel).toContainText('其他耗材可继续同步');
   await expect(panel).toContainText('只同步按总数量登记的耗材');
   await panel.screenshot({ path: testInfo.outputPath('sync-paused.png') });
   await panel.getByRole('button', { name: '测试连接' }).click();
+  await page.clock.fastForward(2100);
   await expect(panel).toContainText('约 18 秒后自动重试连接');
   await expect(panel).toContainText('请先核对未同步的登记');
   await expect(panel).toContainText('服务器暂时不可用 · 待同步 1 笔 · 需管理员核对 1 笔');
   expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy();
   await panel.getByRole('link', { name: '核对未同步的登记' }).click();
-  await expect(page.locator('#sync-review-summary')).toHaveText('服务器暂时不可用 · 待同步 1 笔 · 需管理员核对 1 笔 · 已同步到服务器 1 笔');
+  await expect(page.locator('#sync-review-summary span')).toHaveText(['服务器暂时不可用', '待同步 1 笔', '需管理员核对 1 笔', '已同步到服务器 1 笔']);
   await expect(page.locator('#sync-review-advice')).toContainText('约 90 秒后自动重试连接');
   const details = page.locator('#sync-conflict');
   await expect(details).toContainText('这笔登记未同步，没有改动服务器库存。');
@@ -789,6 +799,97 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   await expect(page.locator('#sync-last-success')).toContainText('等待服务器确认');
   await expect(page.locator('#sync-review-advice')).toBeHidden();
   expect(submitted).toEqual([{ action: 'reduce', quantity: 0.0002, note: '实物领用 0.0002 升', operationId, attempt: 0 }]);
+});
+
+test('同步详情在本机中断后恢复同一笔草稿，管理员退出后清空明细', { tag: '@flow-sync' }, async ({ page }, testInfo) => {
+  await page.clock.install();
+  let mode = 'online';
+  let reads = 0;
+  let writes = 0;
+  let overview = 0;
+  const blocked = { operationId: 'operation-1', attempt: 0, occurredAt: '2026-12-09T09:00:00Z',
+    direction: 'out', itemCount: 1, reason: '库存不足', canReduce: true, canVoid: true,
+    lines: [{ name: '一次性移液管', quantity: 4, unit: '支', balance: 2 }] };
+  await page.route('**/api/warehouse/status', route => { overview++; return route.abort(); });
+  await page.route('**/api/warehouse/sync-retry', route => { writes++; return route.abort(); });
+  await page.route('**/api/warehouse/sync-status', async route => {
+    reads++;
+    if (mode === 'down') return route.abort();
+    if (mode === 'expired') return route.fulfill({ status: 403, json: { error: '请重新登录' } });
+    return route.fulfill({ json: { enabled: true, connection: mode, warehouseId: 'warehouse-a', deviceId: 'terminal-a',
+      pending: 2, conflict: 1, applied: 6, blocked } });
+  });
+  await page.goto(`${baseUrl}/warehouse/?sync=1`);
+  const summary = page.locator('#sync-review-summary');
+  const note = page.getByLabel('核对说明');
+  await expect(summary).toContainText('服务器已连接');
+  await expect(page.locator('#sync-indicator')).toBeHidden();
+  expect(overview).toBe(0);
+  await note.fill('现场核对中');
+  mode = 'down';
+  await page.clock.fastForward(5100);
+  await expect(summary).toContainText('无法读取本机同步状态');
+  await expect(page.locator('#sync-conflict')).toBeHidden();
+  await expect(page.locator('#sync-device-details')).toBeHidden();
+  await expect(page.locator('body')).not.toContainText('服务器已连接');
+  mode = 'unauthorized';
+  await page.clock.fastForward(5100);
+  await expect(summary).toContainText('服务器拒绝连接');
+  await expect(page.locator('#sync-review-advice')).toContainText('返回工作台');
+  await expect(note).toHaveValue('现场核对中');
+  await expect(note).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await page.screenshot({ path: testInfo.outputPath('review-recovered.png'), fullPage: true });
+  blocked.attempt++;
+  await page.clock.fastForward(5100);
+  await expect(note).toHaveValue('');
+  await note.fill('新尝试');
+  mode = 'expired';
+  await page.clock.fastForward(5100);
+  await expect(summary).toContainText('管理员账号登录');
+  await expect(page.locator('#sync-retry-note')).toHaveValue('');
+  await expect(page.locator('#sync-conflict-details')).toBeEmpty();
+  await expect(page.locator('#sync-device-identifiers')).toBeEmpty();
+  const atLogout = reads;
+  await page.clock.fastForward(15000);
+  expect(reads).toBe(atLogout);
+  expect(writes).toBe(0);
+});
+
+test('同步详情忽略提交前的慢响应，丢失确认时只查状态不重发', { tag: '@flow-sync' }, async ({ page }) => {
+  await page.clock.install();
+  const blocked = { operationId: 'slow-review', direction: 'out', occurredAt: '2026-12-09T09:00:00Z',
+    reason: '库存不足', itemCount: 1, lines: [{ name: '移液管', quantity: 4, unit: '支' }] };
+  let reads = 0;
+  let writes = 0;
+  let delayed;
+  await page.route('**/api/warehouse/sync-status', route => {
+    reads++;
+    if (reads === 2) { delayed = route; return; }
+    return route.fulfill({ json: { enabled: true, connection: 'online',
+      ...(writes ? { applied: 1 } : { conflict: 1, blocked }) } });
+  });
+  await page.route('**/api/warehouse/sync-retry', route => {
+    writes++;
+    return route.abort();
+  });
+  await page.goto(`${baseUrl}/warehouse/?sync=1`);
+  await page.getByLabel('核对说明').fill('已按实物核对');
+  await page.clock.fastForward(5100);
+  await expect.poll(() => Boolean(delayed)).toBe(true);
+  await page.clock.fastForward(5100);
+  expect(reads).toBe(2);
+  await page.getByRole('button', { name: '重试原单' }).click();
+  await expect(page.locator('#notice')).toContainText('不要重复提交');
+  await expect(page.locator('#sync-conflict')).toBeHidden();
+  const response = page.waitForResponse('**/api/warehouse/sync-status');
+  await delayed.fulfill({ json: { enabled: true, connection: 'online', conflict: 1, blocked } });
+  await (await response).finished();
+  await expect(page.locator('#sync-review-summary')).toContainText('无法读取本机同步状态');
+  await page.clock.fastForward(5100);
+  await expect(page.locator('#sync-review-summary')).toContainText('已同步到服务器 1 笔');
+  await expect(page.locator('#sync-conflict')).toBeHidden();
+  expect(writes).toBe(1);
 });
 
 test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', { tag: '@flow-manual' }, async ({ page }, testInfo) => {
@@ -1179,7 +1280,7 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     await page.getByRole('button', { name: '核对清单' }).click();
     await page.getByLabel('去向', { exact: true }).fill('仓库扫码同步测试');
     await page.getByRole('button', { name: '确认出库' }).click();
-    await expect(page.locator('#notice')).toContainText('已保存在这台电脑，等待自动同步到服务器');
+    await expect(page.locator('#notice')).toContainText('已保存在这台电脑，等待服务器确认，无需重复登记');
     await expect.poll(status).toMatchObject({ pending: 1, applied: 0 });
     expect((await centerStock()).transactionTotal).toBe(before.transactionTotal);
 

@@ -14,7 +14,7 @@ import '../styles/warehouse.css';
     <header class="warehouse-header">
       <strong>OpenLabStock</strong>
       <div class="header-actions">
-        <span id="sync-indicator" class="sync-indicator" hidden></span>
+        <span id="sync-indicator" class="sync-indicator" role="status" hidden></span>
         <a id="sync-review-link" href="/warehouse/?sync=1" hidden>同步详情</a>
         <a href="/">返回工作台</a>
       </div>
@@ -130,7 +130,7 @@ import '../styles/warehouse.css';
 
       <section id="sync-review" aria-labelledby="sync-review-title" hidden>
         <div class="cart-heading"><h2 id="sync-review-title">登记同步</h2><a href="/warehouse/">返回登记终端</a></div>
-        <p id="sync-review-summary" role="status"></p>
+        <p id="sync-review-summary" role="status">正在读取本机同步状态…</p>
         <p id="sync-last-success" class="hint"></p>
         <p id="sync-review-advice" class="hint" hidden></p>
         <div id="sync-conflict" class="credential-section" hidden>
@@ -138,7 +138,7 @@ import '../styles/warehouse.css';
           <p>这笔登记未同步，没有改动服务器库存。</p>
           <p id="sync-conflict-reason"></p>
           <dl id="sync-conflict-details"></dl>
-          <p class="hint">原单已保存在本机。关联的登记会等待核对，其他耗材可继续同步。请在这里处理，不要重复登记。</p>
+          <p class="hint">原单已保存在本机。关联的登记会等待核对，连接正常时其他耗材可继续同步。请在这里处理，不要重复登记。</p>
           <form id="sync-retry-form">
             <div class="sync-review-fields">
               <label class="input-label">处理方式<select id="sync-review-action" aria-describedby="sync-retry-help"><option value="retry">重试原单</option><option value="reduce">减少登记数量</option><option value="void">作废整笔登记</option></select></label>
