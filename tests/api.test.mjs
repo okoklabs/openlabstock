@@ -1746,6 +1746,33 @@ test('版本 16 的耗材表会自动补齐独立临期提醒天数', async () =
   }
 });
 
+test('库存事件只返回限定条数，同秒记录排序稳定，搜索总数不受截断影响', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-event-page-'));
+  const origin = `http://127.0.0.1:${await freePort()}`;
+  const child = await startServer(origin, dir);
+  t.after(async () => {
+    await stopServer(child);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const session = await login('student', 'demo123', origin);
+  const db = new DatabaseSync(path.join(dir, 'labstock.sqlite'));
+  try {
+    db.exec(`WITH RECURSIVE series(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM series WHERE i<1200)
+      INSERT INTO inventory_events(id, material_id, material_name, inventory_unit_id, quantity,
+        event_type, user_id, user_name, note, occurred_at)
+      SELECT printf('entry-%04d',i), 'test-material', '耗材', 'batch-' || (i%2), 1,
+        'use', 'test-user', '成员', 'Échantillon %_', '2026-01-01T00:00:00.000Z' FROM series`);
+  } finally { db.close(); }
+  const get = async (suffix) => (await request('/api/inventory-events?materialId=test-material' + suffix, { session, origin })).payload;
+  const page = await get('&limit=9999');
+  assert.equal(page.total, 1200);
+  assert.equal(page.events.length, 500);
+  assert.equal(page.events[0].id, 'entry-1200');
+  const result = await get('&unitId=batch-1&limit=2&q=' + encodeURIComponent('éCHANTILLON %_'));
+  assert.equal(result.total, 600);
+  assert.deepEqual(result.events.map(({ id }) => id), ['entry-1199', 'entry-1197']);
+});
+
 test('库存活动服务端筛选和游标分页保持稳定顺序', async () => {
   const session = await login('student', 'demo123');
   const first = await request('/api/transactions?mode=page&pageSize=2', { session });
@@ -3072,6 +3099,16 @@ test('完整的耗材、权限和成员管理流程', async () => {
   const trackedEvents = await request(`/api/inventory-events?materialId=${trackedProbe.payload.material.id}`, { session: reenabledProbePeer });
   assert.equal(trackedEvents.response.status, 200);
   assert.ok(trackedEvents.payload.total >= 5);
+  const eventPath = `/api/inventory-events?materialId=${trackedProbe.payload.material.id}`;
+  const limitedEvents = await request(eventPath + '&limit=1', { session: reenabledProbePeer });
+  assert.deepEqual(limitedEvents.payload, { total: trackedEvents.payload.total, events: trackedEvents.payload.events.slice(0, 1) });
+  const disposal = trackedEvents.payload.events.find((event) => event.note === '损坏后处置');
+  const byUnit = eventPath + '&unitId=' + disposal.inventoryUnitId;
+  const sameUnit = trackedEvents.payload.events.filter((event) => event.inventoryUnitId === disposal.inventoryUnitId);
+  assert.deepEqual((await request(byUnit, { session: member })).payload, { events: sameUnit, total: sameUnit.length });
+  assert.deepEqual((await request(byUnit + '&q=损坏后处置', { session: member })).payload, { events: [disposal], total: 1 });
+  assert.deepEqual((await request(byUnit + '&q=%25_', { session: member })).payload, { events: [], total: 0 });
+  assert.deepEqual((await request(eventPath + '&unitId=' + randomUUID(), { session: member })).payload, { events: [], total: 0 });
   assert.ok(trackedEvents.payload.events.some((event) => event.eventType === 'dispose' && event.note === '损坏后处置' && event.fromPositionCode === '2-1'));
   assert.equal((await request(`/api/inventory-events/${trackedEvents.payload.events[0].id}`, { method: 'DELETE', session: inventoryAdmin })).response.status, 404);
   const mergedRecords = await request('/api/transactions?includeInventoryEvents=1', { session: member });

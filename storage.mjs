@@ -1047,19 +1047,50 @@ function queryTransactions(database, { userId = '', limit = -1 } = {}) {
   return (userId ? statement.all(userId, limit) : statement.all(limit)).map(transactionFromRow);
 }
 
-function queryInventoryEvents(database, { userId = '' } = {}) {
-  const where = userId ? 'WHERE user_id = ?' : '';
-  const statement = database.prepare(`
-    SELECT id, material_id, material_name, inventory_unit_id, inventory_unit_label, quantity, event_type,
+const inventoryEventColumns = `id, material_id, material_name, inventory_unit_id, inventory_unit_label, quantity, event_type,
       from_status_id, from_status_name, to_status_id, to_status_name,
       from_access_scope, from_owner_user_id, from_owner_name, from_position_code,
       to_access_scope, to_owner_user_id, to_owner_name, to_position_code,
-      user_id, user_name, group_id, group_name, counterparty, note, correction_of_id, occurred_at
+      user_id, user_name, group_id, group_name, counterparty, note, correction_of_id, occurred_at`;
+
+function queryInventoryEvents(database, { userId = '' } = {}) {
+  const where = userId ? 'WHERE user_id = ?' : '';
+  const statement = database.prepare(`
+    SELECT ${inventoryEventColumns}
     FROM inventory_events
     ${where}
     ORDER BY occurred_at DESC, id DESC
   `);
   return (userId ? statement.all(userId) : statement.all()).map(inventoryEventFromRow);
+}
+
+function queryInventoryEventPage(database, { materialId, unitId, query, limit }) {
+  const filters = [];
+  const args = [];
+  if (materialId) { filters.push('material_id = ?'); args.push(materialId); }
+  if (unitId) { filters.push('inventory_unit_id = ?'); args.push(unitId); }
+  const source = 'FROM inventory_events' + (filters.length ? ' WHERE ' + filters.join(' AND ') : '');
+  const ordered = source + ' ORDER BY occurred_at DESC, id DESC';
+  if (!query) {
+    // Count and page share a SQLite snapshot. The uncorrelated count runs once.
+    const rows = database.prepare(`SELECT ${inventoryEventColumns}, (SELECT COUNT(*) ${source}) AS total
+      ${ordered} LIMIT ?`).all(...args, ...args, limit);
+    return { events: rows.map(inventoryEventFromRow), total: rows[0]?.total ?? 0 };
+  }
+
+  // SQLite lower() only folds ASCII. Stream candidates to keep Unicode search
+  // and literal wildcard characters consistent with the workbench.
+  const events = [];
+  let total = 0;
+  for (const row of database.prepare(`SELECT ${inventoryEventColumns} ${ordered}`).iterate(...args)) {
+    const text = [row.material_name, row.inventory_unit_label, row.from_status_name, row.to_status_name,
+      row.from_position_code, row.to_position_code, row.from_owner_name, row.to_owner_name,
+      row.user_name, row.counterparty, row.note].join(' ');
+    if (!text.toLocaleLowerCase('zh-CN').includes(query)) continue;
+    if (events.length < limit) events.push(inventoryEventFromRow(row));
+    total += 1;
+  }
+  return { events, total };
 }
 
 function auditLogFromRow(row) {
@@ -1938,6 +1969,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       hasTransactionCorrection: (transactionId) => hasTransactionCorrection(readDatabase, transactionId),
       queryTransactions: (options) => queryTransactions(readDatabase, options),
       queryInventoryEvents: (options) => queryInventoryEvents(readDatabase, options),
+      queryInventoryEventPage: (options) => queryInventoryEventPage(readDatabase, options),
       queryRecordPage: (options) => queryRecordPage(readDatabase, options),
       queryAuditLogs: (options) => queryAuditLogs(readDatabase, options),
       queryStocktakes: () => queryStocktakes(readDatabase),
@@ -1972,6 +2004,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       hasTransactionCorrection: (transactionId) => hasTransactionCorrection(writeDatabase, transactionId),
       queryTransactions: (options) => queryTransactions(writeDatabase, options),
       queryInventoryEvents: (options) => queryInventoryEvents(writeDatabase, options),
+      queryInventoryEventPage: (options) => queryInventoryEventPage(writeDatabase, options),
       queryRecordPage: (options) => queryRecordPage(writeDatabase, options),
       queryAuditLogs: (options) => queryAuditLogs(writeDatabase, options),
       queryStocktakes: () => queryStocktakes(writeDatabase),
