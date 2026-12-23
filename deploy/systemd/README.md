@@ -25,6 +25,8 @@ sudo bash /tmp/openlabstock.sh update --release "$RELEASE" --mode systemd
 端口：127.0.0.1:4388
 ```
 
+未指定 `--backup-dir` 时，两个安装入口均以最终数据目录下的 `backups/` 为默认值。已有自定义实例升级前请核对环境文件中的 `BACKUP_DIR` 和更新入口中的 `OPENLABSTOCK_BACKUP_DIR` 是否属于该实例；安装器不会移动旧备份或重写已有配置。
+
 ## 同一 VPS 的多个独立实例
 
 成本敏感的试点可以在一台 VPS 上运行多个实例，但每个客户仍必须有独立的程序目录、SQLite 数据目录、备份目录、systemd 服务、端口、实例 ID 和环境文件。不要让多个服务共用 `labstock.sqlite`，也不要把多个客户放进同一个应用实例。

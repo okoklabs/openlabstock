@@ -208,7 +208,7 @@ if [[ "$MODE" == systemd ]]; then
   SERVICE_NAME="${SERVICE_NAME:-openlabstock}"
   DATA_DIR="${DATA_DIR:-/var/lib/openlabstock}"
   ENV_FILE="${ENV_FILE:-/etc/openlabstock/openlabstock.env}"
-  BACKUP_DIR="${BACKUP_DIR:-/var/lib/openlabstock/backups}"
+  BACKUP_DIR="${BACKUP_DIR:-$DATA_DIR/backups}"
   UPDATE_SCRIPT="${UPDATE_SCRIPT:-/usr/local/sbin/${SERVICE_NAME}-update}"
   PORT="${PORT:-4388}"
   LOCK_FILE="${LOCK_FILE:-/run/lock/${SERVICE_NAME}-update.lock}"

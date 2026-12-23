@@ -61,7 +61,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- \
-              deploy/systemd deploy/openlabstock.service tests/systemd-smoke.mjs scripts/upgrade-scenario.mjs \
+              deploy/systemd deploy/openlabstock.sh deploy/openlabstock.service tests/systemd-smoke.mjs scripts/upgrade-scenario.mjs \
               .github/workflows/quality.yml .github/workflows/release.yml; then
             exit 0
           fi

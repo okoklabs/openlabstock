@@ -9,7 +9,7 @@ APP_DIR="${OPENLABSTOCK_APP_DIR:-/opt/openlabstock}"
 DATA_DIR="${OPENLABSTOCK_DATA_DIR:-/var/lib/openlabstock}"
 ENV_FILE="${OPENLABSTOCK_ENV_FILE:-/etc/openlabstock/openlabstock.env}"
 SERVICE_NAME="${OPENLABSTOCK_SERVICE_NAME:-openlabstock}"
-BACKUP_DIR="${OPENLABSTOCK_BACKUP_DIR:-$DATA_DIR/backups}"
+BACKUP_DIR="${OPENLABSTOCK_BACKUP_DIR:-}"
 SYSTEM_USER="${OPENLABSTOCK_SYSTEM_USER:-openlabstock}"
 SYSTEM_GROUP="${OPENLABSTOCK_SYSTEM_GROUP:-openlabstock}"
 NODE_BIN="${OPENLABSTOCK_NODE_BIN:-$(command -v node || true)}"
@@ -100,6 +100,8 @@ while (($#)); do
   esac
 done
 
+# Resolve the default after --data-dir, regardless of option order.
+BACKUP_DIR="${BACKUP_DIR:-$DATA_DIR/backups}"
 [[ -n "$PACKAGE" && -f "$PACKAGE" ]] || die '请提供存在的 --package 生产包路径'
 [[ -n "$MANIFEST" && -f "$MANIFEST" ]] || die '请提供存在的 --manifest 清单路径'
 [[ "$SERVICE_NAME" =~ ^[A-Za-z0-9_.@-]+$ ]] || die '服务名包含不安全字符'
