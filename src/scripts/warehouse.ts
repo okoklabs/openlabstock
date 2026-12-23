@@ -617,6 +617,18 @@ button('save-badge').addEventListener('click', () => {
   }
 });
 
+async function exitWorkbench() {
+  try {
+    const response = await fetch('/api/logout', {
+      method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+    });
+    const result = response.ok ? await response.json() : null;
+    if (result?.ok !== true || result.revocationComplete === false) throw new Error('Logout was not confirmed');
+  } catch {
+    throw new RequestError('未能确认工作台已退出。请重试，成功前不要把电脑交给下一位。', 503);
+  }
+}
+
 handoffTerminal.addEventListener('click', () => {
   void run(async () => {
     hideBadge();
@@ -625,13 +637,7 @@ handoffTerminal.addEventListener('click', () => {
     const label = element('handoff-terminal-label');
     label.textContent = '正在退出…';
     try {
-      const response = await fetch('/api/logout', {
-        method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(12_000),
-      });
-      const result = response.ok ? await response.json() : null;
-      if (result?.ok !== true || result.revocationComplete === false) throw new Error('Logout was not confirmed');
-    } catch {
-      throw new RequestError('未能确认工作台已退出。请重试，成功前不要把电脑交给下一位。', 503);
+      await exitWorkbench();
     } finally {
       label.textContent = '退出并进入登记待机';
     }
@@ -958,8 +964,18 @@ onSubmit('sync-retry-form', async () => {
 });
 
 void run(async () => {
+  if (new URLSearchParams(location.search).has('handoff')) {
+    message('正在退出工作台，请稍候…');
+    await exitWorkbench();
+    history.replaceState(null, '', '/warehouse/');
+  }
   const status = await api<{ sync: SyncStatus }>('status');
   displaySync(status.sync);
+  if (status.sync.enabled) {
+    element('manual-login').querySelector('summary')!.textContent = '使用本机账号密码';
+    element('local-login-help').hidden = false;
+    form('login-form').querySelector('input[name="password"]')!.setAttribute('aria-describedby', 'local-login-help');
+  }
   const query = new URLSearchParams(location.search);
   if (query.has('mine')) {
     ownCredentials = true;

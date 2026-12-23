@@ -81,8 +81,8 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await demoApp?.stop(); });
 
-test('独立单机用下载的备份换电脑，核对账号、库存、流水和继续登记', { tag: '@flow-restore' }, async ({ page }, testInfo) => {
-  const portable = { NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1' };
+test('单机断外网手工出入库、盘点、导出并用下载的备份换电脑继续登记', { tag: '@flow-restore' }, async ({ page }, testInfo) => {
+  const portable = { NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local' };
   const oldPassword = 'warehouse-source-fixture-123';
   const newPassword = 'warehouse-target-fixture-456';
   const source = await startApp({ ...portable, INITIAL_ADMIN_PASSWORD: oldPassword });
@@ -116,14 +116,64 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     await page.locator('[data-login-form] button[type="submit"]').click();
     await expect(page.locator('body')).toHaveClass(/auth-ready/);
     expect((await login(source.url, oldPassword)).ok()).toBeTruthy();
-    const groupId = (await readBootstrap(page)).groups[0].id;
+    const { id: groupId, name: groupName } = (await readBootstrap(page)).groups[0];
     const member = await post(source.url, '/api/users', { name: '单机迁移测试成员', username: 'move_fixture', password: 'warehouse-member-fixture', role: 'member', groupId });
     expect(member.status()).toBe(201);
     const memberId = (await member.json()).user.id;
-    const stock = await post(source.url, '/api/transactions', { type: 'in', materialName: '迁移测试手套', quantity: 12, unit: '盒', category: '迁移验收' });
+    const materialName = '迁移测试手套';
+    const stock = await post(source.url, '/api/materials', { name: materialName, unit: '盒', category: '迁移验收' });
     expect(stock.status()).toBe(201);
     const materialId = (await stock.json()).material.id;
+    expect((await post(source.url, '/api/admin/startup', { page: 'warehouse' })).ok()).toBe(true);
+    await page.goto(source.url + '/launch');
+    for (const [direction, quantity, label, destination] of [['入库', 16, '来源', '本机供货'], ['出库', 3, '去向', '实验室']]) {
+      await page.getByText('使用账号密码', { exact: true }).click();
+      await page.getByLabel('账号', { exact: true }).fill('move_fixture');
+      await page.getByLabel('密码', { exact: true }).fill('warehouse-member-fixture');
+      await page.getByRole('button', { name: '开始登记' }).click();
+      await expect(page.locator('#member-name')).toHaveText('单机迁移测试成员');
+      await page.getByText(direction, { exact: true }).click();
+      await page.getByLabel('扫码或查找物品').fill(materialName);
+      await page.getByRole('button', { name: '查找' }).click();
+      await page.locator('#search-results button').first().click();
+      await page.getByLabel(materialName + '数量').fill(String(quantity));
+      await page.getByLabel(label, { exact: true }).fill(destination);
+      await page.getByRole('button', { name: '确认' + direction }).click();
+      await expect(page.locator('#notice')).toHaveText('1 项' + direction + '登记已保存在这台电脑。');
+      await expect(page.locator('#cart li')).toHaveCount(0);
+    }
+    expect((await login(source.url, oldPassword)).ok()).toBeTruthy();
+    const task = await post(source.url, '/api/stocktakes', { title: '迁移前盘点', materialId });
+    expect(task.status()).toBe(201);
+    const { stocktake } = await task.json();
+    expect(stocktake.items[0].expectedQuantity).toBe(13);
+    const stocktakePath = '/api/stocktakes/' + stocktake.id;
+    const count = await page.request.patch(source.url + stocktakePath + '/items/' + stocktake.items[0].id, {
+      headers: { Origin: source.url }, data: { countedQuantity: 12, reason: '盘亏一盒', resolutionNote: '已复核' },
+    });
+    expect(count.ok()).toBe(true);
+    expect((await post(source.url, stocktakePath + '/complete', {})).ok()).toBe(true);
+    await page.goto(source.url);
+    await expect(page.locator('body')).toHaveClass(/auth-ready/);
     const sourceData = await readBootstrap(page);
+    expect(sourceData.transactionTotal).toBe(3);
+    expect(sourceData.transactions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'in', quantity: 16, userId: memberId, sourceType: 'manual', groupId, groupName }),
+      expect.objectContaining({ type: 'out', quantity: 3, userId: memberId, sourceType: 'manual', groupId, groupName }),
+      expect.objectContaining({ type: 'out', quantity: 1, sourceType: 'inventory_adjustment' }),
+    ]));
+    const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
+    await page.locator(nav + ' [data-view-target="inventory"]').click();
+    await page.locator('[data-inventory-more]').click();
+    const exporting = page.waitForEvent('download');
+    await page.locator('[data-inventory-action="export"]').click();
+    const XLSX = await import('xlsx');
+    const workbook = XLSX.read(await readFile(await (await exporting).path()));
+    const rows = name => XLSX.utils.sheet_to_json(workbook.Sheets[name]);
+    expect(rows('可导入库存')).toEqual([expect.objectContaining({ 耗材名称: materialName, 当前库存: 12 })]);
+    expect(rows('分组耗材消耗')).toEqual([expect.objectContaining({
+      组织分组: groupName, 耗材名称: materialName, 累计出库: 3, 操作成员: '单机迁移测试成员',
+    })]);
 
     await selectSettingsCategory(await openSystemSettings(page, testInfo), 'data');
     await expect(page.getByLabel('OpenLabStock 备份文件')).toBeHidden();
@@ -135,7 +185,7 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     const sourceCookies = await page.context().cookies(source.url);
 
     await page.context().clearCookies();
-    target = await startApp({ ...portable, OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: newPassword });
+    target = await startApp({ ...portable, INITIAL_ADMIN_PASSWORD: newPassword });
     expect((await login(target.url, newPassword)).ok()).toBeTruthy();
     const snapshot = async () => {
       expect((await post(target.url, '/api/admin/backup-copy', { action: 'retry' })).ok()).toBeTruthy();
@@ -205,6 +255,9 @@ test('独立单机用下载的备份换电脑，核对账号、库存、流水�
     await expect(page.locator('body')).toHaveClass(/auth-ready/);
     expect(await snapshot()).not.toBe(previousDigest);
     const targetData = await readBootstrap(page);
+    expect(targetData.startupPage).toBe('workbench');
+    const restoredTask = await page.request.get(target.url + stocktakePath);
+    expect((await restoredTask.json()).stocktake.items[0]).toMatchObject({ countedQuantity: 12, expectedQuantity: 13 });
     expect(targetData.materials.find(({ id }) => id === materialId)).toMatchObject({ quantity: 12 });
     expect(targetData.transactions).toEqual(sourceData.transactions);
     expect(targetData.members.find(({ id }) => id === memberId)).toMatchObject({ name: '单机迁移测试成员', groupId });
@@ -269,8 +322,11 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
     expect((await post('/api/transactions', { type: 'in', materialId, quantity: 7, counterparty: '测试' })).status()).toBe(201);
     await page.goto(app.url);
     const panel = await openWarehouseSync(page, testInfo);
-    const schedule = panel.getByRole('button', { name: '下次启动使用联网账本' });
+    const schedule = panel.getByRole('button', { name: '准备连接服务器' });
+    await expect(panel.locator('[data-workspace-help]')).toContainText('不会上传、合并或覆盖');
     await schedule.click();
+    await expect(panel.locator('[data-workspace-help]')).toContainText('还未连接服务器');
+    await expect(panel.locator('[data-sync-connection]')).toBeHidden();
     await expect(panel.getByText(/仅关闭浏览器不会切换/)).toBeVisible();
     await expect(panel.getByRole('button', { name: '连接并初始化' })).toHaveCount(0);
     await panel.getByRole('button', { name: '取消切换' }).click();
@@ -303,6 +359,14 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
     await selectSettingsCategory(settings, 'maintenance');
     await expect(settings.locator('[data-maintenance-observed]')).toContainText('首次运行');
     await expect(settings.locator('.maintenance-status-warning')).toHaveCount(0);
+    const startup = settings.locator('[data-startup-page]');
+    await expect(startup).toContainText('启动页面：工作台');
+    await startup.getByRole('button', { name: '改为仓库登记' }).click();
+    await expect(startup).toContainText('启动页面：仓库登记');
+    await startup.getByRole('button', { name: '改为工作台' }).click();
+    await expect(startup).toContainText('启动页面：工作台');
+    await startup.getByRole('button', { name: '改为仓库登记' }).click();
+    await expect(startup).toContainText('启动页面：仓库登记');
     const check = settings.getByRole('button', { name: '检查更新' });
     const message = settings.locator('[data-update-message]');
     const download = settings.locator('[data-update-link]');
@@ -322,6 +386,17 @@ test('已有本机账本可安排联网工作区并取消，不覆盖已有登�
     await check.click();
     await expect(message).toContainText('当前没有更新');
     await expect(download).toBeHidden();
+    expect((await readBootstrap(page)).startupPage).toBe('warehouse');
+    await page.route('**/api/logout', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    await page.goto(app.url + '/launch');
+    await expect(page.locator('#notice')).toContainText('未能确认工作台已退出');
+    await expect(page.locator('#identify')).toBeHidden();
+    await page.reload();
+    await expect(page.locator('#identify')).toBeVisible();
+    await expect(page).toHaveURL(app.url + '/warehouse/');
+    expect((await page.request.get(app.url + '/api/bootstrap')).status()).toBe(401);
+    await page.getByRole('link', { name: '返回工作台' }).click();
+    await expect(page.locator('input[name="password"]').first()).toBeVisible();
   } finally { await app.stop(); }
 });
 
@@ -635,7 +710,7 @@ test('仓库同步区分断网、服务器连通和待管理员核对的登记',
   const panel = await openWarehouseSync(page, testInfo);
   await expect(panel).toContainText('服务器拒绝连接，已暂停');
   await expect(panel).toContainText('核对登记机配对信息');
-  await expect(panel).toContainText('处理后才会按顺序上传后续记录');
+  await expect(panel).toContainText('其他耗材可继续同步');
   await expect(panel).toContainText('只同步按总数量登记的耗材');
   await panel.screenshot({ path: testInfo.outputPath('sync-paused.png') });
   await panel.getByRole('button', { name: '测试连接' }).click();
@@ -1055,8 +1130,7 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     await page.context().route('**/*', (route) => new URL(route.request().url()).origin === terminal.url ? route.continue() : route.abort());
     const { show } = await installTestCamera(page);
     await page.goto(`${terminal.url}/warehouse/?setup=1`);
-    // Synced members receive a local-only username; search by their display name.
-    await selectWarehouseMember(page, user.name);
+    await selectWarehouseMember(page, user.username);
     const card = '00007326';
     await page.getByLabel('读取卡号').fill(card);
     await page.getByRole('button', { name: '保存绑定' }).click();
@@ -1065,6 +1139,10 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     await expect.poll(status, { timeout: 15_000 }).toMatchObject({ connection: 'unreachable', pending: 0 });
 
     await page.goto(`${terminal.url}/warehouse/`);
+    const manual = page.getByText('使用本机账号密码', { exact: true });
+    await manual.click();
+    await expect(page.locator('#local-login-help')).toContainText('不是服务器登录密码');
+    await manual.click();
     const badge = page.getByLabel('个人码或卡号');
     await badge.fill(card);
     await badge.press('Enter');
@@ -1240,6 +1318,11 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await expect(page.locator('#cart li')).toHaveCount(0);
 
   // Test password sign-in and manual checkout without a card or scanner.
+  const help = page.locator('#warehouse-recovery summary');
+  await help.click();
+  await expect(page.locator('#warehouse-recovery p').last()).toContainText('Reset Password.cmd');
+  await help.click();
+  await badge.focus();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: '识别成员' })).toBeFocused();
   await page.keyboard.press('Tab');

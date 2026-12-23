@@ -37,7 +37,7 @@ function Start-Portable {
         try {
             $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -NoProxy -OperationTimeoutSeconds 1 -ConnectionTimeoutSeconds 1
         } catch {}
-        if ($health.ok -and (Select-String -LiteralPath $stdout -SimpleMatch "$baseUrl/" -Quiet)) {
+        if ($health.ok -and (Select-String -LiteralPath $stdout -SimpleMatch "$baseUrl/launch" -Quiet)) {
             if ($health.build.appVersion -ne $releaseProvenance.appVersion -or $health.build.sourceCommit -ne $releaseProvenance.sourceCommit) {
                 throw 'Portable runtime build provenance does not match its embedded release metadata.'
             }
@@ -46,6 +46,13 @@ function Start-Portable {
         Start-Sleep -Milliseconds 200
     }
     throw 'Portable application did not start.'
+}
+
+function Assert-StartupPage([string]$Expected) {
+    $result = Invoke-WebRequest -Uri "$baseUrl/launch" -NoProxy
+    if ($result.BaseResponse.RequestMessage.RequestUri.PathAndQuery -ne $Expected) {
+        throw "The Windows launcher did not open $Expected."
+    }
 }
 
 function Stop-Portable {
@@ -95,11 +102,15 @@ try {
         type = 'in'; materialId = $material.id; quantity = 7; counterparty = 'Portable check supplier'
     } | Out-Null
     $defaultTerminal = Invoke-WebRequest -Uri "$baseUrl/warehouse/" -NoProxy -SkipHttpErrorCheck
-    if ($defaultTerminal.StatusCode -ne 200) { throw 'The default launch should make shared registration available from Settings.' }
+    if ($defaultTerminal.StatusCode -ne 200) { throw 'Shared registration should be available without pairing.' }
+    Assert-StartupPage '/'
+    Send-InventoryCommand -route 'admin/startup' -session $session -body @{ page = 'warehouse' } | Out-Null
+    Assert-StartupPage '/warehouse/?handoff=1'
     Send-InventoryCommand -route 'warehouse-sync/settings' -session $session -body @{ action = 'workspace'; next = 'connected' } | Out-Null
     Stop-Portable
     Start-Portable
     $connected = Open-AdminSession
+    Assert-StartupPage '/'
     $selection = Invoke-RestMethod -Uri "$baseUrl/api/warehouse-sync/settings" -NoProxy -WebSession $connected
     if ($selection.workspace.active -ne 'connected' -or !$selection.canInitialize) { throw 'Expected a separate empty connected workspace.' }
     Send-InventoryCommand -route 'warehouse-sync/settings' -session $connected -body @{ action = 'workspace'; next = 'local' } | Out-Null
@@ -141,6 +152,9 @@ try {
     Start-Portable
     $session = Open-AdminSession
     $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session
+    Assert-StartupPage '/warehouse/?handoff=1'
+    Send-InventoryCommand -route 'admin/startup' -session $session -body @{ page = 'workbench' } | Out-Null
+    Assert-StartupPage '/'
     if ($snapshot.transactionTotal -ne 2 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 5) {
         throw 'Portable database failed the restart check.'
     }
@@ -167,8 +181,8 @@ try {
     }
     $restoredIdentity = Send-InventoryCommand -route 'warehouse/identify' -session $session -body @{ code = $cardNumber }
     if (!$restoredIdentity.sessionId -or $restoredIdentity.name -ne $identity.name) { throw 'Portable backup did not restore the card binding.' }
-    $blocked = ('Y' | & $resetCommand 2>&1) -join [Environment]::NewLine
-    if ($LASTEXITCODE -eq 0 -or $blocked -notmatch '请先停止 OpenLabStock') { throw 'Recovery must refuse while the application is running.' }
+    $cancelRunning = ('N' | & $resetCommand 2>&1) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0 -or $cancelRunning -notmatch '已取消' -or $service.HasExited) { throw 'Cancelled recovery stopped a running application.' }
     for ($attempt = 0; $attempt -lt 50; $attempt++) {
         $status = Invoke-RestMethod -Uri "$baseUrl/api/admin/maintenance-status?scope=automatic-backup" -NoProxy -WebSession $session
         if (!$status.automaticBackup.running -and $status.automaticBackup.status -eq 'ok') { break }
@@ -199,9 +213,9 @@ try {
     Move-Item -LiteralPath $savedBackups -Destination $recoveryBackups
     Start-Portable
     $previousSession = Open-AdminSession
-    Stop-Portable
     $recovery = ('Y' | & $resetCommand 2>&1) -join [Environment]::NewLine
     $resetExit = $LASTEXITCODE
+    if (!$service.WaitForExit(5000) -or $service.ExitCode -ne 0 -or $recovery -notmatch '正在安全停止') { throw 'Recovery did not shut the application down cleanly.' }
     $temporaryPassword = [regex]::Match($recovery, '临时密码：([A-Za-z0-9]+)').Groups[1].Value
     if ($resetExit -ne 0 -or !$temporaryPassword -or $recovery -notmatch '登录账号：warehouse-admin') { throw 'Packaged password recovery did not produce credentials.' }
     $recoveryBackup = @(Get-ChildItem -LiteralPath $recoveryBackups -Filter '*.sqlite' -File)

@@ -6,6 +6,7 @@ export function createWarehouseScheduler({ upload, pull, canRun = () => true, no
   let failures = 0;
   let retryAt = 0;
   let pullAt = 0;
+  let directoryDue = 0;
   let generation = 0;
   let connection = 'checking';
 
@@ -18,7 +19,7 @@ export function createWarehouseScheduler({ upload, pull, canRun = () => true, no
   function resume() {
     generation++;
     connection = 'checking';
-    failures = retryAt = pullAt = 0;
+    failures = retryAt = pullAt = directoryDue = 0;
   }
 
   async function run(view, config, epoch) {
@@ -26,26 +27,28 @@ export function createWarehouseScheduler({ upload, pull, canRun = () => true, no
     let pending = false;
     let pullInterval = 5_000;
     try {
-      let head = view.warehouseSync.head();
+      let head = view.warehouseSync.head({ forUpload: true });
       pending = head?.state === 'pending';
-      if (!pending) {
-        if (now() < pullAt) return;
-        // A blocked queue cannot apply a snapshot. Keep checking connectivity,
-        // but reviewed uploads bypass this pull-only cooldown.
+      if (!pending || (directoryDue && now() >= directoryDue && view.warehouseSync.directoryRevision)) {
+        if (!pending && now() < pullAt) return;
+        // A blocked queue refreshes only members, never inventory balances.
         if (head?.state === 'conflict') pullInterval = 60_000;
+        if (pending) directoryDue = now() + 60_000;
         result = await pull(view, config, () => epoch === generation);
+        if (result === 'online' && epoch === generation) directoryDue = head ? now() + 60_000 : 0;
       } else {
         // Only advance after the previous receipt is committed locally. Bound each burst
         // so a long backlog cannot monopolize the receiver or delay maintenance.
         for (let sent = 1; sent <= maxUploadsPerTick; sent++) {
-          result = await upload(view, config);
+          result = await upload(view, config, head);
           if (epoch !== generation) return;
           if (result !== 'online') break;
           // A later failure in this burst starts a new streak.
           failures = retryAt = pullAt = 0;
+          if (!directoryDue) directoryDue = now() + 60_000;
           connection = 'online';
           if (sent === maxUploadsPerTick || !canRun()) break;
-          const next = view.warehouseSync.head();
+          const next = view.warehouseSync.head({ forUpload: true });
           if (next?.state !== 'pending' || next.operationId === head.operationId) break;
           head = next;
         }

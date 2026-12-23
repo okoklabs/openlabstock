@@ -81,7 +81,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = { startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -3318,7 +3318,7 @@ function renderFirstLedger(current: Bootstrap) {
   if (guide.hidden) return;
   const connected = current.firstLedger === 'connected';
   $('[data-ledger-intro]', guide)!.textContent = connected
-    ? '原本机账本已保留。请先连接服务器，再开始登记。'
+    ? '原有数据已保留在本机。请先连接服务器，再开始登记。'
     : '这台电脑上的账本还是空的。选择库存数据的来源。';
   $$('[data-first-inbound], [data-first-import], [data-first-restore]', guide).forEach((item) => { item.hidden = connected; });
 }
@@ -5269,17 +5269,24 @@ function ensureWarehouseSyncModal() {
     workspacePanel.hidden = !current;
     if (!current) return;
     const local = current.active === 'local';
-    const target = local ? '联网账本' : '原本机账本';
+    const firstConnection = local && !current.hasSecondary;
+    if (firstConnection && config.canInitialize && !current.next) {
+      workspacePanel.hidden = true;
+      return;
+    }
     const next = current.next ? null : local ? 'connected' : 'local';
     switchButton.disabled = !current.next && current.blocked;
-    switchButton.textContent = current.next ? '取消切换' : '下次启动使用' + target;
+    switchButton.textContent = current.next ? '取消切换' : !local ? '切回本机数据' :
+      firstConnection ? '准备连接服务器' : '打开服务器工作区';
     help.textContent = current.next
-      ? '下次启动将打开' + target + '。请从开始菜单停止 OpenLabStock，便携版请在运行窗口按 Ctrl+C，然后重新启动。仅关闭浏览器不会切换。'
-      : current.blocked ? '请先完成待上传和需核对的登记，再切换账本。'
+      ? (firstConnection ? '还未连接服务器。重启后设置本机密码，再到「仓库同步」粘贴配对码。' :
+        local ? '重启后打开服务器工作区。' : '重启后使用原来的本机数据和密码。') +
+        '请在开始菜单运行 Stop OpenLabStock，便携版在启动窗口按 Ctrl+C，然后重新打开软件。仅关闭浏览器不会切换。'
+      : current.blocked ? '请先完成待上传和需核对的登记，再切换数据。'
       : (current.cancelled ? '上次重启时仍有未同步登记，已取消切换。' : '') +
-        (local ? '当前是本机账本。联网账本单独保存，原数据不会上传或合并。' +
-          (current.hasSecondary ? '' : '首次打开需设置独立密码，再到这里粘贴配对码。')
-          : '当前是联网账本。切回本机不会删除此处的数据或配对信息。');
+        (firstConnection ? '本机已有数据。连接服务器将使用独立空间，不会上传、合并或覆盖原数据。需要重启软件，之后可随时切回。'
+          : local ? '服务器数据与本机数据分开保存。重启后可继续使用之前的服务器工作区。'
+          : '想继续使用原来的本机数据？重启切回后，这里的数据和配对信息仍会保留。');
     switchButton.onclick = async () => {
       const request = generation;
       switchButton.disabled = true;
@@ -5332,6 +5339,7 @@ function ensureWarehouseSyncModal() {
     intro.textContent = '';
     disclosure.hidden = true;
     explanation.hidden = true;
+    connection.hidden = false;
     connection.open = true;
     code.value = '';
     codeField.hidden = true;
@@ -5416,7 +5424,7 @@ function ensureWarehouseSyncModal() {
         const memberHelp = document.createElement('p');
         memberHelp.className = 'field-hint';
         memberHelp.dataset.syncMemberHelp = '';
-        memberHelp.textContent = '首次使用请到「成员管理」为同步来的成员设置本机密码，也可在共享登记中绑定个人码或校园卡。';
+        memberHelp.textContent = '成员资料由服务器更新。密码、个人码和校园卡仅在本机生效，请到「成员管理」设置。';
         instruction.after(memberHelp);
         function render(next: WarehouseSetupStatus) {
           renderWorkspace(next);
@@ -5465,21 +5473,25 @@ function ensureWarehouseSyncModal() {
         });
         return;
       } else {
-        heading.textContent = config.workspace?.active === 'connected' ? '联网账本' : '单机工作台';
+        heading.textContent = config.workspace?.active === 'connected' ? '等待连接服务器' : '单机工作台';
         intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。多人轮流操作时，可从侧栏进入「仓库登记」，手动输入或扫码。';
         disclosure.hidden = false;
         connection.open = showPairing;
         explanation.hidden = false;
         if (config.workspace?.active === 'connected') {
           connection.open = true;
-          intro.textContent = '此账本与原本机数据隔离。请先连接库存服务器，再开始登记。';
+          intro.textContent = '原有数据已保留。请粘贴服务器配对码，下载库存和成员后再开始登记。';
         }
         if (config.workspace?.next) {
-          explanation.textContent = '已安排切换，取消后可继续配置当前账本。';
+          connection.hidden = true;
+          heading.textContent = '请重启 OpenLabStock 完成切换';
+          intro.textContent = '当前仍在使用原来的数据，重启前可以取消。';
+          return;
         } else if (config.workspace?.active === 'connected' && !config.canInitialize) {
-          explanation.textContent = '联网账本已有本地数据，无法直接初始化。请先备份，原本机账本仍可切回。';
+          explanation.textContent = '此处已有登记数据，不能直接用服务器数据覆盖。请先备份，也可以切回本机数据。';
         } else if (!config.canInitialize) {
-          explanation.textContent = '这台电脑已有本机数据。仍可粘贴服务器配对码并测试连接；首次配对目前只支持空白登记机，不会合并或上传本机库存和流水。';
+          explanation.textContent = '这台电脑已有本机数据。粘贴配对码可测试连接，不会上传或覆盖数据。' +
+            (config.workspace ? '要正式连接，请使用下方按钮切换。' : '首次配对需要空白登记机。');
         } else {
           explanation.textContent = '如果库存服务器提供配对码，可用它初始化这台空白登记机。配对后会下载库存和成员，库存档案由服务器管理。';
         }
@@ -5824,6 +5836,18 @@ function formatAge(seconds: number | null) {
   return `${Math.floor(value / 86400)} 天前`;
 }
 
+function renderStartupPage(panel: HTMLElement) {
+  const row = $('[data-startup-page]', panel)!;
+  row.hidden = !state?.startupPage || !state.user.isOwner || isTeamWorkspace;
+  if (row.hidden) return;
+  const shared = state?.startupPage === 'warehouse';
+  $('[data-startup-current]', row)!.textContent = shared ? '启动页面：仓库登记' : '启动页面：工作台';
+  $('[data-startup-action]', row)!.textContent = shared ? '改为工作台' : '改为仓库登记';
+  $('[data-startup-note]', row)!.textContent = shared
+    ? '启动时退出当前浏览器的工作台账号。管理库存时，返回工作台重新登录。'
+    : '共用电脑可直接打开登记页。无需连接服务器，不会切换账本。';
+}
+
 function ensureMaintenanceStatusPanel() {
   const accountPanel = $('[data-settings-panel="account"]');
   if (!accountPanel || maintenanceStatusPanel) return;
@@ -5846,6 +5870,12 @@ function ensureMaintenanceStatusPanel() {
       <span class="field-hint" role="status" data-maintenance-observed>打开后读取状态</span>
       <button class="button" type="button" data-maintenance-refresh>刷新状态</button>
     </div>
+    <div class="maintenance-status-footer windows-update" data-startup-page hidden>
+      <div><strong data-startup-current aria-live="polite"></strong>
+        <p class="field-hint" data-startup-note></p>
+      </div>
+      <button class="button" type="button" data-startup-toggle><span data-startup-action></span></button>
+    </div>
     <div class="maintenance-status-footer windows-update" data-windows-update hidden>
       <div><strong>Windows 版更新</strong>
         <p class="field-hint" role="status" data-update-message>手动连接 GitHub 检查，不会自动安装。</p>
@@ -5856,6 +5886,31 @@ function ensureMaintenanceStatusPanel() {
   const sectionIcon = cloneButtonIcon('[data-open-settings]');
   if (sectionIcon) $('.settings-section-icon', maintenanceStatusPanel)?.append(sectionIcon);
   accountPanel.before(maintenanceStatusPanel);
+  const panel = maintenanceStatusPanel;
+  const startup = $<HTMLButtonElement>('[data-startup-toggle]', panel)!;
+  const startupIcon = cloneButtonIcon('[data-open-warehouse]');
+  if (startupIcon) startup.prepend(startupIcon);
+  startup.addEventListener('click', async () => {
+    if (!state?.startupPage || startup.disabled) return;
+    const owner = state.user.id;
+    const page = state.startupPage === 'warehouse' ? 'workbench' : 'warehouse';
+    startup.disabled = true;
+    $('[data-startup-action]', panel)!.textContent = '正在保存…';
+    try {
+      const result = await api<{ startupPage: typeof page }>('/api/admin/startup', {
+        method: 'POST', body: JSON.stringify({ page }),
+      });
+      if (state?.user.id === owner) {
+        state.startupPage = result.startupPage;
+        toast('已保存，下次打开 OpenLabStock 时生效');
+      }
+    } catch {
+      toast('无法确认启动页面，请刷新工作台后重试。');
+    } finally {
+      startup.disabled = false;
+      renderStartupPage(panel);
+    }
+  });
   const update = $<HTMLButtonElement>('[data-update-check]', maintenanceStatusPanel)!;
   const icon = cloneButtonIcon('[data-download-records]');
   if (icon) update.prepend(icon);
@@ -5889,6 +5944,7 @@ async function loadMaintenanceStatus(force = false) {
   const panel = maintenanceStatusPanel;
   if (!panel || !state || !canManageMembers(state.user)) return;
   $('[data-windows-update]', panel)!.hidden = !state.settings.workspaceLabel || isTeamWorkspace;
+  if (!$<HTMLButtonElement>('[data-startup-toggle]', panel)!.disabled) renderStartupPage(panel);
   const refresh = $<HTMLButtonElement>('[data-maintenance-refresh]', panel)!;
   if (refresh.disabled) return;
   const observed = $('[data-maintenance-observed]', panel)!;

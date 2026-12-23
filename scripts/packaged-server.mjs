@@ -28,10 +28,10 @@ export async function stopChild(child) {
   }
 }
 
-export function startPackagedServer({ temporaryRoot, port, dataDir, password, warehouse = false }) {
+export function startPackagedServer({ temporaryRoot, applicationRoot = temporaryRoot, port, dataDir, password, warehouse = false }) {
   let logs = '';
   const child = spawn(process.execPath, ['server.mjs'], {
-    cwd: temporaryRoot,
+    cwd: applicationRoot,
     env: {
       // Do not inherit host instance settings, credentials or Node preload options.
       NODE_ENV: 'production', HOST: '127.0.0.1', PORT: String(port), DATA_DIR: dataDir,

@@ -136,6 +136,14 @@ warehouseReceiverContract(test, async (t) => {
   assert.ok(member);
   return {
     pairing, member,
+    async updateMember({ name, active }) {
+      const statusChange = active !== undefined;
+      const body = statusChange ? { active } : { username: member.username, role: 'member', name, groupId: member.groupId };
+      const { response } = await request('/api/users/' + member.id + (statusChange ? '/status' : ''), {
+        origin, session, method: 'PATCH', body,
+      });
+      assert.equal(response.status, 200);
+    },
     async deviceRequest(pathname, { method, body, token = pairing.token }) {
       const { response, payload } = await request(pathname, { origin, method, body, requestHeaders: { Authorization: `Bearer ${token}` } });
       return { status: response.status, body: payload };
@@ -191,8 +199,8 @@ test('团队工作台在登录前后使用同一托管配置，只为授权接�
   }
 });
 
-async function runNodeScript(script, env = {}) {
-  const processHandle = spawn(process.execPath, [script], {
+async function runNodeScript(script, env = {}, args = []) {
+  const processHandle = spawn(process.execPath, [script, ...args], {
     cwd: rootDir,
     env: { ...process.env, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -935,7 +943,7 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal(mirrored.name, newMember.name);
     assert.equal(mirrored.groupId, newMember.groupId);
     assert.equal(mirrored.role, 'member');
-    assert.notEqual(mirrored.username, newMember.username);
+    assert.equal(mirrored.username, newMember.username);
     assert.equal((await send(terminalOrigin, {}, '/api/login', {
       username: mirrored.username, password: 'central-password-only',
     })).response.status, 401);
@@ -980,6 +988,30 @@ test('已有本机数据时可测试云端配对码，但初始化会安全拒�
     terminal = await openSlot('local');
     const centerOwner = await login('admin', 'admin123', centerOrigin);
     const terminalOwner = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, terminalOrigin);
+    const launch = async () => {
+      const result = await fetchForTest(terminalOrigin + '/launch', { redirect: 'manual' });
+      assert.equal(result.status, 303);
+      assert.equal(result.headers.get('cache-control'), 'no-store');
+      return result.headers.get('location');
+    };
+    const preference = (session, page, requestHeaders) => request('/api/admin/startup', {
+      origin: terminalOrigin, session, method: 'POST', body: { page }, requestHeaders,
+    });
+    assert.equal(await launch(), '/');
+    assert.equal((await preference(null, 'warehouse')).response.status, 403);
+    assert.equal((await preference(terminalOwner, 'warehouse', { 'X-Forwarded-Host': 'localhost' })).response.status, 404);
+    assert.equal((await preference(terminalOwner, 'https://example.org')).response.status, 400);
+    assert.equal((await preference(terminalOwner, 'warehouse')).response.status, 200);
+    assert.equal(await launch(), '/warehouse/?handoff=1');
+    assert.equal(workspace.status().next, null);
+    const group = await request('/api/groups', { origin: terminalOrigin, session: terminalOwner, method: 'POST',
+      body: { name: '本机登记组' } });
+    const member = await request('/api/users', { origin: terminalOrigin, session: terminalOwner, method: 'POST',
+      body: { username: 'operator', name: '登记成员', groupId: group.payload.group.id, role: 'member', password: 'test-operator' } });
+    assert.equal(member.response.status, 201);
+    const operator = await login('operator', 'test-operator', terminalOrigin);
+    assert.equal((await preference(operator, 'workbench')).response.status, 403);
+    assert.equal((await request('/api/bootstrap', { session: operator, origin: terminalOrigin })).payload.startupPage, undefined);
     const localMaterial = await request('/api/materials', {
       origin: terminalOrigin, session: terminalOwner, method: 'POST',
       body: { name: '本机测试耗材', category: '测试', unit: '盒', trackingMode: 'tracked' },
@@ -1025,21 +1057,28 @@ test('已有本机数据时可测试云端配对码，但初始化会安全拒�
       return login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, terminalOrigin);
     };
     const connected = await restart();
+    assert.equal(await launch(), '/', 'waiting for pairing takes priority over the startup preference');
     assert.equal((await request(settings, { origin: terminalOrigin, session: connected })).payload.canInitialize, true);
     const initialized = await request(settings, { origin: terminalOrigin, session: connected, method: 'POST',
       body: { action: 'pair', code: pairing.payload.code } });
     assert.equal(initialized.response.status, 200);
     const downloaded = (await request('/api/bootstrap', { origin: terminalOrigin, session: connected })).payload;
+    assert.equal(downloaded.startupPage, 'warehouse');
+    assert.equal(await launch(), '/warehouse/?handoff=1');
+    assert.equal((await preference(connected, 'workbench')).response.status, 200);
     assert.ok(downloaded.materials.length > 0);
     assert.ok(!downloaded.materials.some((m) => m.name === '本机测试耗材'));
     assert.equal((await switchSlot(connected, 'local')).response.status, 200);
     const restored = await restart();
+    assert.equal(await launch(), '/');
     const original = (await request('/api/bootstrap', { origin: terminalOrigin, session: restored })).payload;
     assert.deepEqual(original.materials, before.materials);
     assert.equal(original.transactionTotal, before.transactionTotal);
     assert.equal((await switchSlot(restored, 'connected')).response.status, 200);
     const reopened = await restart();
     assert.equal((await request(settings, { origin: terminalOrigin, session: reopened })).payload.configured, true);
+    await writeFile(path.join(terminalDir, 'startup.json'), '{broken');
+    assert.equal(await launch(), '/');
   } finally {
     await Promise.all([stopServer(center), stopServer(terminal)]);
     await Promise.all([centerDir, terminalDir].map((dir) => rm(dir, { recursive: true, force: true })));
@@ -1455,9 +1494,10 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal(voidOriginal.response.status, 201);
     const nextBatch = { ...batch(material(first, 1)), note: '作废后继续补传' };
     assert.equal((await putA(nextBatch)).response.status, 201);
-    await poll(() => status(terminalA, ownerA), (value) => value.blocked?.canVoid && value.pending === 1);
+    await poll(() => status(terminalA, ownerA), (value) => value.blocked?.canVoid && !value.pending && value.applied === queued + 5);
     const voidConflict = (await status(terminalA, ownerA)).blocked;
     const centerBeforeVoid = await movements(receiverA, centerA);
+    assert.equal(centerBeforeVoid.filter(record => record.note === nextBatch.note).length, 1);
     dropReviewReceipt = true;
     assert.equal((await retry(ownerA, { operationId: voidConflict.operationId, attempt: voidConflict.attempt,
       action: 'void', note: '实物未领用，作废原单' })).response.status, 200);
@@ -1467,7 +1507,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.ok(transmittedReviews.every((review) => !('localGroup' in review)));
     const knownCenterRecords = new Set(centerBeforeVoid.map((record) => record.id));
     assert.deepEqual((await movements(receiverA, centerA)).filter((record) => !knownCenterRecords.has(record.id))
-      .map((record) => [record.note, record.materialId, record.quantity]), [[nextBatch.note, first.id, 1]]);
+      .map((record) => [record.note, record.materialId, record.quantity]), []);
     assert.equal(await read(terminalA, ownerA, second), 3.0999);
     assert.equal(await read(receiverA, centerA, second), 0.0999);
     assert.equal(await read(receiverB, centerB, first), first.quantity - 2);
@@ -3444,7 +3484,16 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: { username: 'old_owner_admin', name: '不应创建', password: 'password8', role: 'admin' },
   })).response.status, 403);
 
-  const resetOwner = await runNodeScript('scripts/reset-owner-password.mjs', { DATA_DIR: dataDir });
+  const recovery = 'scripts/reset-owner-password.mjs';
+  const lookup = await runNodeScript(recovery, { DATA_DIR: dataDir }, ['--show-account']);
+  assert.equal(lookup.stdout.trim(), '登录账号：owner_successor');
+  const failedReset = await runNodeScript(recovery, { DATA_DIR: dataDir, BACKUP_DIR: dataDir + '/labstock.sqlite' });
+  assert.notEqual(failedReset.exitCode, 0);
+  assert.doesNotMatch(failedReset.stdout, /临时密码/);
+  assert.equal((await request('/api/bootstrap', { session: successorSession })).response.status, 200);
+  await login('owner_successor', 'ownerpass8');
+  const resetOwner = await runNodeScript(recovery, { DATA_DIR: dataDir });
+  assert.match(resetOwner.stdout, /SQLite integrity_check：ok/);
   assert.equal(resetOwner.exitCode, 0, resetOwner.stderr);
   const temporaryPassword = resetOwner.stdout.match(/临时密码：(\S+)/)?.[1];
   assert.ok(temporaryPassword, resetOwner.stdout);

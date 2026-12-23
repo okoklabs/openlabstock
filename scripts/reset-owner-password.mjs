@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { accessSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,18 +18,38 @@ try {
   process.exit(1);
 }
 
-const temporaryPassword = [...randomBytes(18)].map((byte) => alphabet[byte % alphabet.length]).join('');
-const database = new DatabaseSync(databasePath);
-database.exec('PRAGMA busy_timeout = 10000; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;');
-
-try {
-  const owner = database.prepare(`
+function readOwner(connection) {
+  const account = connection.prepare(`
     SELECT users.id, users.username, users.name
     FROM users
     JOIN metadata ON metadata.key = 'owner_user_id' AND metadata.value = users.id
     WHERE users.role = 'admin'
   `).get();
-  if (!owner) throw new Error('数据库中没有有效的系统所有者，请先从备份恢复或联系维护人员');
+  if (!account) throw new Error('数据库中没有有效的系统所有者，请先从备份恢复或联系维护人员');
+  return account;
+}
+
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length && !['--show-account', '--reset-owner-password'].includes(args[0]))) {
+  throw new Error('仅查询账号请使用 --show-account；未执行密码重置。');
+}
+const check = new DatabaseSync(databasePath, { readOnly: true });
+const expected = readOwner(check);
+check.close();
+if (args[0] === '--show-account') {
+  console.log(`登录账号：${expected.username}`);
+  process.exit(0);
+}
+const snapshot = spawnSync(process.execPath, [path.join(rootDir, 'scripts/backup.mjs'), '--keep-existing'], { stdio: 'inherit' });
+if (snapshot.status !== 0) throw new Error('备份未成功，未重置密码。请检查磁盘空间和数据目录权限。');
+
+const temporaryPassword = [...randomBytes(18)].map((byte) => alphabet[byte % alphabet.length]).join('');
+const database = new DatabaseSync(databasePath);
+database.exec('PRAGMA busy_timeout = 10000; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;');
+
+try {
+  const owner = readOwner(database);
+  if (expected.id !== owner.id) throw new Error('备份期间所有者已变化，未重置密码。');
 
   const credentials = hashPassword(temporaryPassword);
   database.prepare('UPDATE users SET salt = ?, password_hash = ?, active = 1 WHERE id = ?')
