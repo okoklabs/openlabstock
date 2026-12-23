@@ -491,7 +491,7 @@ export async function receiveWarehouseOperation(view, config, input, register, r
     withBatchSavepoint: (apply) => view.warehouseSync.applyBatch(apply),
     readActiveMember: (actorId) => view.readActiveUser(actorId),
     registerLine: (...args) => register(view, ...args),
-    registerWorkbench: async (...args) => (await registerWorkbench(view, ...args)).recordId,
+    registerWorkbench: async (...args) => (await registerWorkbench(view, ...args, { receiptOnly: true })).recordId,
     readConflictBalances: (materialIds) => centerConflictBalances(view, materialIds),
   }, operation);
 }
