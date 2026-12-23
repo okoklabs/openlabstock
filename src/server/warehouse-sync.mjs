@@ -145,10 +145,14 @@ function queueOperation(view, config, user, content, occurredAt, recordIds) {
   if (view.warehouseSync.isLocalSetupOwner(user.id)) {
     throw failure(403, '请使用从服务器同步的成员账号登记。本机管理员负责设置和成员密码。');
   }
+  const lines = operationLines(content);
+  if (lines.some(({ kind }) => kind === 'unit') && view.warehouseSync.inventoryUnitSync() === false) {
+    throw failure(409, '服务器不支持库存单元同步。本次登记未保存，请移除库存单元后再提交普通耗材。');
+  }
   const head = view.warehouseSync.head();
   if (head?.state === 'pending' && head.review) {
     const locked = new Set(operationLines(JSON.parse(head.payload)).map(({ id }) => id));
-    if (operationLines(content).some(({ id }) => locked.has(id))) {
+    if (lines.some(({ id }) => locked.has(id))) {
       throw failure(409, '这项耗材的核对结果正等待服务器确认。确认后才能再次登记这项耗材。');
     }
   }

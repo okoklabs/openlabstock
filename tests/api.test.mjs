@@ -1144,7 +1144,10 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       const session = { cookie: '' };
       const identity = await request('/api/warehouse/identify', { origin, session, method: 'POST', body: { username: 'student', password: 'demo123' } });
       assert.equal(identity.response.status, 200);
-      return (batch) => request('/api/warehouse/register', { origin, session, method: 'POST', body: batch, requestHeaders: { 'X-Warehouse-Session': identity.payload.sessionId } });
+      const requestHeaders = { 'X-Warehouse-Session': identity.payload.sessionId };
+      const submit = (batch) => request('/api/warehouse/register', { origin, session, method: 'POST', body: batch, requestHeaders });
+      submit.items = (query) => request('/api/warehouse/items?' + query, { origin, session, requestHeaders });
+      return submit;
     };
     const batch = (...lines) => ({ requestId: randomUUID(), type: 'out', counterparty: '补传测试', note: '', lines });
     const material = ({ id }, quantity) => ({ id, kind: 'material', quantity });
@@ -1378,6 +1381,32 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       assert.equal(saved.lastSyncAt, beforeRefresh.lastSyncAt);
       assert.equal(saved.blocked.operationId, reduceConflict.operationId);
       assert.equal(saved.blocked.attempt, reduceConflict.attempt);
+      if (unitSupport === false) {
+        const before = (await request('/api/bootstrap', { origin: terminalA, session: ownerA })).payload;
+        const search = await putA.items('q=' + encodeURIComponent('补传测试库存批次'));
+        assert.deepEqual(search.payload.items, []);
+        for (const label of ['unit=' + unit.payload.unit.id, 'material=' + trackedId]) {
+          const scan = await putA.items('code=' + encodeURIComponent('https://example.test/?' + label));
+          assert.equal(scan.response.status, 409);
+          assert.match(scan.payload.error, /不支持库存单元/);
+        }
+        const replay = await direct(terminalA, ownerA, unitPath, unitOut, unitOutId);
+        assert.equal(replay.payload.transaction.id, checkedOut.payload.transaction.id);
+        const unitIn = { operation: 'in', quantity: 1, toStatusId: statusId, toAccessScope: 'shared' };
+        const blockedUnit = await direct(terminalA, ownerA, unitPath, unitIn);
+        assert.equal(blockedUnit.response.status, 409, JSON.stringify(blockedUnit.payload));
+        assert.match(blockedUnit.payload.error, /不支持库存单元/);
+        const mixed = await putA({ ...batch(material(first, 1), {
+          id: unit.payload.unit.id, kind: 'unit', quantity: 1, statusId, accessScope: 'shared', positionCode: '',
+        }), type: 'in' });
+        assert.equal(mixed.response.status, 409, JSON.stringify(mixed.payload));
+        assert.match(mixed.payload.error, /不支持库存单元/);
+        const after = (await request('/api/bootstrap', { origin: terminalA, session: ownerA })).payload;
+        assert.equal(after.transactionTotal, before.transactionTotal);
+        assert.deepEqual(after.materials, before.materials);
+        assert.deepEqual(after.inventorySummaries, before.inventorySummaries);
+        assert.equal((await status(terminalA, ownerA)).pending, saved.pending);
+      }
     }
     allowBaseline = false;
     const updatedConflict = (await status(terminalA, ownerA)).blocked;
