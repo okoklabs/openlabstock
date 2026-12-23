@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { hashPassword } from '../../password.mjs';
 import { diffBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
+import { operationLines } from '../../packages/contracts/src/warehouse/sync.mjs';
 const inventoryTables = [
   ['materials', 'id,name,category,quantity,safety_stock,expiry_warning_days,unit,spec,tracking_mode,position_code_help,usage_context_help,active,updated_at', 'id'],
   ['inventory_statuses', 'id,material_id,code,name,usable,terminal,active,sort_order', 'id'],
@@ -71,7 +72,13 @@ function applyWarehouseDirectory(database, baseline, { initializingOwner, initia
 
   const ownerId = database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get().value;
   const members = new Map(baseline.members.map((member) => [member.id, member]));
-  const localUsers = database.prepare('SELECT id, name, group_id, active FROM users').all();
+  const localUsers = database.prepare('SELECT id, name, group_id, active, username FROM users').all();
+  const accounts = planMemberAccounts(localUsers, members, ownerId);
+  const rename = database.prepare('UPDATE users SET username = ? WHERE id = ?');
+  // Release changing names first so two members can exchange names atomically.
+  const changing = localUsers.filter(user => accounts.has(user.id) && accounts.get(user.id) !== user.username);
+  for (const user of changing) rename.run('sync:' + user.id, user.id);
+  for (const user of changing) rename.run(accounts.get(user.id), user.id);
   const localIds = new Set(localUsers.map(({ id }) => id));
   const saveMember = database.prepare('UPDATE users SET name = ?, group_id = ?, active = ? WHERE id = ?');
   const removeSessions = database.prepare('DELETE FROM sessions WHERE user_id = ?');
@@ -86,7 +93,7 @@ function applyWarehouseDirectory(database, baseline, { initializingOwner, initia
       saveMember.run(name, groupId, active, user.id);
     }
   }
-  insertBaselineMembers(database, baseline.members.filter(({ id }) => !localIds.has(id)), initialPassword);
+  insertBaselineMembers(database, baseline.members.filter(({ id }) => !localIds.has(id)), initialPassword, accounts);
   const removeGroup = database.prepare('DELETE FROM groups WHERE id = ?');
   for (const group of existingGroups) if (!centerGroups.has(group.id)) removeGroup.run(group.id);
 }
@@ -110,7 +117,8 @@ function applyMaterialQuantityDelta(database, baseline, baseBaseline, changes) {
   if (JSON.stringify(expectedGroups) !== JSON.stringify(baseBaseline.groups)) return false;
   // Only graphical pairing adds a local-only owner. A seeded installation can
   // share its owner with the receiver, so keep it in the comparison by default.
-  const mirroredUsers = database.prepare(`SELECT id, name, group_id, active FROM users
+  const accountField = baseBaseline.members[0]?.username ? ', username' : '';
+  const mirroredUsers = database.prepare(`SELECT id, name, group_id, active${accountField} FROM users
     WHERE id IS NOT (SELECT value FROM metadata WHERE key = 'warehouse_sync_local_owner') ORDER BY id`).all();
   if (JSON.stringify(mirroredUsers) !== JSON.stringify(baseBaseline.members)) return false;
   if (changedCollections.length === 0) return true;
@@ -163,6 +171,33 @@ export function migrateWarehouseSync(database) {
   `);
 }
 
+function outboxHead(database, forUpload) {
+  const rows = database.prepare(`SELECT operation_id AS operationId, payload, state, result,
+    local_transaction_ids AS localTransactionIds,
+    (SELECT decision FROM warehouse_sync_reviews WHERE operation_id = outbox.operation_id
+      AND attempt = coalesce(json_extract(outbox.result, '$.attempt'), 0) + 1) AS review
+    FROM warehouse_sync_outbox AS outbox WHERE state <> 'applied' ORDER BY sequence`);
+  if (!forUpload) return rows.get();
+  // A blocked A+B batch also blocks later B records. Units of a material
+  // share balances, so use their parent rather than the scanned unit ID.
+  const blocked = new Set();
+  let oldest, findParent;
+  for (const row of rows.iterate()) {
+    oldest ??= row;
+    if (row === oldest && row.state === 'pending') return row;
+    const ids = operationLines(JSON.parse(row.payload)).map(line => {
+      if (line.kind === 'material') return line.id;
+      if (line.kind !== 'unit') return null;
+      findParent ??= database.prepare('SELECT material_id FROM inventory_units WHERE id = ?');
+      return findParent.get(line.id)?.material_id;
+    });
+    if (!ids.length || ids.some(id => !id)) return oldest;
+    if (row.state === 'pending' && !ids.some(id => blocked.has(id))) return row;
+    for (const id of ids) blocked.add(id);
+  }
+  return oldest;
+}
+
 export function warehouseSyncReader(database) {
   return {
     conflictBalances: (ids) => ids.length ? database.prepare(`
@@ -178,11 +213,7 @@ export function warehouseSyncReader(database) {
         WHEN 'material' THEN json_extract(line.value, '$.id') ELSE u.material_id END
       ORDER BY line.key
     `).all(JSON.stringify(lines)),
-    head: () => database.prepare(`SELECT operation_id AS operationId, payload, state, result,
-      local_transaction_ids AS localTransactionIds,
-      (SELECT decision FROM warehouse_sync_reviews WHERE operation_id = outbox.operation_id
-        AND attempt = coalesce(json_extract(outbox.result, '$.attempt'), 0) + 1) AS review
-      FROM warehouse_sync_outbox AS outbox WHERE state <> 'applied' ORDER BY sequence LIMIT 1`).get(),
+    head: ({ forUpload = false } = {}) => outboxHead(database, forUpload),
     counts() {
       // One snapshot, two partial indexes. Completed receipts need no JSON scan at poll time.
       const { total, voided, waiting, conflict } = database.prepare(`
@@ -199,7 +230,8 @@ export function warehouseSyncReader(database) {
         { state: 'voided', count: voided },
       ].filter(({ count }) => count > 0);
     },
-    lastOperation: () => database.prepare(`SELECT operation_id AS id
+    lastOperation: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_last_applied'").get()?.value
+      ?? database.prepare(`SELECT operation_id AS id
       FROM warehouse_sync_outbox WHERE state = 'applied' ORDER BY sequence DESC LIMIT 1`).get()?.id ?? '',
     lastSyncAt: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_last_success'").get()?.value ?? null,
     canReviewAdjustments: () => ['1', '2'].includes(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value),
@@ -209,6 +241,8 @@ export function warehouseSyncReader(database) {
       return stored === '1' ? true : stored === '0' ? false : null;
     },
     baselineRevision: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_baseline'").get()?.value ?? '',
+    checkpoint: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_checkpoint'").get()?.value,
+    directoryRevision: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_directory_revision'").get()?.value ?? '',
     needsMemberDirectoryRefresh: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_member_directory'").get()?.value !== '1',
     readBaseline: (deviceId, afterOperation, includeAccounts) => readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts),
     binding: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_binding'").get()?.value,
@@ -223,6 +257,11 @@ export function warehouseSyncReader(database) {
 export function warehouseSyncWriter(database, clearSnapshot) {
   return {
     ...warehouseSyncReader(database),
+    saveCheckpoint(encoded) {
+      if (!encoded) return database.prepare("DELETE FROM metadata WHERE key = 'warehouse_sync_checkpoint'").run();
+      database.prepare(`INSERT INTO metadata (key,value) VALUES ('warehouse_sync_checkpoint',?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE metadata.value <> excluded.value`).run(encoded);
+    },
     bind: (binding) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_binding', ?)").run(binding),
     saveSettings: (config) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_settings', ?)").run(JSON.stringify(config)),
     initialize(revision, baseline, localOwner, password) {
@@ -236,8 +275,16 @@ export function warehouseSyncWriter(database, clearSnapshot) {
     enqueue: (operation, localTransactionIds) => database.prepare(`INSERT INTO warehouse_sync_outbox
       (operation_id, payload, local_transaction_ids) VALUES (?, ?, ?)`)
       .run(operation.operationId, JSON.stringify(operation), JSON.stringify(localTransactionIds)),
-    acknowledge: (operationId, receipt) => database.prepare(`UPDATE warehouse_sync_outbox SET state = ?, result = ?
-      WHERE operation_id = ? AND state = 'pending'`).run(receipt.state, JSON.stringify(receipt), operationId),
+    acknowledge(operationId, receipt) {
+      const result = database.prepare(`UPDATE warehouse_sync_outbox SET state = ?, result = ?
+        WHERE operation_id = ? AND state = 'pending'`).run(receipt.state, JSON.stringify(receipt), operationId);
+      // Review of an older row may finish last. Use receipt order, not enqueue order.
+      if (result.changes && receipt.state === 'applied') {
+        database.prepare(`INSERT INTO metadata (key,value) VALUES ('warehouse_sync_last_applied',?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(operationId);
+      }
+      return result;
+    },
     retryConflict: (operationId) => database.prepare(`UPDATE warehouse_sync_outbox SET state = 'pending'
       WHERE operation_id = ? AND state = 'conflict'`).run(operationId),
     saveReview: (operationId, attempt, review) => database.prepare(`INSERT INTO warehouse_sync_reviews
@@ -252,12 +299,25 @@ export function warehouseSyncWriter(database, clearSnapshot) {
         inventoryUnitSync === true ? '1' : inventoryUnitSync === false ? '0' : '',
       );
     },
+    applyPendingDirectory({ afterOperation, revision, baseline, expectedRevision }) {
+      const reader = warehouseSyncReader(database);
+      if (!reader.head() || reader.lastOperation() !== afterOperation || reader.directoryRevision() !== expectedRevision) return false;
+      if (!baseline) return expectedRevision === revision;
+      applyWarehouseDirectory(database, baseline, {});
+      // A partial pull must never authorize skipping the next inventory reconciliation.
+      database.prepare("DELETE FROM metadata WHERE key = 'warehouse_sync_baseline'").run();
+      database.prepare(`INSERT INTO metadata (key,value) VALUES ('warehouse_sync_directory_revision',?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(revision);
+      clearSnapshot();
+      return true;
+    },
     applyBaseline({ afterOperation, revision, baseline, expectedRevision, deltaChanges, baseBaseline }) {
       const reader = warehouseSyncReader(database);
       if (reader.head() || reader.lastOperation() !== afterOperation || reader.baselineRevision() !== expectedRevision) return false;
       if (expectedRevision === revision && !reader.needsMemberDirectoryRefresh()) return true;
       if (!baseline) return false;
       if (!applyMaterialQuantityDelta(database, baseline, baseBaseline, deltaChanges)) applyWarehouseBaseline(database, baseline);
+      database.prepare("DELETE FROM metadata WHERE key = 'warehouse_sync_directory_revision'").run();
       database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_baseline', ?), ('warehouse_sync_member_directory', '1')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(revision);
       clearSnapshot();
@@ -286,15 +346,23 @@ export function warehouseSyncWriter(database, clearSnapshot) {
   };
 }
 
-function insertBaselineMembers(database, members, initialPassword) {
-  if (!members.length) return;
-  // Fresh accounts receive no usable password or privileges from the server.
-  const { salt, passwordHash } = initialPassword ?? hashPassword(randomBytes(32).toString('hex'));
-  const occupied = new Set(database.prepare('SELECT username FROM users').all().map(({ username }) => username.toLowerCase()));
-  const reserved = new Set(members.flatMap(({ username }) => username ? [username.toLowerCase()] : []));
-  const insert = database.prepare(`INSERT INTO users (id, username, name, role, group_id, active, salt, password_hash)
-    VALUES (?, ?, ?, 'member', ?, ?, ?, ?)`);
-  for (const member of members) {
+function planMemberAccounts(localUsers, members, ownerId) {
+  const accounts = new Map();
+  const occupied = new Set();
+  for (const user of localUsers) {
+    // Keep maintenance accounts and mappings from servers without account sync.
+    if (user.id === ownerId || !members.get(user.id)?.username) {
+      occupied.add(user.username.toLowerCase());
+      accounts.set(user.id, user.username);
+    }
+  }
+  const reserved = new Set();
+  for (const { username } of members.values()) {
+    if (username === undefined) continue;
+    reserved.add(username.toLowerCase());
+  }
+  for (const member of members.values()) {
+    if (accounts.has(member.id)) continue;
     let username = member.username;
     if (!username || occupied.has(username.toLowerCase())) {
       const prefix = `member-${member.id.slice(0, 8)}`;
@@ -303,6 +371,18 @@ function insertBaselineMembers(database, members, initialPassword) {
       while (occupied.has(username) || reserved.has(username)) username = `${prefix}-${suffix++}`;
     }
     occupied.add(username.toLowerCase());
-    insert.run(member.id, username, member.name, member.group_id, member.active, salt, passwordHash);
+    accounts.set(member.id, username);
+  }
+  return accounts;
+}
+
+function insertBaselineMembers(database, members, initialPassword, accounts) {
+  if (!members.length) return;
+  // Fresh accounts receive no usable password or privileges from the server.
+  const { salt, passwordHash } = initialPassword ?? hashPassword(randomBytes(32).toString('hex'));
+  const insert = database.prepare(`INSERT INTO users (id, username, name, role, group_id, active, salt, password_hash)
+    VALUES (?, ?, ?, 'member', ?, ?, ?, ?)`);
+  for (const member of members) {
+    insert.run(member.id, accounts.get(member.id), member.name, member.group_id, member.active, salt, passwordHash);
   }
 }

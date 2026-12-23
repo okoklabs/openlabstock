@@ -14,7 +14,7 @@
 
 ## Manual Verification
 
-- [ ] 用仓库 Windows 电脑断开 Wi-Fi 并重启，实测 USB 扫码枪、支持键盘输入的 NFC 读卡器、摄像头读取已贴标签和无外设的手工登记。[验收流程](./docs/WAREHOUSE_TERMINAL.md#试点验收)
+- [ ] 用仓库 Windows 电脑断开 Wi-Fi 并重启，检查两种启动页面、返回工作台重新登录，实测 USB 扫码枪、键盘模式 NFC 读卡器、摄像头读取旧标签和无外设手工登记。[验收流程](./docs/WAREHOUSE_TERMINAL.md#试点验收)
 - [ ] 在实际双仓测试环境验收自动补传、中心快照下发与冲突处理，并确认管理员能识别库存不足、成员/课题组变更、耗材状态变化等原因后完成重试、调减或作废。[当前试点](./docs/WAREHOUSE_TERMINAL.md#自动补传试点)
 - [ ] 在 Android Chrome 和 iOS Safari 验收 PWA 安装、版本更新、登录保持和断网不重放写请求。
 - [ ] 验收二维码后置摄像头、拒绝后重新授权、后台切换和关闭弹窗后的摄像头释放。

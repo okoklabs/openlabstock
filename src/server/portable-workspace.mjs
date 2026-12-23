@@ -8,6 +8,7 @@ const other = (slot) => slot === 'local' ? 'connected' : 'local';
 // Only these two slots are valid. Never accept a directory from an HTTP client.
 export function portableWorkspace(base) {
   const file = path.join(base, 'workspace.json');
+  const startupFile = path.join(base, 'startup.json');
   function paths(slot) {
     if (!['local', 'connected'].includes(slot)) throw new Error('本机工作区选择无效。');
     const root = slot === 'local' ? base : path.join(base, 'connected');
@@ -28,12 +29,31 @@ export function portableWorkspace(base) {
     return { active, next };
   }
 
-  function save(active, next) {
-    const temp = file + '.' + randomUUID();
+  function saveJson(target, value) {
+    const temp = target + '.' + randomUUID();
     try {
-      writeFileSync(temp, JSON.stringify({ active, next }), { flag: 'wx', mode: 0o600 });
-      renameSync(temp, file);
+      writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+      renameSync(temp, target);
     } finally { rmSync(temp, { force: true }); }
+  }
+
+  function save(active, next) {
+    saveJson(file, { active, next });
+  }
+
+  // A display preference must never switch ledgers or prevent startup.
+  function startupPage() {
+    try {
+      if (JSON.parse(readFileSync(startupFile, 'utf8')).page === 'warehouse') return 'warehouse';
+    } catch { /* Missing or unreadable preferences use the workbench. */ }
+    return 'workbench';
+  }
+
+  function setStartupPage(page) {
+    if (page !== 'warehouse' && page !== 'workbench') {
+      throw Object.assign(new Error('请选择工作台或仓库登记。'), { statusCode: 400 });
+    }
+    saveJson(startupFile, { page });
   }
 
   function status() {
@@ -63,5 +83,5 @@ export function portableWorkspace(base) {
     return { slot: next, commit() { save(next, null); } };
   }
 
-  return { paths, status, schedule, prepareStart };
+  return { paths, status, schedule, prepareStart, startupPage, setStartupPage };
 }

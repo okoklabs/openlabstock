@@ -92,6 +92,7 @@ test('existing outbox upgrades atomically and counts retries, voids and rollback
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec('PRAGMA trusted_schema = OFF');
+  db.exec('CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT)');
   migrateWarehouseSync(db);
   db.exec('DROP INDEX warehouse_sync_outbox_voided');
   const sync = warehouseSyncWriter(db, () => {});
@@ -119,6 +120,43 @@ test('existing outbox upgrades atomically and counts retries, voids and rollback
   db.exec('ROLLBACK');
   assert.deepEqual(counts(), { applied: 2, voided: 1, pending: 2 });
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+});
+
+test('unrelated uploads pass conflicts, preserving batch dependencies, unit parents and the final receipt cursor', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  migrateWarehouseSync(db);
+  db.exec(`CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE inventory_units(id TEXT PRIMARY KEY, material_id TEXT);
+    INSERT INTO inventory_units VALUES ('u1','c'), ('u2','c')`);
+  const sync = warehouseSyncWriter(db, () => {});
+  const next = () => sync.head({ forUpload: true })?.operationId;
+  const enqueue = (operationId, ...ids) => sync.enqueue({ operationId, batch: {
+    lines: ids.map(id => ({ id, kind: id.startsWith('u') ? 'unit' : 'material' })),
+  } }, []);
+  enqueue('first', 'a');
+  enqueue('mixed', 'a', 'b');
+  enqueue('linked', 'b', 'u1');
+  enqueue('sibling', 'u2');
+  sync.enqueue({ operationId: 'free', registration: { kind: 'quantity', id: 'd', input: { type: 'out', quantity: 1 } } }, []);
+  enqueue('alsoFree', 'e');
+  sync.acknowledge('first', { state: 'conflict' });
+  assert.equal(sync.head().operationId, 'first');
+  assert.equal(next(), 'free');
+  sync.acknowledge('free', { state: 'conflict' });
+  assert.equal(next(), 'alsoFree');
+  sync.acknowledge('alsoFree', { state: 'applied' });
+  assert.equal(sync.lastOperation(), 'alsoFree');
+  assert.equal(next(), 'first');
+  sync.retryConflict('first');
+  assert.equal(next(), 'first');
+  sync.acknowledge('first', { state: 'applied' });
+  assert.equal(sync.lastOperation(), 'first');
+  for (const id of ['mixed', 'linked', 'sibling']) {
+    assert.equal(next(), id);
+    sync.acknowledge(id, { state: 'applied' });
+  }
+  assert.equal(sync.head().operationId, 'free');
 });
 
 test('older receiver receipts reject extra decimals before changing the pending review', () => {
@@ -338,6 +376,26 @@ test('a blocked queue checks connectivity less often without delaying reviewed u
   time += 5_000;
   await tick();
   assert.deepEqual(calls.slice(2), ['upload', 'pull', 'pull']);
+});
+
+test('long backlogs allow a periodic directory pull without starving pending uploads', async () => {
+  let time = 0, sent = 0, pulls = 0;
+  const view = { warehouseSync: {
+    head: () => ({ state: 'pending', operationId: String(sent) }), directoryRevision: () => '',
+  } };
+  const worker = createWarehouseScheduler({
+    now: () => time, random: () => 0,
+    upload: () => { sent++; return 'online'; },
+    pull: () => { pulls++; return 'serverBusy'; },
+  });
+  await worker.tick(view, terminal());
+  assert.equal(sent, 8);
+  time += 60_000;
+  await worker.tick(view, terminal());
+  assert.equal(pulls, 1);
+  time += 1_000;
+  await worker.tick(view, terminal());
+  assert.equal(sent, 16);
 });
 
 test('a committed upload resets backoff within a burst, and a conflict stops the queue', async () => {

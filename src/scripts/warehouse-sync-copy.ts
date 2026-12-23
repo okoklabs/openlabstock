@@ -24,7 +24,7 @@ export function warehouseInventoryScope(supported?: boolean | null) {
 }
 
 export function warehouseSyncAdvice(status: WarehouseSyncProgress) {
-  const review = '请先核对未同步的登记，处理后才会按顺序上传后续记录。';
+  const review = '请先核对未同步的登记。关联的登记会等待，连接正常时其他耗材可继续同步。';
   if (status.connection === 'unauthorized') {
     const reconnect = '请核对登记机配对信息，再点“测试连接”恢复连接。';
     return status.conflict ? review + reconnect : reconnect;

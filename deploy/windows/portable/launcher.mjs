@@ -156,10 +156,11 @@ async function waitForApp(version, token) {
   throw new Error('启动后的本机健康检查超时。请重新打开启动程序。');
 }
 
-async function recoverOwner() {
+async function confirmRecovery(running) {
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   let answer;
   try {
+    if (running) console.log('OpenLabStock 正在运行。请先保存登记并通知其他使用者，确认后将安全停止本机服务。');
     console.log('将备份本机数据库，然后重置系统所有者密码并结束该账号的旧登录会话。');
     console.log('库存、流水和成员资料不会清空。临时密码只显示在这个窗口。');
     answer = await prompt.question('输入 Y 并按回车确认，直接回车取消：');
@@ -168,9 +169,27 @@ async function recoverOwner() {
   }
   if (answer.trim().toUpperCase() !== 'Y') {
     console.log('已取消，未修改本机密码。');
-    return;
+    return false;
   }
-  await import(new URL('scripts/reset-owner-password.mjs', app));
+  return true;
+}
+
+function tryLock(lock) {
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+    return true;
+  } catch (error) {
+    if (error.errcode === 5) return false;
+    throw error;
+  }
+}
+
+function marker(file) {
+  try { return readFileSync(file, 'utf8').trim(); }
+  catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }
 }
 
 async function main() {
@@ -195,29 +214,42 @@ async function main() {
   }
   await mkdir(base, { recursive: true });
   const lock = new DatabaseSync(path.join(base, 'launcher.sqlite'));
-  try {
-    lock.exec('BEGIN EXCLUSIVE');
-  } catch (error) {
-    lock.close();
-    if (error.errcode === 5 && resetOwner) throw new Error('请先停止 OpenLabStock，再打开密码恢复工具。仅关闭浏览器不会停止服务。');
-    if (error.errcode === 5) throw new Error(`OpenLabStock 已经启动或正在启动。请返回原窗口，或在浏览器打开 ${url}`);
-    throw error;
-  }
+  const pidFile = path.join(base, 'launcher.pid');
+  const stopFile = path.join(base, 'stop.request');
+  const stopCompleteFile = path.join(base, 'stop.complete');
+  const acquired = tryLock(lock);
   if (resetOwner) {
     try {
+      const pid = acquired ? '' : marker(pidFile);
+      if (!acquired && !/^[1-9]\d*$/.test(pid)) throw new Error('启动或恢复工具正在运行，请关闭其他恢复窗口后重试。');
+      const slot = workspace.status().active;
+      if (!await initialized(select(slot))) throw new Error('当前工作区没有已初始化的 OpenLabStock。');
+      if (!await confirmRecovery(!acquired)) return;
+      if (!acquired) {
+        if (marker(pidFile) !== pid || existsSync(stopCompleteFile)) throw new Error('运行状态已变化，请重新打开恢复工具。');
+        console.log('正在安全停止 OpenLabStock…');
+        writeFileSync(stopFile, pid, { flag: 'wx' });
+        let stopped = false;
+        for (let i = 0; i < 100; i++) {
+          await delay(200);
+          if (marker(stopCompleteFile) === pid && tryLock(lock)) {
+            stopped = true;
+            break;
+          }
+        }
+        if (!stopped) throw new Error('未确认安全停止，未重置密码。请从开始菜单运行 Stop OpenLabStock，便携版在启动窗口按 Ctrl+C，再重试。');
+      }
       await checkPort();
-      if (!await initialized(select(workspace.status().active))) throw new Error('当前工作区没有已初始化的 OpenLabStock。');
-      await recoverOwner();
+      if (workspace.status().active !== slot || !await initialized(workspace.paths(slot).databasePath)) throw new Error('工作区已变化，请重新打开恢复工具。');
+      await import(new URL('scripts/reset-owner-password.mjs', app));
+      console.log('请重新启动 OpenLabStock，登录后立即修改临时密码。');
     } finally {
       lock.close();
     }
     return;
   }
+  if (!acquired) throw new Error(`OpenLabStock 已经启动或正在启动。请返回原窗口，或在浏览器打开 ${url}launch`);
   await checkPort();
-
-  const pidFile = path.join(base, 'launcher.pid');
-  const stopFile = path.join(base, 'stop.request');
-  const stopCompleteFile = path.join(base, 'stop.complete');
   try { unlinkSync(stopFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   try { unlinkSync(stopCompleteFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   writeFileSync(pidFile, String(process.pid), 'utf8');
@@ -244,8 +276,13 @@ async function main() {
   // and SQLite is closed before the launcher releases its lock.
   stopWatcher = setInterval(() => {
     if (!existsSync(stopFile)) return;
-    try { unlinkSync(stopFile); } catch {}
-    void requestGracefulStop().catch((error) => {
+    try {
+      const target = marker(stopFile);
+      if (!target) return;
+      unlinkSync(stopFile);
+      if (target !== 'stop' && target !== String(process.pid)) return;
+    } catch { return; }
+    void requestGracefulStop()?.catch((error) => {
       console.error('Could not stop OpenLabStock safely:', error);
     });
   }, 250);
@@ -284,7 +321,7 @@ async function main() {
   delete process.env.INITIAL_ADMIN_PASSWORD;
   await waitForApp(appVersion, token);
   start.commit();
-  const openUrl = openWarehouse ? `${url}warehouse/` : url;
+  const openUrl = `${url}launch${openWarehouse ? '?warehouse=1' : ''}`;
   console.log(`在浏览器打开 ${openUrl}。保持此窗口运行，按 Ctrl+C 停止服务。`);
   if (!browserIsSettingUp && !noBrowser) openBrowser(openUrl);
 }

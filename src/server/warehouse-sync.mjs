@@ -125,8 +125,7 @@ export async function checkWarehouseConnection(config, { initialize = false, aft
 }
 
 function validSetupBaseline({ members, groups, inventory }) {
-  return Array.isArray(members) && Array.isArray(groups) && inventory
-    && ['materials', 'inventory_statuses', 'inventory_units', 'inventory_unit_balances'].every((key) => Array.isArray(inventory[key]))
+  return isRegularBaseline({ members, groups, inventory })
     && members.every((member) => typeof member?.id === 'string' && materialIdPattern.test(member.id)
       && typeof member.username === 'string' && member.username.length > 0 && typeof member.name === 'string'
       && typeof member.group_id === 'string' && [0, 1].includes(member.active));
@@ -306,20 +305,21 @@ export function getWarehouseBaseline(view, config, query) {
   const afterOperation = warehouseBaselineCursor(config, query);
   const sync = view.warehouseSync;
   const initialize = query.get('initialize') === '1';
+  const accounts = initialize || query.get('accounts') === '1';
   // Sample before the snapshot: an intervening commit may cause one redundant
   // read, but can never mark a stale snapshot as newer than it is.
   const version = initialize ? undefined : sync.dataVersion?.();
   const last = idleRevisions.get(sync);
-  if (Number.isInteger(version) && last?.version === version
+  if (Number.isInteger(version) && last?.version === version && last.accounts === accounts
       && last.deviceId === config.deviceId && last.warehouseId === config.warehouseId
       && last.afterOperation === afterOperation && last.revision === query.get('revision')) {
     return { ...baselineHeader(config, query, afterOperation, last.revision, true), baseline: null };
   }
   const result = warehouseBaselineEnvelope(config, query, afterOperation,
-    sync.readBaseline(config.deviceId, afterOperation, initialize), { inventoryUnitSync: true });
+    sync.readBaseline(config.deviceId, afterOperation, accounts), { inventoryUnitSync: true });
   if (Number.isInteger(version)) {
     idleRevisions.set(sync, {
-      version, deviceId: config.deviceId, warehouseId: config.warehouseId, afterOperation, revision: result.revision,
+      version, accounts, deviceId: config.deviceId, warehouseId: config.warehouseId, afterOperation, revision: result.revision,
     });
   }
   return result;
@@ -338,6 +338,31 @@ export function warehouseBaselineCursor(config, query) {
 // local owners and account provisioning differ from the receiver's directory.
 const baselineCache = new WeakMap();
 const maxCacheBytes = 8 * 1024 * 1024;
+// Keep at most one small, verified wire image per bound SQLite database. This is
+// disposable acceleration only: no database paths, pairing secrets or sessions.
+const maxCheckpointBytes = 1024 * 1024;
+
+function restoreCheckpoint(sync, config, revision) {
+  if (!revision || baselineCache.has(config) || !sync.checkpoint) return;
+  const encoded = sync.checkpoint();
+  if (!encoded || Buffer.byteLength(encoded) > maxCheckpointBytes || hash(encoded).toString('hex') !== revision) return;
+  const [version, , baseline] = JSON.parse(encoded);
+  if (version === 1 && isRegularBaseline(baseline)) baselineCache.set(config, { revision, baseline });
+}
+
+export async function serveWarehouseBaseline(view, config, query, withStorageMutation) {
+  warehouseBaselineCursor(config, query);
+  const regular = query.get('accounts') === '1' && query.get('initialize') !== '1';
+  if (regular && query.get('delta') === '1') restoreCheckpoint(view.warehouseSync, config, query.get('revision'));
+  const result = getWarehouseBaseline(view, config, query);
+  if (regular && result.baseline !== null) {
+    const cached = baselineCache.get(config);
+    const encoded = cached ? JSON.stringify([1, result.afterOperation, cached.baseline]) : '';
+    await withStorageMutation(write => write.warehouseSync.saveCheckpoint(
+      Buffer.byteLength(encoded) <= maxCheckpointBytes ? encoded : ''));
+  }
+  return result;
+}
 
 function cacheBaseline(config, revision, baseline, bytes) {
   if (bytes <= maxCacheBytes) baselineCache.set(config, { revision, baseline });
@@ -363,7 +388,8 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
   const bytes = Buffer.byteLength(encoded);
   cacheBaseline(config, revision, baseline, bytes);
   if (query.get('delta') === '1' && previous?.revision === requested && bytes <= maxCacheBytes) {
-    const delta = { version: 1, baseRevision: requested, changes: diffBaseline(previous.baseline, baseline) };
+    const changes = diffBaseline(previous.baseline, baseline, { sparseMembers: query.get('sparseMembers') === '1' });
+    const delta = { version: 1, baseRevision: requested, changes };
     if (Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(JSON.stringify(baseline))) {
       return { ...envelope, delta };
     }
@@ -374,7 +400,9 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
 // Run inside the same write transaction as the revision check. A local movement
 // can invalidate a response while the request is in flight.
 export function commitWarehouseBaseline(sync, update) {
+  if (update.directoryOnly) return sync.applyPendingDirectory(update);
   if (!sync.applyBaseline(update)) return false;
+  if (update.baseline) sync.saveCheckpoint?.(update.checkpoint);
   sync.saveCapabilities(update);
   sync.markSyncSuccess(new Date().toISOString());
   return true;
@@ -388,14 +416,19 @@ export function createWarehousePull(withStorageMutation) {
 
 export async function pullWarehouseBaseline(view, config, apply) {
   const afterOperation = view.warehouseSync.lastOperation();
-  const revision = view.warehouseSync.baselineRevision();
+  const directoryOnly = Boolean(view.warehouseSync.head?.() && view.warehouseSync.directoryRevision);
+  const revision = directoryOnly ? view.warehouseSync.directoryRevision() : view.warehouseSync.baselineRevision();
   const refreshDirectory = view.warehouseSync.needsMemberDirectoryRefresh();
   const url = new URL(warehouseSyncBaselinePath, config.destination);
-  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
+  url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2', accounts: '1' });
+  if (!refreshDirectory) restoreCheckpoint(view.warehouseSync, config, revision);
   const previous = baselineCache.get(config);
   if (!refreshDirectory) {
     url.searchParams.set('revision', revision);
-    if (previous?.revision === revision) url.searchParams.set('delta', '1');
+    if (previous?.revision === revision) {
+      url.searchParams.set('delta', '1');
+      url.searchParams.set('sparseMembers', '1');
+    }
   }
   let payload;
   try {
@@ -413,14 +446,14 @@ export async function pullWarehouseBaseline(view, config, apply) {
   let baseline = payload.baseline;
   if ('delta' in payload) {
     // A rejected patch must not be requested again on the next attempt.
-    baselineCache.delete(config);
+    baselineCache.set(config, null);
     if (refreshDirectory || 'baseline' in payload || !previous || previous.revision !== revision || payload.delta?.version !== 1
       || payload.delta.baseRevision !== revision || payload.revision === revision) return 'attention';
     baseline = restoreBaseline(previous.baseline, payload.delta.changes);
     if (!baseline) return 'attention';
   }
   const update = {
-    afterOperation, expectedRevision: revision, revision: payload.revision, baseline,
+    afterOperation, expectedRevision: revision, revision: payload.revision, baseline, directoryOnly,
     reviewVersion: payload.reviewVersion, inventoryUnitSync,
     deltaChanges: payload.delta?.changes ?? null, baseBaseline: payload.delta ? previous.baseline : null,
   };
@@ -431,6 +464,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
   if (!isRegularBaseline(baseline)) return 'attention';
   const encoded = JSON.stringify([1, afterOperation, baseline]);
   if (payload.revision !== hash(encoded).toString('hex')) return 'attention';
+  update.checkpoint = Buffer.byteLength(encoded) <= maxCheckpointBytes ? encoded : '';
   const committed = await apply(update);
   if (committed) cacheBaseline(config, payload.revision, baseline, Buffer.byteLength(encoded));
   return 'online';
@@ -515,8 +549,7 @@ export async function receiveWarehouseOperation(view, config, input, register, r
   }, operation);
 }
 
-export async function uploadWarehouseHead(view, config, acknowledge) {
-  const head = view.warehouseSync.head();
+export async function uploadWarehouseHead(view, config, acknowledge, head = view.warehouseSync.head({ forUpload: true })) {
   if (head?.state !== 'pending') return;
   const attempt = head.result ? (JSON.parse(head.result).attempt ?? 0) + 1 : 0;
   const payload = JSON.parse(head.payload);
