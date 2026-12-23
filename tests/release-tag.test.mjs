@@ -45,9 +45,13 @@ test('release tag publisher detects any public tree drift before tagging', () =>
     git(repository, ['config', 'user.name', 'OpenLabStock Test']);
     writeFileSync(path.join(repository, 'package.json'), '{"name":"openlabstock","version":"2026.9.19-r1"}\n');
     writeFileSync(path.join(repository, 'README.md'), 'public baseline\n');
+    writeFileSync(path.join(repository, '.gitattributes'), '*.md text eol=lf\n');
+    const special = '-库存 说明.md';
+    writeFileSync(path.join(repository, special), 'first\nsecond\n');
     git(repository, ['add', '.']);
     git(repository, ['commit', '-qm', 'baseline']);
     const baseline = git(repository, ['rev-parse', 'HEAD']);
+    writeFileSync(path.join(repository, special), 'first\r\nsecond\r\n');
     const initialPaths = allRepositoryPaths(repository);
     assert.equal(comparePublicTree(repository, baseline, initialPaths).matches, true);
 
@@ -59,6 +63,10 @@ test('release tag publisher detects any public tree drift before tagging', () =>
     writeFileSync(path.join(repository, 'NEW.md'), 'not merged\n');
     comparison = comparePublicTree(repository, baseline, allRepositoryPaths(repository));
     assert.deepEqual(comparison.missingFromPublic, ['NEW.md']);
+    writeFileSync(path.join(repository, special), 'different\n');
+    comparison = comparePublicTree(repository, baseline, [special, 'README.md']);
+    assert.deepEqual(comparison.changed, [special, 'README.md']);
+    assert.deepEqual(comparison.extraInPublic, ['.gitattributes', 'package.json']);
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }

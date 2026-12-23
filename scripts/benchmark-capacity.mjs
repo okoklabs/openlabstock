@@ -18,8 +18,11 @@ const scales = parseScales(process.env.BENCHMARK_SCALES);
 const measurementNames = new Set([
   'login', 'bootstrap', 'recordFirstPage', 'allTransactions', 'auditXlsxExport',
   'ordinaryWrite', 'ordinaryCorrection', 'quantityImport', 'trackedChange', 'backup',
+  'warehouseLookup', 'warehouseWithdrawal',
 ]);
 const selectedMeasurements = parseMeasurements(process.env.BENCHMARK_MEASUREMENTS);
+const benchmarkWarehouse = !selectedMeasurements || selectedMeasurements.has('warehouseLookup')
+  || selectedMeasurements.has('warehouseWithdrawal');
 const keepData = ['1', 'true'].includes(String(process.env.BENCHMARK_KEEP_DATA ?? '').toLowerCase());
 const initialPassword = 'benchmark-only-password';
 
@@ -59,6 +62,8 @@ async function startApp(dataDir, backupDir) {
       HOST: '127.0.0.1',
       PORT: String(port),
       SQLITE_BUSY_TIMEOUT_MS: '10000',
+      TRUST_PROXY: '0', WAREHOUSE_SYNC_MODE: '', OPENLABSTOCK_PORTABLE: '0',
+      WAREHOUSE_TERMINAL: benchmarkWarehouse ? '1' : '0',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -86,13 +91,14 @@ async function stopApp(child) {
   if (child.exitCode === null) child.kill('SIGKILL');
 }
 
-async function request(origin, pathname, { method = 'GET', body, cookie = '' } = {}) {
+async function request(origin, pathname, { method = 'GET', body, cookie = '', sessionId } = {}) {
   const started = performance.now();
   const response = await fetch(`${origin}${pathname}`, {
     method,
     headers: {
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       ...(cookie ? { Cookie: cookie } : {}),
+      ...(sessionId ? { 'X-Warehouse-Session': sessionId } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -346,6 +352,49 @@ async function benchmarkScale(root, count) {
       return result.elapsedMs;
     });
     await record('backup', async () => runBackup(scaleDir, backupDir));
+    if (benchmarkWarehouse) {
+      activeMeasurement = 'warehouseSetup';
+      const quantity = warmups + samples + 1;
+      const { payload: { unit } } = await request(app.origin, '/api/inventory-units', {
+        method: 'POST', cookie,
+        body: {
+          materialId: fixtures.trackedMaterial.id, unitType: 'lot', label: 'BENCH-LOT',
+          balances: [{ statusId: fixtures.status.id, quantity, accessScope: 'shared' }],
+        },
+      });
+      const identity = await request(app.origin, '/api/warehouse/identify', {
+        method: 'POST', body: { username: 'admin', password: initialPassword },
+      });
+      const terminal = {
+        sessionId: identity.payload.sessionId,
+        cookie: identity.response.headers.get('set-cookie').split(';', 1)[0],
+      };
+      const code = encodeURIComponent('https://old.example.test/?unit=' + unit.id);
+      const lookup = async (expected) => {
+        const { payload: { items }, elapsedMs } = await request(app.origin, '/api/warehouse/items?code=' + code, terminal);
+        if (items.length !== 1 || items[0].id !== unit.id || items[0].choices[0]?.quantity !== expected) {
+          throw new Error('Unexpected warehouse unit or balance');
+        }
+        return elapsedMs;
+      };
+      await record('warehouseLookup', () => lookup(quantity));
+      let withdrawals = 0;
+      await record('warehouseWithdrawal', async () => {
+        const result = await request(app.origin, '/api/warehouse/register', {
+          method: 'POST', ...terminal,
+          body: {
+            requestId: randomUUID(), type: 'out', counterparty: '容量基准项目',
+            lines: [{ kind: 'unit', id: unit.id, statusId: fixtures.status.id, accessScope: 'shared', positionCode: '', quantity: 1 }],
+          },
+        });
+        if (result.response.status !== 201 || result.payload.transactionIds?.length !== 1) {
+          throw new Error('Expected one new warehouse withdrawal');
+        }
+        withdrawals += 1;
+        return result.elapsedMs;
+      });
+      if (withdrawals) await lookup(quantity - withdrawals);
+    }
     const databaseBytes = await sqliteFootprintBytes(databasePath);
     return {
       seededTransactions: count,

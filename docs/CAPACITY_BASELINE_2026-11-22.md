@@ -34,3 +34,15 @@ pnpm run benchmark:capacity
 ```
 
 共享 PostgreSQL 压测必须另建测试环境，不能把 service role key 放进浏览器、worker 或命令历史。
+
+### 单独复测仓库登记
+
+```powershell
+$env:BENCHMARK_SCALES='1000,50000'
+$env:BENCHMARK_MEASUREMENTS='warehouseLookup,warehouseWithdrawal'
+$env:BENCHMARK_SAMPLES='20'
+$env:BENCHMARK_WARMUPS='1'
+corepack pnpm run benchmark:capacity
+```
+
+在临时 SQLite 实例上分别测量旧标签定位和单行批次出库的本机 HTTP 往返时间（含 JSON 解析）。建批次、身份识别和最后的余额复查不计时。每次出库都使用新单号，包含预热在内每次扣减一件。历史流水条数不等于库存单元数量；结果不代表扫码硬件、浏览器渲染、网络补传或多机并发。
