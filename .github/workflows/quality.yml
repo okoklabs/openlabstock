@@ -73,17 +73,25 @@ jobs:
           OPENLABSTOCK_FLOW_MATRIX: '1'
         run: pnpm run test:e2e --workers=2
 
-      - name: Detect release version change
+      - name: Detect release version or packaging workflow change
         if: github.event_name == 'push' && github.repository == 'okoklabs/openlabstock'
         id: candidate
         run: |
           previous=$(git show HEAD^:package.json | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
           current=$(node -p "require('./package.json').version")
-          if [[ "$current" != "$previous" ]]; then echo 'package=true' >> "$GITHUB_OUTPUT"; fi
+          if [[ "$current" != "$previous" ]] || ! git diff --quiet HEAD^ HEAD -- .github/workflows/quality.yml .github/workflows/release.yml; then
+            echo 'package=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Package verified main once
         if: steps.candidate.outputs.package == 'true'
-        run: pnpm run release
+        shell: bash
+        run: |
+          pnpm run release
+          tag=$(node --input-type=module -e "import {releaseArtifactNames} from './scripts/release-version.mjs'; import pkg from './package.json' with {type:'json'}; console.log(releaseArtifactNames(pkg.version).releaseTag)")
+          base="OpenLabStock-production-$tag"
+          mkdir release-output
+          cp "../openlabstock-releases/$base.tar.gz" "../openlabstock-releases/$base.manifest.txt" release-output/
 
       - name: Retain tested server package for tag promotion
         if: steps.candidate.outputs.package == 'true'
@@ -91,8 +99,8 @@ jobs:
         with:
           name: verified-main-${{ github.sha }}-${{ github.run_attempt }}
           path: |
-            ../openlabstock-releases/OpenLabStock-production-*.tar.gz
-            ../openlabstock-releases/OpenLabStock-production-*.manifest.txt
+            release-output/OpenLabStock-production-*.tar.gz
+            release-output/OpenLabStock-production-*.manifest.txt
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
