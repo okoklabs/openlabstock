@@ -6,6 +6,7 @@ const flows = {
   'first-ledger': '首次使用与恢复入口',
   workspace: '原地配对与已有库存保护',
   'review-pages': '差异清单分页与离线搜索',
+  merge: '双方核对合并与旧标签接续',
   migrate: '首次迁入空服务器与确认前保护',
   stocktake: '微量盘差登记',
   restore: '单机密码帮助与备份换机', pair: '空白机配对', login: '登录与扫码确认',

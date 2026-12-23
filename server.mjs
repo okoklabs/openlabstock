@@ -1862,13 +1862,16 @@ async function handleWarehouseSettings(request, response) {
     if (state.active !== workspaceSlot || !state.hasSecondary) return null;
     return { ...state, blocked: Boolean(view.warehouseSync.head()), cancelled: process.env.OPENLABSTOCK_SWITCH_BLOCKED === '1' };
   };
+  const sessionToken = parseCookies(request.headers.cookie)[sessionCookieName];
   if (request.method === 'GET') {
     const config = warehouseSyncConfig;
     const workspaceState = workspaceInfo();
     return sendJson(response, 200, {
       mode, configured: config?.mode === mode,
       workspace: workspaceState,
-      ...(mergePilot() && mode === 'terminal' ? { pendingMerge: view.warehouseSync.pendingMerge()?.digest ?? null } : {}),
+      ...(mergePilot() ? { mergePilot: true, ...(mode === 'terminal'
+        ? { pendingMerge: view.warehouseSync.pendingMerge()?.digest ?? null,
+          proposal: !config && !view.warehouseSync.pendingMerge() ? mergeTransport.proposal(sessionToken) : null } : {}) } : {}),
       canInitialize: mode === 'terminal' && !config && !workspaceState?.next
         && !(workspaceSlot === 'local' && workspaceState?.hasSecondary) && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
@@ -1880,7 +1883,6 @@ async function handleWarehouseSettings(request, response) {
   if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
   const input = await readJsonBody(request);
   const { action, code, origin, next, confirmation } = input;
-  const sessionToken = parseCookies(request.headers.cookie)[sessionCookieName];
   const requirePairingOwner = write => {
     requireCurrentOwner(write);
     const state = mode === 'terminal' && workspace?.status();
@@ -1963,7 +1965,7 @@ async function handleWarehouseSettings(request, response) {
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
   const reviewHistory = action === 'test' && !current && input.reviewHistory === true;
-  let { baseline, revision, reviewVersion, inventoryUnitSync, materialLabels, historyProof, historyIndex, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
+  let { baseline, revision, reviewVersion, inventoryUnitSync, materialLabels, historyProof, historyIndex, reviewedMerge, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
     initialize: !current, afterOperation, history: !current && !view.warehouseSync.canInitialize(),
     reviewHistory,
   });
@@ -1996,6 +1998,7 @@ async function handleWarehouseSettings(request, response) {
       plan.differences = pairingReview.preview(plan.differences, sessionToken, reviewHistory
         ? { index: historyIndex, baseline, proof: historyProof, sync: view.warehouseSync,
           scope: JSON.stringify([new URL(config.destination).origin, config.warehouseId, config.deviceId]) } : undefined);
+      if (mergePilot() && reviewedMerge === 1 && plan.differences.mapping) plan.differences.canPropose = true;
     } else pairingReview.clear();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
       plan, ...(plan && plan.mode !== 'review' ? { confirmation: fingerprint } : {}),

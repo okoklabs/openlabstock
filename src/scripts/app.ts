@@ -1,4 +1,5 @@
 import { renderPairingDifferences, type PairingDifferences, type StockEventType } from './pairing-review';
+import { mergeControls, type Proposal } from './merge-review';
 import { stocktakeQuantitiesEqual } from '../../packages/core/src/application/inventory/stocktake.mjs';
 import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { compareStockAlerts, needsStockAlert } from '../../packages/core/src/domain/inventory/stock-alert.mjs';
@@ -5222,6 +5223,7 @@ function selectSettingsPanel(panel: SettingsPanel) {
 }
 
 type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean; canMigrate?: boolean;
+  mergePilot?: boolean; pendingMerge?: string | null; proposal?: Proposal | null;
   device?: { id: string; name: string; lastSeenAt: string | null } | null;
   workspace?: { active: 'local' | 'connected'; next: 'local' | 'connected' | null; blocked: boolean; cancelled: boolean; hasSecondary: boolean } | null;
   origin: string | null; lastSyncAt?: string | null };
@@ -5346,6 +5348,7 @@ function ensureWarehouseSyncModal() {
   async function loadPanel(showPairing = false) {
     window.clearTimeout(timer);
     const request = ++generation;
+    clearPreview();
     workspacePanel.hidden = true;
     heading.textContent = warehouseSettingsMode() === 'terminal' ? '本机同步' : '连接仓库登记机';
     const details = $('[data-device-details]', panel)!;
@@ -5367,6 +5370,17 @@ function ensureWarehouseSyncModal() {
       status.textContent = '';
       hint.textContent = '';
       renderWorkspace(config);
+      const merge = mergeControls({
+        post: payload => api(endpoint, { method: 'POST', body: JSON.stringify(payload) }),
+        askConfirmation, formatNumber, formatExportTime, review, actions, status, intro, heading, code, codeField, scope, explanation,
+        active: () => request === generation && Boolean(warehouseSyncModal?.classList.contains('open')),
+        reload: async (connected, message) => {
+          if (connected) await loadBootstrap();
+          if (request !== generation) return;
+          await loadPanel(true);
+          if (message && generation === request + 1 && !codeField.hidden) status.textContent = message;
+        },
+      });
       if (config.mode === 'receiver') {
         code.type = 'text';
         heading.textContent = '连接仓库登记机';
@@ -5396,6 +5410,11 @@ function ensureWarehouseSyncModal() {
               confirmLabel: '确认解绑' }) && request === generation) await change('unbind');
           });
         }
+        const showInbox = () => {
+          if (config.mergePilot && !actions.querySelector('[data-merge-inbox]')) {
+            addAction('查看合并申请', false, () => merge.inbox()).dataset.mergeInbox = '';
+          }
+        };
         const issueCode = async (migration: boolean) => {
           if (migration && !await askConfirmation({ title: '允许迁入一份本机库存？',
             message: '持码电脑可在 10 分钟内迁入库存、流水和成员。服务器所有者保持不变。', confirmLabel: '生成迁入码' })) return;
@@ -5425,12 +5444,14 @@ function ensureWarehouseSyncModal() {
             status.textContent = '已选中' + kind + '，按 Ctrl+C 复制。';
           });
           copy.dataset.copyPairingCode = '';
+          if (!migration) showInbox();
           status.textContent = migration ? '迁入码已生成，等待仓库电脑确认。' : '配对码已生成，等待仓库电脑连接。';
           code.focus();
           code.select();
         };
         if (config.canMigrate) addAction('生成迁入码', false, () => issueCode(true));
         addAction(config.configured ? '显示配对码' : '生成配对码', true, () => issueCode(false));
+        if (config.configured) showInbox();
         return;
       }
 
@@ -5531,6 +5552,16 @@ function ensureWarehouseSyncModal() {
         code.type = 'password';
         code.readOnly = false;
         codeField.hidden = false;
+        if (config.pendingMerge) {
+          connection.open = true;
+          merge.recover(config.pendingMerge);
+          return;
+        }
+        if (config.proposal) {
+          connection.open = true;
+          merge.resume(config.proposal);
+          return;
+        }
       }
       const preview = async (reviewHistory = false) => {
         const pairingCode = code.value.trim();
@@ -5553,7 +5584,8 @@ function ensureWarehouseSyncModal() {
               : plan.migrationHint === 'request' ? '普通配对码不能上传本机库存。请让服务器所有者在「仓库同步」生成迁入码。'
               : '请核对服务器地址和数据来源。';
             status.textContent = `未开启同步，原库存不变。${next}\n${result.origin}\n本机 ${plan.localMaterials} 项耗材 · 服务器 ${result.materials} 项耗材`;
-            renderPairingDifferences(review, plan.differences, { api, formatNumber, formatExportTime, eventTypeLabel, cloneButtonIcon });
+            renderPairingDifferences(review, plan.differences, { api, formatNumber, formatExportTime, eventTypeLabel, cloneButtonIcon,
+              offerMerge: (output, selection) => merge.offer(output, selection, result.origin) });
             if (!plan.migrationHint && plan.differences.history === 'different' && !plan.differences.ledger) {
               const compare = addAction('核对历史流水', false, () => preview(true));
               compare.dataset.compareHistory = '';

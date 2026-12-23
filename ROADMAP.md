@@ -18,7 +18,7 @@
 1. **先保证单机闭环**：断网首次启动、建成员、手工出入库、盘点、导出、异机恢复；选择启动界面不切换账本、不自动登录。见[仓库登记与验收](./docs/WAREHOUSE_TERMINAL.md)。
 2. **再保证交接**：参考 [Odoo POS 的工牌与人员切换](https://www.odoo.com/documentation/19.0/applications/sales/point_of_sale/extra/employee_login.html)。保留本机账号密码、个人码和已有卡片；结束、换人或超时清空上个人的清单。需要管理权限时回工作台验证，后续按需评估单次批准，不常驻管理员。
 3. **最后验证可选同步**：借鉴 [Odoo 的待提交订单](https://github.com/odoo/odoo/blob/19.0/addons/point_of_sale/static/src/app/services/pos_store.js)。本机只使用 SQLite，配对后通过统一的应用接口与自托管 SQLite 或托管 PostgreSQL 同步。同步所需组件必须支持免费开源的生产部署，不依赖付费适配器或额外同步服务。目录只读下发，不含密码验证数据或管理权限；库存按唯一操作号、事务和回执防重，不用最后写入覆盖余额。继续验证[成员目录增量与重启恢复](./docs/OPENLABSTOCK_CONSUMPTION.md#成员目录沿用-sqlite-与现有拉取协议)、托管环境的租户隔离和两类接收端的补传契约。
-4. **同一份库存**：联网不创建另一份可切换的库存。自托管已支持空服务器首次迁入、压缩传输、耗材差异分页、历史流水只读核对和[档案对应、逐笔核对与库存试算](./docs/WAREHOUSE_TERMINAL.md)。独立流水不自动合并。[合并试点](./docs/OPENLABSTOCK_CONSUMPTION.md)已在隔离 SQLite 双进程中验证双方确认、HTTP 传输、取消、重启查回执、原地配对、[旧标签对应](./docs/QR_CODE_WORKFLOW.md#接入服务器后继续用旧标签)和配对后离线补传，默认关闭。下一步完成双方网页确认和设备验收；托管首次迁入和大批量分段核对仍需单独验收。不得以同名或余额相同判定历史一致。
+4. **同一份库存**：联网不创建另一份可切换的库存。自托管已支持空服务器首次迁入、压缩传输、耗材差异分页、历史流水只读核对和[档案对应、逐笔核对与库存试算](./docs/WAREHOUSE_TERMINAL.md)。独立流水不自动合并。[合并试点](./docs/OPENLABSTOCK_CONSUMPTION.md)已在隔离 SQLite 双进程中验证双方确认、HTTP 传输、取消、重启查回执、原地配对、[旧标签对应](./docs/QR_CODE_WORKFLOW.md#接入服务器后继续用旧标签)和配对后离线补传，默认关闭。双方网页确认已通过桌面、平板和手机浏览器回归，下一步验证实机操作与中断恢复；托管首次迁入和大批量分段核对仍需单独验收。不得以同名或余额相同判定历史一致。
 
 ### 同步推进顺序
 

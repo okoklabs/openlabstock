@@ -15,8 +15,9 @@ type MappingPreview = ReviewPage<{
 }> & { planId: string };
 type StockEstimate = ReviewPage<{
   name: string; remoteName?: string; before?: number; after?: number; unit?: string; reason?: string; count: number; recorded: number;
-}> & { included: number; excluded: number; recorded: number; pending: number };
+}> & { included: number; excluded: number; recorded: number; pending: number; estimateId?: string };
 export type PairingDifferences = {
+  canPropose?: boolean;
   onlyLocal: number; onlyRemote: number; quantities: number; profiles: number;
   directory: boolean; units: boolean; pending: boolean; history: 'same' | 'different' | 'unverified';
   ledger?: LedgerComparison;
@@ -26,6 +27,7 @@ export type PairingDifferences = {
 };
 
 type ReviewTools = {
+  offerMerge?: (output: HTMLElement, selection: { planId: string; estimateId: string; count: number; recorded: number }) => void;
   api: <T>(url: string, options: RequestInit) => Promise<T>;
   formatNumber: (value: number) => string;
   formatExportTime: (value: string) => string;
@@ -229,6 +231,11 @@ export function renderPairingDifferences(container: HTMLElement, diff: PairingDi
             row.insertCell().textContent = item.reason ?? amount(item.after);
           },
         });
+        if (diff.canPropose && estimate.estimateId && !estimate.excluded && !estimate.pending) {
+          if (chosen.size !== plan.total) status.textContent += '请确认所有档案，包括已登记的流水，再重新试算。';
+          else tools.offerMerge?.(output, { planId: plan.planId, estimateId: estimate.estimateId,
+            count: estimate.included, recorded: estimate.recorded });
+        }
         output.scrollIntoView({ block: 'nearest' });
       } catch (error) {
         if (version === revision) status.textContent = (error as Error).message;

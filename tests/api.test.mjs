@@ -1282,6 +1282,15 @@ async function mergeOverHttp(t, interrupt) {
     }
     const { attempt, digest } = await call(local, { action: 'merge-propose', ...selection });
     const submit = { action: 'merge-submit', ...selection, attempt, confirmation: digest };
+    const status = { ...submit, action: 'merge-status' };
+    assert.equal((await call(local, status)).state, 'waiting');
+    const proposal = (await call(local)).proposal;
+    assert.equal(proposal.attempt, attempt);
+    assert.equal(proposal.code, undefined);
+    assert.equal(proposal.key, undefined);
+    const other = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, local);
+    assert.equal((await request(settings, { origin: local, session: other })).payload.proposal, null);
+    assert.equal((await request(settings, { origin: local, session: other, method: 'POST', body: status })).response.status, 409);
     await call(local, submit, 409);
     assert.equal((await call(local)).pendingMerge, null);
     const inbox = (await call(remote, { action: 'merge-inbox' })).request;
@@ -1294,6 +1303,7 @@ async function mergeOverHttp(t, interrupt) {
     await call(remote, { ...approve, confirmation: 'other' }, 409);
     assert.equal((await request(settings, { origin: remote, body: approve, method: 'POST' })).response.status, 403);
     await call(remote, approve);
+    assert.equal((await call(local, status)).state, 'approved');
     assert.deepEqual(await stock(remote), [7, 1]);
     return submit;
   }

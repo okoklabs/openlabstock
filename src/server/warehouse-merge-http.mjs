@@ -140,6 +140,12 @@ export function createMergeTransport({ mutations, getStorage, getConfig, backupD
     }
 
     const item = current();
+    if (action === 'status') {
+      if (!item || item.attempt !== attempt || item.digest !== digest || item.key !== key || item.scope !== scope) {
+        return { state: 'closed' };
+      }
+      return { state: item.approved ? 'approved' : 'waiting' };
+    }
     function grant() {
       if (!item?.approved || current() !== item || item.digest !== digest || item.attempt !== attempt
           || item.key !== key || item.scope !== scope || !key) throw expired();
@@ -212,20 +218,32 @@ export function createMergeTransport({ mutations, getStorage, getConfig, backupD
       if (reply?.digest !== digest || typeof reply.attempt !== 'string' || reply.attempt.length !== 36
           || typeof reply.key !== 'string' || reply.key.length !== 36) throw expired();
       authorize();
-      outbound = { scope, digest, attempt: reply.attempt, key: reply.key, estimateId: input.estimateId };
+      outbound = { scope, digest, attempt: reply.attempt, key: reply.key, estimateId: input.estimateId,
+        planId: input.planId, count: batch.transactions.length };
       return { digest, attempt: reply.attempt, count: batch.transactions.length };
     }
 
     const transfer = outbound;
-    if (action !== 'merge-submit' || !transfer || transfer.scope !== scope || transfer.digest !== confirmation
-        || transfer.attempt !== input.attempt || transfer.estimateId !== input.estimateId) throw expired();
+    if (!['merge-submit', 'merge-status'].includes(action) || !transfer || transfer.scope !== scope || transfer.digest !== confirmation
+        || transfer.attempt !== input.attempt || transfer.estimateId !== input.estimateId
+        || transfer.planId !== input.planId || !review.ownsSelection(transfer, session)) throw expired();
     const { digest, attempt, key } = transfer;
     const message = { digest, attempt, scope, key };
+    if (action === 'merge-status') {
+      const result = await exchange(config, 'status', message);
+      if (result.state === 'closed' && outbound === transfer) outbound = undefined;
+      return result;
+    }
     const ready = await exchange(config, 'ready', message);
     if (!ready?.ready || ready.attempt !== attempt || ready.digest !== digest) throw expired();
     return sendReviewedMerge({ review, selection: input, session, confirmation, attempt }, {
       ...dependencies, authorize, readRemote, preparePairing, send: () => exchange(config, 'commit', message),
     });
   }
-  return { settings, receive };
+  function proposal(session) {
+    if (!outbound || !review.ownsSelection(outbound, session)) return null;
+    const { planId, estimateId, digest, attempt, count, scope } = outbound;
+    return { planId, estimateId, digest, attempt, count, origin: JSON.parse(scope)[0] };
+  }
+  return { settings, receive, proposal };
 }

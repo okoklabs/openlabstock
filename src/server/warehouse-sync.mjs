@@ -113,12 +113,15 @@ export function createPairingReview() {
     current.lastEstimate = preview.reviewId;
     return preview;
   }
-  function prepare({ planId, estimateId }, session, freshHistory) {
-    if (!current?.selection || current.planId !== planId || current.selection.estimateId !== estimateId
-        || !current.session.equals(hash(session))) throw failure(409, '请完成本次核对并重新试算。');
+  function ownsSelection({ planId, estimateId }, session) {
+    return Boolean(current?.selection && current.planId === planId && current.selection.estimateId === estimateId
+        && current.session.equals(hash(session)));
+  }
+  function prepare(input, session, freshHistory) {
+    if (!ownsSelection(input, session)) throw failure(409, '请完成本次核对并重新试算。');
     return prepareReviewedMerge(freshHistory, current.stamp, current.selection);
   }
-  return { preview, page, estimate, prepare, clear };
+  return { preview, page, estimate, prepare, clear, ownsSelection };
 }
 
 export function readWarehouseSyncConfig(environment) {

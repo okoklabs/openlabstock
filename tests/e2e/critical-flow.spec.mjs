@@ -484,6 +484,84 @@ test('登记机最近联系、改名和二次确认解绑', async ({ page }, tes
   } finally { await center.stop(); }
 });
 
+test('两端所有者在仓库同步核对旧标签，批准之后仍需本机确认', { tag: '@flow-merge' }, async ({ page, browser }, testInfo) => {
+  const env = { NODE_ENV: 'production', INITIAL_ADMIN_PASSWORD: 'test-only-local', OPENLABSTOCK_MERGE_PILOT: '1' };
+  const center = await startApp({ ...env, WAREHOUSE_TERMINAL: '0' });
+  const terminal = await startApp({ ...env, OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1' });
+  const server = await browser.newPage({ viewport: page.viewportSize() });
+  try {
+    const setup = async (client, origin, username, quantity) => {
+      const post = async (path, data) => {
+        const response = await client.post(origin + '/api/' + path, { data });
+        expect(response.ok()).toBeTruthy();
+        return response.json();
+      };
+      await post('login', { username, password: env.INITIAL_ADMIN_PASSWORD });
+      expect((await client.patch(origin + '/api/profile', { data: { name: '陈同学' } })).ok()).toBeTruthy();
+      const { material } = await post('materials', { name: '移液管', category: '测试', unit: '支' });
+      await post('transactions', { materialId: material.id, quantity, type: 'in', counterparty: '采购测试' });
+      return material.id;
+    };
+    const oldId = await setup(page.request, terminal.url, 'warehouse-admin', 6);
+    const newId = await setup(server.request, center.url, 'admin', 7);
+    await server.goto(center.url);
+    const receiver = await openWarehouseSync(server, testInfo);
+    const click = (panel, name) => panel.getByRole('button', { name, exact: true }).click();
+    await click(receiver, '生成配对码');
+    await expect(receiver.getByLabel('配对码', { exact: true })).toBeVisible();
+    const code = await receiver.getByLabel('配对码', { exact: true }).inputValue();
+    await page.goto(terminal.url);
+    const panel = await openWarehouseSync(page, testInfo);
+    await panel.locator('[data-sync-disclosure]').click();
+    await panel.getByLabel('配对码').fill(code);
+    await click(panel, '测试连接');
+    await click(panel, '核对历史流水');
+    await panel.getByText('核对档案和流水，试算库存').click();
+    await panel.getByLabel('确认对应成员：陈同学').check();
+    await panel.getByLabel('确认对应耗材：移液管').check();
+    await click(panel, '计入');
+    await click(panel, '试算库存');
+    await click(panel, '发送给服务器核对');
+    await page.locator('[data-confirm-submit]').click();
+    await click(panel, '查询审批结果');
+    await expect(panel).toContainText('服务器尚未批准');
+    await click(receiver, '查看合并申请');
+    await expect(receiver).toContainText('7 → 13');
+    const ref = (await panel.locator('[data-sync-intro]').innerText()).match(/申请号 [A-F0-9]{8}/);
+    expect(ref).toBeTruthy();
+    await expect(receiver).toContainText(ref[0]);
+    await receiver.getByText('查看旧标签对应关系').click();
+    await receiver.getByText('旧码尾号 ' + oldId.slice(-6)).click();
+    await expect(receiver.getByText('旧码：' + oldId)).toBeVisible();
+    await expect(receiver.getByText('现码：' + newId)).toBeVisible();
+    await receiver.getByText('旧码尾号 ' + oldId.slice(-6)).click();
+    await expect(receiver.locator('.modal-body')).toHaveJSProperty('scrollWidth', await receiver.locator('.modal-body').evaluate(el => el.clientWidth));
+    await receiver.locator('.warehouse-sync-modal').screenshot({ path: testInfo.outputPath('approval.png') });
+    await click(receiver, '批准清单');
+    await server.locator('[data-confirm-submit]').click();
+    await expect(receiver).toContainText('已批准');
+    if (testInfo.project.name === 'desktop') {
+      await page.reload();
+      await openWarehouseSync(page, testInfo);
+      await expect(panel).toContainText(ref[0]);
+      await expect(panel.getByLabel('配对码')).toHaveValue('');
+      await panel.getByLabel('配对码').fill(code);
+    }
+    await click(panel, '查询审批结果');
+    await click(panel, '合并并开启同步');
+    await page.locator('.modal-footer [data-confirm-cancel]').click();
+    expect((await readBootstrap(server)).transactionTotal).toBe(1);
+    await click(panel, '合并并开启同步');
+    await page.locator('[data-confirm-submit]').click();
+    await expect(panel).toContainText('库存服务器同步');
+    expect((await readBootstrap(page)).materials[0]).toMatchObject({ id: newId, quantity: 13, previousLabels: [oldId] });
+    expect((await readBootstrap(server)).transactionTotal).toBe(2);
+  } finally {
+    await server.close();
+    await Promise.all([terminal.stop(), center.stop()]);
+  }
+});
+
 test('完整核对清单支持跨页搜索，服务器离线后仍能核对', { tag: '@flow-review-pages' }, async ({ page, request }, testInfo) => {
   const env = { NODE_ENV: 'production', INITIAL_ADMIN_PASSWORD: 'test-review-pages' };
   const center = await startApp({ ...env, WAREHOUSE_TERMINAL: '0' });
