@@ -1193,6 +1193,194 @@ test('超过 5 MB 的历史流水压缩迁入后与原库存逐笔一致', async
   }
 });
 
+test('独立库存经 HTTP 双方确认：未送达可取消，回执丢失后重启只查询', t => mergeOverHttp(t, true));
+test('独立库存经 HTTP 原地接续：已登记不重复计入，断网出库重连只补传新流水', t => mergeOverHttp(t, false));
+
+async function mergeOverHttp(t, interrupt) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-merge-http-'));
+  const local = 'http://127.0.0.1:' + await freePort();
+  const remote = 'http://127.0.0.1:' + await freePort();
+  const env = { NODE_ENV: 'production', INITIAL_ADMIN_PASSWORD: 'test-merge-only', OPENLABSTOCK_MERGE_PILOT: '1' };
+  const { decodeMigration } = await import('../src/server/warehouse-migration.mjs');
+  let terminal, receiver, source, target, interruption, deferred;
+  const actions = [];
+  const relay = createHttpServer(async (incoming, outgoing) => {
+    try {
+      const chunks = [];
+      for await (const chunk of incoming) chunks.push(chunk);
+      const upload = incoming.method === 'POST';
+      const body = upload ? Buffer.concat(chunks) : undefined;
+      const action = upload && (await decodeMigration(body)).action;
+      if (action) actions.push(action);
+      const headers = { Authorization: incoming.headers.authorization };
+      if (upload) headers['Content-Encoding'] = 'gzip';
+      const forward = () => fetchForTest(remote + incoming.url, { method: incoming.method, headers, body });
+      if (action === 'commit' && interruption === 'before') {
+        deferred = forward;
+        return outgoing.destroy();
+      }
+      const response = await forward();
+      const result = await response.text();
+      if (action === 'commit' && interruption === 'after' && response.ok) return outgoing.destroy();
+      if (interruption === 'missing-proof' && incoming.url.includes('mergeAttempt=')) {
+        const snapshot = JSON.parse(result);
+        delete snapshot.merge;
+        return outgoing.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(snapshot));
+      }
+      outgoing.writeHead(response.status, { 'Content-Type': 'application/json' }).end(result);
+    } catch { outgoing.writeHead(503).end(); }
+  });
+  const origin = interrupt ? 'http://127.0.0.1:' + await listenForTest(relay) : remote;
+  t.after(async () => {
+    if (relay.listening) relay.close();
+    await Promise.all([stopServer(terminal), stopServer(receiver)]);
+    await rm(dir, { recursive: true, force: true });
+  });
+  async function restart() {
+    await Promise.all([stopServer(terminal), stopServer(receiver)]);
+    terminal = await startServer(local, path.join(dir, 'source'), { ...env, OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1' });
+    receiver = await startServer(remote, path.join(dir, 'target'), env);
+    source = await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, local);
+    target = await login('admin', env.INITIAL_ADMIN_PASSWORD, remote);
+  }
+  const settings = '/api/warehouse-sync/settings';
+  async function call(url, body, status = 200, route = settings, method = body ? 'POST' : 'GET') {
+    const { response, payload } = await request(route, { origin: url, session: url === local ? source : target, method, body });
+    assert.equal(response.status, status, (body?.action ?? route) + ': ' + JSON.stringify(payload));
+    return payload;
+  }
+  await restart();
+  for (const url of [local, remote]) {
+    await call(url, { name: '测试登记员', note: '', tagIds: [] }, 200, '/api/profile', 'PATCH');
+    const { material } = await call(url, { name: '移液管', category: '测试', unit: '支' }, 201, '/api/materials');
+    if (!interrupt && url === local) {
+      await call(url, { materialId: material.id, type: 'in', quantity: 7, counterparty: '已经在服务器登记' }, 201, '/api/transactions');
+    }
+    await call(url, { materialId: material.id, type: 'in', quantity: url === local ? 6 : 7, counterparty: '测试' }, 201, '/api/transactions');
+  }
+  const { code } = await call(remote, { action: 'pairing-code', origin });
+  const stock = async url => {
+    const data = await call(url, null, 200, '/api/bootstrap');
+    return [data.materials[0].quantity, data.transactionTotal];
+  };
+  async function propose(unmatched = false) {
+    const { plan: { differences } } = await call(local, { action: 'test', code, reviewHistory: true });
+    const { planId, examples } = differences.mapping;
+    const lines = differences.ledger.examples;
+    const { estimateId } = await call(local, { action: 'review-estimate', planId,
+      confirmed: examples.map(row => row.key), include: lines.filter(row => row.quantity === 6).map(row => row.localIndex),
+      recorded: lines.filter(row => row.quantity === 7).map(row => row.localIndex) });
+    const selection = { planId, estimateId, code };
+    if (unmatched) {
+      const blocked = await call(local, { action: 'merge-propose', ...selection }, 409);
+      assert.match(blocked.error, /未核对的空档案/);
+      assert.equal((await call(remote, { action: 'merge-inbox' })).request, null);
+      return;
+    }
+    const { attempt, digest } = await call(local, { action: 'merge-propose', ...selection });
+    const submit = { action: 'merge-submit', ...selection, attempt, confirmation: digest };
+    await call(local, submit, 409);
+    assert.equal((await call(local)).pendingMerge, null);
+    const inbox = (await call(remote, { action: 'merge-inbox' })).request;
+    assert.deepEqual(inbox.rows.map(row => [row.before, row.after, row.targetMember]), [[7, 13, '测试登记员']]);
+    assert.equal(inbox.digest, digest);
+    assert.equal(inbox.key, undefined);
+    const approve = { action: 'merge-approve', attempt, confirmation: digest };
+    await call(remote, { ...approve, confirmation: 'other' }, 409);
+    assert.equal((await request(settings, { origin: remote, body: approve, method: 'POST' })).response.status, 403);
+    await call(remote, approve);
+    assert.deepEqual(await stock(remote), [7, 1]);
+    return submit;
+  }
+
+  if (!interrupt) {
+    const { material } = await call(local, { name: '未核对的空档案', category: '测试', unit: '支' }, 201, '/api/materials');
+    await propose(true);
+    await call(local, null, 200, '/api/materials/' + material.id, 'DELETE');
+  }
+  const first = await propose();
+  if (!interrupt) {
+    const original = await call(local, null, 200, '/api/bootstrap');
+    assert.equal((await call(local, first)).configured, true);
+    const after = await call(local, null, 200, '/api/bootstrap');
+    assert.deepEqual(after.transactions, original.transactions);
+    const materialId = after.materials[0].id;
+    assert.notEqual(materialId, original.materials[0].id);
+    assert.equal(materialId, (await call(remote, null, 200, '/api/bootstrap')).materials[0].id);
+    assert.deepEqual(await stock(remote), [13, 2]);
+    assert.deepEqual(await stock(local), [13, 2]);
+    const member = after.members.find(row => row.username === 'admin');
+    assert.equal(member.role, 'member');
+    await call(local, { newPassword: 'offline-member-password' }, 200, '/api/users/' + member.id + '/reset-password');
+    const operator = await login('admin', 'offline-member-password', local);
+    await stopServer(receiver);
+    const added = await request('/api/transactions', { origin: local, session: operator, method: 'POST',
+      body: { materialId, type: 'out', quantity: 2, counterparty: '断网后领用' }, requestHeaders: { 'X-Request-Id': randomUUID() } });
+    assert.equal(added.response.status, 201, JSON.stringify(added.payload));
+    assert.equal((await call(local)).pending, 1);
+    await restart();
+    for (let retry = 0; retry < 60 && (await call(local)).pending; retry++) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    assert.equal((await call(local)).pending, 0);
+    assert.deepEqual(await stock(remote), [11, 3]);
+    assert.deepEqual(await stock(local), [11, 3]);
+    return;
+  }
+  interruption = 'before';
+  await call(local, first, 502);
+  await call(local, { action: 'merge-recover', code }, 409);
+  await call(local, { action: 'merge-cancel', confirmation: 'wrong', code }, 409);
+  assert.equal((await call(local)).pendingMerge, first.confirmation);
+  assert.equal((await call(local, { action: 'merge-cancel', confirmation: first.confirmation, code })).cancelled, true);
+  assert.equal((await deferred()).status, 409);
+  assert.equal((await call(local)).pendingMerge, null);
+  assert.deepEqual(await stock(remote), [7, 1]);
+
+  const second = await propose();
+  interruption = 'after';
+  await call(local, second, 502);
+  assert.deepEqual(await stock(remote), [13, 2]);
+  assert.deepEqual(await stock(local), [6, 1]);
+  await call(local, second, 409);
+  await restart();
+  actions.length = 0;
+  assert.equal((await call(local)).pendingMerge, second.confirmation);
+  await call(local, { name: '核对中不应新增', category: '测试', unit: '支' }, 409, '/api/materials');
+  await call(local, { action: 'pair', code }, 409);
+  interruption = 'missing-proof';
+  await call(local, { action: 'merge-recover', code }, 409);
+  assert.deepEqual(await stock(local), [6, 1]);
+  interruption = undefined;
+  // Simulate a disk write failing on the final statement, after installing
+  // the snapshot and saving the pairing. Both must roll back with the marker.
+  const db = new DatabaseSync(path.join(dir, 'source', 'labstock.sqlite'));
+  try {
+    db.exec(`CREATE TRIGGER fail_final_confirmation BEFORE UPDATE ON metadata
+      WHEN OLD.key = 'warehouse_pending_merge' BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
+    await call(local, { action: 'merge-recover', code }, 500);
+    assert.equal((await call(local)).configured, false);
+    assert.equal((await call(local)).pendingMerge, second.confirmation);
+    assert.deepEqual(await stock(local), [6, 1]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM metadata WHERE key IN ('warehouse_sync_binding', 'warehouse_sync_settings')").get().n, 0);
+    db.exec('DROP TRIGGER fail_final_confirmation');
+  } finally { db.close(); }
+  assert.deepEqual(actions, ['lookup', 'lookup']);
+  actions.length = 0;
+  const result = await call(local, { action: 'merge-recover', code });
+  assert.equal(result.digest, second.confirmation);
+  assert.equal(result.count, 1);
+  assert.equal((await call(local)).pendingMerge, null);
+  assert.deepEqual(actions, ['lookup']);
+  assert.deepEqual(await stock(remote), [13, 2]);
+  assert.equal(result.configured, true);
+  assert.equal((await call(local)).configured, true);
+  assert.deepEqual(await stock(local), [13, 1]);
+  await restart();
+  assert.deepEqual(await stock(local), [13, 1]);
+  assert.equal((await call(local)).configured, true);
+}
+
 test('空服务器首次迁入保留流水与双方所有者，不传登录密码', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-migrate-'));
   const local = 'http://127.0.0.1:' + await freePort();

@@ -180,15 +180,16 @@ export function readWarehousePairingCode(input) {
   }
 }
 
-export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '', history = false, reviewHistory = false } = {}) {
+export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '', history = false, reviewHistory = false, mergeAttempt } = {}) {
   const url = new URL(warehouseSyncBaselinePath, config.destination);
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
   if (initialize) url.searchParams.set('initialize', '1');
   if (initialize && history) url.searchParams.set('history', '1');
   if (initialize && history && reviewHistory) url.searchParams.set('historyIndex', '1');
+  if (initialize && mergeAttempt) url.searchParams.set('mergeAttempt', mergeAttempt);
   let response;
   try {
-    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(reviewHistory ? 30000 : 5000),
+    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(reviewHistory || mergeAttempt ? 30000 : 5000),
       headers: { Authorization: `Bearer ${config.token}`,
         ...(config.migrationTicket ? { 'X-Migration-Ticket': config.migrationTicket } : {}) } });
   } catch {
@@ -403,6 +404,15 @@ export function getWarehouseBaseline(view, config, query) {
   }
   const result = warehouseBaselineEnvelope(config, query, afterOperation,
     sync.readBaseline(config.deviceId, afterOperation, accounts), { inventoryUnitSync: true });
+  // Read the receipt on the same synchronous pass as the first snapshot.
+  // An older backup may still know the device but not the committed batch.
+  if (initialize && query.has('mergeAttempt')) {
+    const attempt = query.get('mergeAttempt');
+    const record = isId(attempt) && sync.mergeAttempt?.(attempt);
+    const receipt = record && !record.cancelled && sync.mergeReceipt(record.digest);
+    if (!receipt) throw failure(409, '服务器快照缺少合并回执，未更改本机库存。');
+    result.merge = { attempt, scope: record.scope, receipt };
+  }
   if (initialize && query.get('history') === '1') {
     if (query.get('historyIndex') === '1' && sync.historyEvidence) {
       const { historyProof, historyIndex } = sync.historyEvidence();

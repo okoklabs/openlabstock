@@ -170,6 +170,7 @@ const required = [
   'src/server/windows-update.mjs', 'scripts/release-version.mjs', 'src/server/backup-copy.mjs',
   'src/server/warehouse-sync.mjs', 'src/server/warehouse-migration.mjs',
   'src/server/warehouse-merge.mjs',
+  'src/server/warehouse-merge-http.mjs',
   'packages/contracts/src/warehouse/migration.mjs', 'packages/core/src/domain/inventory/migration.mjs',
   'packages/contracts/src/warehouse/history.mjs',
   'packages/core/src/application/inventory/merge-preview.mjs',

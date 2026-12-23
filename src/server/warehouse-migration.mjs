@@ -6,6 +6,7 @@ import { hasMigrationFields } from '../../packages/contracts/src/warehouse/migra
 import { checkMigrationBalances } from '../../packages/core/src/domain/inventory/migration.mjs';
 
 const compress = promisify(gzip);
+export const compressTransfer = data => compress(data, { level: 1 });
 const decompress = promisify(gunzip);
 const error = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 export const migrationMaxBytes = 32 * 1024 * 1024;
@@ -53,7 +54,7 @@ export async function sendMigration(config, data, encoding, digest) {
   };
   const compressed = encoding === migrationEncoding;
   if (compressed) headers['Content-Encoding'] = migrationEncoding;
-  const body = compressed ? await compress(data, { level: 1 }) : data;
+  const body = compressed ? await compressTransfer(data) : data;
   const response = await fetch(new URL(warehouseMigrationPath, config.destination), {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60000), body, headers,
   }).catch(() => null);

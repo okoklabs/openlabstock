@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { prepareMergePreview } from '../../packages/core/src/application/inventory/merge-preview.mjs';
 import { planQuantityRegistration } from '../../packages/core/src/application/inventory/quantity-registration.mjs';
+import { checkMigrationBalances } from '../../packages/core/src/domain/inventory/migration.mjs';
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { historyReviewLimit } from '../../packages/contracts/src/warehouse/history.mjs';
 import { backupForSync } from './sqlite-mutations.mjs';
@@ -52,6 +53,34 @@ export function reviewHistory({ sync, baseline, index, proof, scope }, pending, 
   return { ledger, plan, stamp, source };
 }
 
+// A complete movement review alone says nothing about unused local items or
+// directory entries. Never let installing the server snapshot erase them.
+function checkCoverage({ sync, baseline }, plan, confirmed) {
+  const snapshot = sync.migrationSnapshot();
+  checkMigrationBalances(snapshot.baseline, snapshot.history);
+  const local = snapshot.baseline;
+  const agreed = new Set(confirmed);
+  for (const entry of plan.examples) {
+    if (!entry.key || !agreed.has(entry.key)) throw failure(409, '请先确认所有档案，包括标为已登记的流水。');
+  }
+  const materials = new Map(baseline.inventory.materials.map(item => [item.id, item]));
+  for (const item of local.inventory.materials) {
+    const remote = materials.get(item.id);
+    if (item.tracking_mode !== 'quantity' || (remote && (remote.unit !== item.unit
+        || remote.tracking_mode !== item.tracking_mode || remote.spec !== item.spec))
+        || (!remote && !agreed.has('material:' + item.id))) {
+      throw failure(409, '请先核对耗材“' + item.name + '”的档案与库存单元，本机数据已保留。');
+    }
+  }
+  const members = new Set(baseline.members.map(row => row.id));
+  const groups = new Set(baseline.groups.map(row => row.name));
+  const ownerId = sync.ownerId();
+  if (local.members.some(row => row.id !== ownerId && !members.has(row.id) && !agreed.has('member:' + row.id))
+      || local.groups.some(row => !groups.has(row.name))) {
+    throw failure(409, '还有仅在本机的成员或分组，请先核对档案。');
+  }
+}
+
 export function prepareReviewedMerge(history, stamp, selection) {
   const rows = [];
   const checked = reviewHistory(history, Boolean(history.sync.head()), rows);
@@ -59,6 +88,7 @@ export function prepareReviewedMerge(history, stamp, selection) {
   const { confirmed, include, recorded } = selection;
   const result = checked.plan.estimate(confirmed, include, recorded);
   if (!result.included || result.excluded) throw failure(409, '请先核对全部流水，不能只合并部分耗材。');
+  checkCoverage(history, checked.plan, confirmed);
   const selected = new Set(include);
   const transactions = [];
   for (const [index, row] of rows.entries()) {
@@ -71,7 +101,7 @@ export function prepareReviewedMerge(history, stamp, selection) {
   }
   transactions.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
   const batch = { scope: history.scope, stamp, target: version(history.baseline, history.proof), transactions };
-  return { batch, digest: digest(batch) };
+  return { batch, digest: digest(batch), source: checked.source.version };
 }
 
 // Receiver-side contract. The caller supplies an owner-approved grant, never
@@ -104,6 +134,8 @@ function validateBatch(batch) {
         || transactionKeys.some(key => !Object.hasOwn(row, key) || typeof row[key] !== (key === 'quantity' ? 'number' : 'string'))
         || [row.id, row.materialId, row.userId, row.groupId].some(id => !materialIdPattern.test(id))
         || seen.has(row.id.toLowerCase()) || !row.materialName.trim() || !row.userName.trim()
+        || row.materialName.length > 120 || row.userName.length > 120 || row.groupName.length > 120
+        || row.note.length > 500 || row.counterparty.length > 120 || row.unit.length > 20
         || !Number.isFinite(Date.parse(row.occurredAt)) || new Date(row.occurredAt).toISOString() !== row.occurredAt
         || row.occurredAt < previous || !Number.isFinite(row.quantity) || row.quantity <= 0) {
       throw failure(400, '合并清单含有重复或无效的流水。');
@@ -115,8 +147,7 @@ function validateBatch(batch) {
 
 // Use the normal registration planner against the live transaction. Only the
 // links are translated; historical descriptions remain as originally recorded.
-function appendMovement(view, row, now) {
-  const material = view.readMaterial(row.materialId);
+function planMovement(view, row, now, material = view.readMaterial(row.materialId)) {
   const user = view.readActiveUser(row.userId);
   const group = view.readGroup(row.groupId);
   if (!material || material.unit !== row.unit || !user || user.groupId !== row.groupId
@@ -125,7 +156,24 @@ function appendMovement(view, row, now) {
   if (!plan.ok) throw failure(409, plan.error);
   const transaction = { ...plan.transaction, materialName: row.materialName, userName: row.userName,
     note: row.note, counterparty: row.counterparty };
-  view.writeStore({ operation: 'quantityTransaction', createdMaterial: false, material: plan.material, transaction });
+  return { operation: 'quantityTransaction', createdMaterial: false, material: plan.material, transaction };
+}
+
+// The receiving owner sees the actual destination accounts and running balances,
+// alongside the original historical names. Preview never invokes a writer.
+export function inspectReviewedMerge(view, batch) {
+  validateBatch(batch);
+  verifyTarget(view.warehouseSync, batch);
+  const balances = new Map();
+  const now = new Date();
+  const rows = batch.transactions.map(row => {
+    const before = balances.get(row.materialId) ?? view.readMaterial(row.materialId);
+    const { material } = planMovement(view, row, now, before);
+    balances.set(material.id, material);
+    return { ...row, targetMaterial: material.name, targetMember: view.readActiveUser(row.userId).name,
+      before: before.quantity, after: material.quantity };
+  });
+  return { digest: digest(batch), rows };
 }
 
 export async function commitReviewedMerge(input, { mutations, getStorage, authorize, backupDir }) {
@@ -151,7 +199,7 @@ export async function commitReviewedMerge(input, { mutations, getStorage, author
     if (existing) return existing;
     verifyTarget(view.warehouseSync, batch);
     const now = new Date();
-    for (const row of batch.transactions) appendMovement(view, row, now);
+    for (const row of batch.transactions) view.writeStore(planMovement(view, row, now));
     const receipt = { digest: id, count: batch.transactions.length, occurredAt: now.toISOString() };
     view.writeStore({ operation: 'warehouseMergeReceipt', receipt });
     view.writeStore({ operation: 'auditLog', log: {
@@ -165,8 +213,8 @@ export async function commitReviewedMerge(input, { mutations, getStorage, author
 
 // Keep the source writer queue until the receiver replies. The transport must
 // have a finite timeout. An uncertain reply is not permission to submit again.
-export function sendReviewedMerge({ review, selection, session, confirmation }, {
-  mutations, getStorage, authorize, backupDir, readRemote, send,
+export function sendReviewedMerge({ review, selection, session, confirmation, attempt }, {
+  mutations, getStorage, authorize, backupDir, readRemote, send, preparePairing,
 }) {
   return mutations.withExclusiveWriter(async transaction => {
     const storage = getStorage();
@@ -188,26 +236,39 @@ export function sendReviewedMerge({ review, selection, session, confirmation }, 
     const final = review.prepare(selection, session, { ...remote, sync });
     if (final.digest !== id) throw stale();
     const pending = { digest: id, count: batch.transactions.length, scope: batch.scope, ownerId: sync.ownerId() };
+    if (attempt) Object.assign(pending, { attempt, source: final.source });
     await transaction(view => view.writeStore({ operation: 'warehouseMergePending', pending }));
-    const receipt = await confirmReceipt(transaction, pending, await send(batch));
+    const receipt = await confirmReceipt(transaction, pending, await send(batch), preparePairing);
     review.clear();
     return receipt;
   });
 }
 
-async function confirmReceipt(transaction, pending, reply) {
+async function confirmReceipt(transaction, pending, reply, preparePairing) {
   if (reply?.digest !== pending.digest || reply.count !== pending.count
       || typeof reply.occurredAt !== 'string' || !Number.isFinite(Date.parse(reply.occurredAt))) {
     throw failure(409, '未收到正确的合并回执，请先核对服务器记录，不要重复登记。');
   }
   const receipt = { digest: pending.digest, count: pending.count, occurredAt: reply.occurredAt };
-  await transaction(view => view.writeStore({ operation: 'warehouseMergeConfirmed', receipt }));
-  return receipt;
+  if (pending.attempt && !preparePairing) throw failure(409, '请使用原配对码继续同步。');
+  const pairing = await preparePairing?.(pending, receipt);
+  await transaction(async view => {
+    if (pairing) {
+      const sync = view.warehouseSync;
+      if (sync.pendingMerge()?.attempt !== pending.attempt || sync.binding() || sync.head()
+          || sourceVersion(sync) !== pending.source) {
+        throw failure(409, '本机数据已变化，未替换库存。请保留备份并核对。');
+      }
+      await pairing.install(view);
+    }
+    view.writeStore({ operation: 'warehouseMergeConfirmed', receipt });
+  }, pairing?.activate);
+  return pairing ? { ...receipt, configured: true } : receipt;
 }
 
 // Recovery has no upload capability. An absent receipt is inconclusive: the
 // receiver may still be committing, so keep the marker until a verified reply.
-export function recoverReviewedMerge({ mutations, getStorage, authorize, scope, lookup }) {
+export function recoverReviewedMerge({ mutations, getStorage, authorize, scope, lookup, cancel = false, preparePairing }) {
   return mutations.withExclusiveWriter(async transaction => {
     const view = getStorage().readView;
     const pending = view.warehouseSync.pendingMerge();
@@ -220,8 +281,13 @@ export function recoverReviewedMerge({ mutations, getStorage, authorize, scope, 
     };
     check();
     if (!pending) return null;
-    const reply = await lookup(pending.digest);
+    const reply = await lookup(pending.digest, pending.attempt);
     check();
-    return confirmReceipt(transaction, pending, reply);
+    if (cancel && pending.attempt && reply?.cancelled === true && reply.digest === pending.digest
+        && reply.attempt === pending.attempt) {
+      await transaction(write => write.writeStore({ operation: 'warehouseMergeCancelled', pending }));
+      return { cancelled: true, digest: pending.digest };
+    }
+    return confirmReceipt(transaction, pending, reply, preparePairing);
   });
 }

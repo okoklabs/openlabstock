@@ -13,6 +13,7 @@ import { backupForSync, createSqliteMutations, quantityRepository } from './src/
 import { fineAuthConfiguration, loadSupabaseContext, openHostedRuntime } from './src/server/composition/runtime.mjs';
 import { hashPassword, verifyPassword } from './password.mjs';
 import { warehouseMigrationPath, createPairingReview } from './src/server/warehouse-sync.mjs';
+import { createMergeTransport, mergePath } from './src/server/warehouse-merge-http.mjs';
 import { serializeMigration, decodeMigration, validateMigration, sendMigration, migrationMaxBytes, migrationEncoding } from './src/server/warehouse-migration.mjs';
 import { brandIconResource, brandIconUrl, isBrandIconUrl, normalizeBrandIcon } from './src/server/brand-icon.mjs';
 import { createLoginProtection, loginAccountAttemptKey } from './src/server/login-attempts.mjs';
@@ -179,7 +180,8 @@ if (!Number.isInteger(databaseUploadMaxBytes) || databaseUploadMaxBytes < 1_000_
   throw new Error('DATABASE_UPLOAD_MAX_BYTES must be an integer between 1 MB and 500 MB');
 }
 let storage;
-const { enqueueMutation, withStorageMutation } = createSqliteMutations(() => storage, requestStorage);
+const mutations = createSqliteMutations(() => storage, requestStorage);
+const { enqueueMutation, withStorageMutation } = mutations;
 const checkWindowsUpdate = workspace ? windowsUpdateChecker(appVersion) : null;
 let changingBackupFolder = false;
 const automaticBackup = workspace ? createPortableBackup({
@@ -789,6 +791,7 @@ async function handleDatabaseBackup(request, response) {
 }
 
 async function handleDatabaseRestore(request, response, body, authorization) {
+  if (storage.readView.warehouseSync.pendingMerge()) return sendJson(response, 409, { error: '请先核对上次合并的回执。' });
   const { session, user } = getActiveReadUser(request);
   if (!session || !user) return sendJson(response, 401, { error: '请先登录' });
   if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以恢复数据库' });
@@ -1793,6 +1796,10 @@ function warehouseSettingsMode(request, user) {
 
 let migrationGrant;
 const pairingReview = createPairingReview();
+// The two-owner merge is opt-in until the interactive flow and device trials pass.
+const mergePilot = () => process.env.OPENLABSTOCK_MERGE_PILOT === '1' && !sharedPostgresRuntime && !fineOAuthEnabled;
+const mergeTransport = createMergeTransport({ mutations, getStorage: () => storage,
+  getConfig: () => warehouseSyncConfig, backupDir, review: pairingReview });
 const canMigrate = sync => sync.canInitialize() && !sync.migrationReceipt();
 function acceptsMigration(request, sync) {
   return migrationGrant && migrationGrant.expires > Date.now()
@@ -1861,6 +1868,7 @@ async function handleWarehouseSettings(request, response) {
     return sendJson(response, 200, {
       mode, configured: config?.mode === mode,
       workspace: workspaceState,
+      ...(mergePilot() && mode === 'terminal' ? { pendingMerge: view.warehouseSync.pendingMerge()?.digest ?? null } : {}),
       canInitialize: mode === 'terminal' && !config && !workspaceState?.next
         && !(workspaceSlot === 'local' && workspaceState?.hasSecondary) && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
@@ -1873,6 +1881,44 @@ async function handleWarehouseSettings(request, response) {
   const input = await readJsonBody(request);
   const { action, code, origin, next, confirmation } = input;
   const sessionToken = parseCookies(request.headers.cookie)[sessionCookieName];
+  const requirePairingOwner = write => {
+    requireCurrentOwner(write);
+    const state = mode === 'terminal' && workspace?.status();
+    if (state && (state.active !== workspaceSlot || state.next || (workspaceSlot === 'local' && state.hasSecondary))) {
+      throw Object.assign(new Error('请先核对旧版数据。'), { statusCode: 409 });
+    }
+  };
+  function pairing(config, remote, receipt, pairingMode = 'merge') {
+    const { baseline, revision, reviewVersion, inventoryUnitSync } = remote;
+    const setupOwner = pairingMode === 'download' || (pairingMode === 'merge'
+      && !baseline.members.some(member => member.id === actor.id));
+    const initialPassword = setupOwner ? hashPassword(randomBytes(32).toString('hex')) : null;
+    return {
+      async install(write) {
+        requirePairingOwner(write);
+        if (warehouseSyncConfig) throw Object.assign(new Error('此电脑已连接服务器。'), { statusCode: 409 });
+        bindWarehouseSync(write, config);
+        write.warehouseSync.initialize(revision, baseline, setupOwner ? actor.id : null, initialPassword, pairingMode);
+        write.warehouseSync.saveSettings(config);
+        write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: readInventoryUnitSync(inventoryUnitSync) });
+        write.warehouseSync.markSyncSuccess(new Date().toISOString());
+        await appendAuditLog(request, actor, { action: 'warehouse.sync_pair', targetType: 'warehouse_sync',
+          targetId: config.deviceId, summary: receipt ? '合并后接续服务器库存' : '连接登记机与中心库存',
+          ...(receipt ? { after: receipt } : {}) });
+      },
+      activate() {
+        pairingReview.clear();
+        warehouseSyncConfig = config;
+      },
+    };
+  }
+  if (mergePilot() && typeof action === 'string' && action.startsWith('merge-')) {
+    const result = await mergeTransport.settings(mode, input, sessionToken, requirePairingOwner, pairing);
+    return sendJson(response, 200, result, headers);
+  }
+  if (mode === 'terminal' && ['workspace', 'pair', 'migrate'].includes(action) && view.warehouseSync.pendingMerge()) {
+    return sendJson(response, 409, { error: '请先核对上次合并的回执。' });
+  }
   if (mode === 'terminal' && ['review-page', 'review-estimate'].includes(action) && !warehouseSyncConfig) {
     requireCurrentOwner(view);
     const read = action === 'review-page' ? pairingReview.page : pairingReview.estimate;
@@ -1958,15 +2004,12 @@ async function handleWarehouseSettings(request, response) {
   if (plan.mode === 'review') return sendJson(response, 409, { error: '两端数据未核对一致，未更改本机库存。' });
   if (confirmation !== fingerprint) return sendJson(response, 409, { error: '请重新测试连接，核对最新库存后再开启同步。' });
   if ((action === 'migrate') !== (plan.mode === 'migrate')) return sendJson(response, 409, { error: '请重新核对迁入操作。' });
-  const checkWorkspace = () => {
-    const selection = workspace?.status();
-    if (selection && (selection.active !== workspaceSlot || selection.next || (workspaceSlot === 'local' && selection.hasSecondary))) {
-      throw Object.assign(new Error('旧版数据需要先核对，已保留原库存。'), { statusCode: 409 });
-    }
+  const checkPendingMerge = () => {
+    if (view.warehouseSync.pendingMerge()) throw Object.assign(new Error('请先核对上次合并的回执。'), { statusCode: 409 });
   };
   await enqueueMutation(async () => {
-    checkWorkspace();
-    requireCurrentOwner(view);
+    checkPendingMerge();
+    requirePairingOwner(view);
     if (warehouseSyncConfig) throw Object.assign(new Error('此电脑已连接服务器。'), { statusCode: 409 });
     await backupForSync(storage, backupDir);
     if (plan.mode === 'migrate') {
@@ -1982,24 +2025,14 @@ async function handleWarehouseSettings(request, response) {
     plan = view.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt);
     if (plan.mode !== 'adopt') return sendJson(response, 409, { error: '服务器已收到数据，请重新核对两端库存。' });
   }
-  const initialPassword = plan.mode === 'download' ? hashPassword(randomBytes(32).toString('hex')) : null;
+  const connection = pairing(config, { baseline, revision, reviewVersion, inventoryUnitSync }, null, plan.mode);
   await withStorageMutation(async (write) => {
-    requireCurrentOwner(write);
-    checkWorkspace();
+    checkPendingMerge();
     if (warehouseSyncConfig || write.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt).mode !== plan.mode) {
       throw Object.assign(new Error('本机库存已变化，请重新测试连接。'), { statusCode: 409 });
     }
-    bindWarehouseSync(write, config);
-    write.warehouseSync.initialize(revision, baseline, plan.mode === 'download' ? actor.id : null, initialPassword, plan.mode === 'adopt');
-    write.warehouseSync.saveSettings(config);
-    write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: supported });
-    write.warehouseSync.markSyncSuccess(new Date().toISOString());
-    await appendAuditLog(request, actor, { action: 'warehouse.sync_pair', targetType: 'warehouse_sync',
-      targetId: config.deviceId, summary: '连接登记机与中心库存' });
-  }, () => {
-    pairingReview.clear();
-    warehouseSyncConfig = config;
-  });
+    await connection.install(write);
+  }, connection.activate);
   return sendJson(response, 200, { ok: true }, headers);
 }
 
@@ -2010,6 +2043,7 @@ async function handleApi(request, response, url) {
     const result = await serveWarehouseBaseline(view, warehouseSyncConfig, url.searchParams, withStorageMutation);
     if (url.searchParams.get('initialize') === '1' && url.searchParams.get('history') === '1') {
       result.migrationReady = Boolean(acceptsMigration(request, view.warehouseSync));
+      if (mergePilot()) result.reviewedMerge = 1;
       result.migrationAvailable = canMigrate(view.warehouseSync);
       if (result.migrationReady) result.migrationEncoding = migrationEncoding;
       result.migrationReceipt = view.warehouseSync.migrationReceipt();
@@ -3503,6 +3537,9 @@ const server = createServer(async (request, response) => {
       return await enqueueMutation(() => handleDatabaseBackup(request, response));
     }
     if (url.pathname === warehouseSyncSettingsPath) return await handleWarehouseSettings(request, response);
+    if (url.pathname === mergePath && request.method === 'POST' && mergePilot()) {
+      return sendJson(response, 200, await mergeTransport.receive(request, readBinaryBody), { 'Cache-Control': 'no-store' });
+    }
     if (url.pathname === warehouseMigrationPath && request.method === 'POST' && !sharedPostgresRuntime) {
       return await receiveMigration(request, response);
     }
@@ -3535,7 +3572,13 @@ const server = createServer(async (request, response) => {
         }
         await readJsonBody(request);
         const buffered = createBufferedResponse();
-        await withStorageMutation(async () => {
+        await withStorageMutation(async write => {
+          // Check inside the queue: a request arriving during the final upload
+          // must not write an independent movement after an ambiguous reply.
+          if (!warehouseSyncConfig && !['/api/login', '/api/logout', '/api/password'].includes(url.pathname)
+              && write.warehouseSync.pendingMerge()) {
+            return sendJson(buffered.response, 409, { error: '正在核对合并结果，请由本机所有者在仓库同步设置中确认后再登记。' });
+          }
           if (warehouseSyncConfig?.mode === 'terminal' && !url.pathname.startsWith('/api/warehouse/')
             && !['/api/login', '/api/logout'].includes(url.pathname)
             && !(request.method === 'POST' && (url.pathname === '/api/transactions' || inventoryUnitOperationPath.test(url.pathname)

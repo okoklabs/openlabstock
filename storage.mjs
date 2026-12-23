@@ -592,7 +592,7 @@ export function validateBackupDatabase(databasePath, { clearSessions = false, al
 
     const initialized = database.prepare("SELECT value FROM metadata WHERE key = 'initialized'").get()?.value;
     if (!initialized) throw new Error('数据库缺少初始化标记');
-    if (!allowWarehouseBinding && database.prepare("SELECT 1 FROM metadata WHERE key IN ('warehouse_sync_binding', 'warehouse_sync_settings') LIMIT 1").get()) {
+    if (!allowWarehouseBinding && database.prepare("SELECT 1 FROM metadata WHERE key IN ('warehouse_sync_binding', 'warehouse_sync_settings', 'warehouse_pending_merge') LIMIT 1").get()) {
       throw new Error('这份备份绑定了仓库同步，不能在线恢复。请保留原数据库并按试点恢复流程处理。');
     }
     const schemaVersion = Number(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value);
@@ -2032,6 +2032,14 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
         if (command.operation === 'warehouseMergePending') {
           if (!writeTransactionActive) throw new Error('Warehouse merge requires an active write transaction');
           writeDatabase.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_pending_merge', ?)").run(JSON.stringify(command.pending));
+          return;
+        }
+        if (command.operation === 'warehouseMergeCancelled') {
+          if (!writeTransactionActive) throw new Error('Warehouse merge requires an active write transaction');
+          const { digest, attempt } = command.pending;
+          const result = writeDatabase.prepare(`DELETE FROM metadata WHERE key = 'warehouse_pending_merge'
+            AND json_extract(value, '$.digest') = ? AND json_extract(value, '$.attempt') = ?`).run(digest, attempt);
+          if (result.changes !== 1) throw new Error('Warehouse merge cancellation mismatch');
           return;
         }
         if (command.operation === 'warehouseMergeConfirmed') {
