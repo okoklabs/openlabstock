@@ -3609,7 +3609,8 @@ const server = createServer(async (request, response) => {
     if (hostTeamSlug && url.pathname.startsWith('/api/')) {
       return sendJson(response, 404, { error: '该 OKK Lab 子域只提供共享 PostgreSQL 工作台接口' });
     }
-    if (maintenanceMode && url.pathname !== '/api/health') {
+    // Health checks use the same SQLite read view as ordinary requests.
+    if (maintenanceMode || !storage) {
       return sendJson(response, 503, { error: '系统正在恢复数据库，请稍后重试' }, { 'Retry-After': '5' });
     }
     if (instanceEntitlementExpired() && url.pathname !== '/api/health') {
@@ -3850,6 +3851,8 @@ const warehouseScheduler = createWarehouseScheduler({
   pull: createWarehousePull(withStorageMutation),
 });
 const warehouseSyncTimer = setInterval(() => {
+  // The scheduler's canRun check happens after evaluating the view argument.
+  if (maintenanceMode || !storage) return;
   warehouseScheduler.tick(storage.readView, warehouseSyncConfig);
 }, 1000).unref();
 

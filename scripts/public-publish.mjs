@@ -763,6 +763,15 @@ async function commandPrepare(options) {
   console.log('尚未创建提交或推送，也没有修改当前仓库的暂存区。');
 }
 
+export function publicReviewHint(options, syncBranch) {
+  const repo = `https://github.com/${publicOwner}/${publicRepository}`;
+  const base = options.updateSync ? defaultBranch : options.branch;
+  const compare = `${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(syncBranch)}?expand=1`;
+  if (!options.updateSync) return `创建合并请求：${compare}`;
+  const query = encodeURIComponent(`is:pr head:${syncBranch}`);
+  return `分支已快进，尚未核对 PR 状态。先查看该分支的 PR：${repo}/pulls?q=${query}\n如尚未创建，请核对目标分支和差异：${compare}`;
+}
+
 async function commandPublish(options) {
   const remote = assertPublicRemote(resolvePublicRemoteName(options.remote));
   if (options.branch !== defaultBranch) console.log(`公开基线分支：${options.branch}`);
@@ -810,8 +819,7 @@ async function commandPublish(options) {
     console.log(`公开源码快照：${sync.archive.archivePath}`);
     console.log(`发布清单：${manifestPath}`);
     console.log(`公开同步分支已上传：${syncBranch}`);
-    if (options.updateSync) console.log('已快进原公开同步分支，请在原 PR 查看检查结果。');
-    else console.log(`创建合并请求：https://github.com/${publicOwner}/${publicRepository}/compare/${options.branch}...${encodeURIComponent(syncBranch)}?expand=1`);
+    console.log(publicReviewHint(options, syncBranch));
     console.log('本地私有 Git 历史没有被推送；生产 Release 仍由 release:prepare 和版本 tag 工作流生成。');
     cleanupPublicWorktree(rootDir, sync.worktree, temporaryBranch);
   } catch (error) {

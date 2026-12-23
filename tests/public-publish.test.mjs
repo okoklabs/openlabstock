@@ -6,7 +6,17 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { allRepositoryPaths, cleanupPublicWorktree, createPublicSourceArchive, historyFindingFingerprint, parseArgs, partitionHistoryFindings, preparePublicArtifactTree, publicSourceRecovery, refreshPublicBase, resolvePublicRemoteName, scanPublicPaths, summarizeHistoryMatches, synchronizePublicWorktree, validatePublicRemote } from '../scripts/public-publish.mjs';
 import { assertPublicArtifact, createSelfHostedPackageJson, inspectPublicArtifact, PUBLIC_SELF_HOSTED_RUNTIME } from '../scripts/public-artifact-contract.mjs';
-import { assertSyncUpdate, pushSyncUpdate } from '../scripts/public-publish.mjs';
+import { assertSyncUpdate, publicReviewHint, pushSyncUpdate } from '../scripts/public-publish.mjs';
+
+test('sync updates distinguish an uploaded branch from an existing PR', () => {
+  const branch = 'codex/public-sync-20261223-111111111';
+  const hint = publicReviewHint({ branch, updateSync: 'a'.repeat(40) }, branch);
+  const [search, compare] = hint.split('\n');
+  assert.match(search, /尚未核对 PR 状态/);
+  assert.ok(search.endsWith(encodeURIComponent(`is:pr head:${branch}`)));
+  assert.ok(compare.endsWith(`/compare/main...${encodeURIComponent(branch)}?expand=1`));
+  assert.match(publicReviewHint({ branch: 'base' }, branch), /compare\/base\.\.\.codex%2F/);
+});
 
 test('public publishing accepts only the canonical public GitHub repository', () => {
   assert.equal(validatePublicRemote('https://okoklab@github.com/okoklabs/openlabstock.git').valid, true);

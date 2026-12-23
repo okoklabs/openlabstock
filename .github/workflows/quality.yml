@@ -54,17 +54,25 @@ jobs:
             exit 1
           fi
 
-      - name: Exercise native deployment changes on a fresh VM
+      - name: Detect native deployment changes
+        id: native
         if: github.event_name != 'push'
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- \
               deploy/systemd deploy/openlabstock.sh deploy/openlabstock.service tests/systemd-smoke.mjs scripts/upgrade-scenario.mjs \
               .github/workflows/quality.yml .github/workflows/release.yml; then
-            exit 0
+            echo 'exercise=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'exercise=true' >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Exercise native deployment changes on a fresh VM
+        if: steps.native.outputs.exercise == 'true'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: bash
+        run: |
           pnpm run release
           node tests/systemd-smoke.mjs
 

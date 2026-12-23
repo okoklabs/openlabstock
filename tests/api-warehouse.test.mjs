@@ -195,12 +195,13 @@ test('分仓接收端：所有者配对、重复补传、重启与停用只影�
   assert.equal(await quantity(other), 10);
 });
 
-test('分仓联验：双机断网领用与调拨冲突，重启后复核原单并恢复两仓余额', { timeout: 75000 }, async t => {
-  const { origin, owner, item, settings, warehouses, seed } = await scopedLab(t);
+async function allocatedLab(t) {
+  const { origin, owner, member, item, settings, warehouses, seed } = await scopedLab(t);
   const preview = await settings({ action: 'preview-allocation', warehouses });
   assert.equal((await settings({ action: 'confirm-allocation', warehouses, confirmation: preview.payload.digest })).response.status, 200);
   const site = async warehouseId => {
     const paired = await settings({ action: 'pair-device', warehouseId, name: 'Desk ' + warehouseId });
+    assert.ok(paired.response.ok, JSON.stringify(paired.payload.error));
     return {
       pairing: readWarehousePairingCode(paired.payload.code),
       async deviceRequest(pathname, { method, body, token }) {
@@ -223,6 +224,41 @@ test('分仓联验：双机断网领用与调拨冲突，重启后复核原单�
     await desk.request('/api/transactions', { type: 'out', materialId: item, quantity, counterparty: 'Lab' }, session, 201);
     assert.equal((await desk.status()).pending, 1);
   };
+  return { origin, owner, member, item, site, stock, transfer, withdraw };
+}
+
+test('同仓最后一件：网页已出库，离线重复领用作废后不回增余额，也不借用其他仓库存', { timeout: 60000 }, async t => {
+  const { origin, member, item, site, stock, withdraw } = await allocatedLab(t);
+  await withTerminal(await site('a'), async desk => {
+    desk.link.offline = true;
+    await withdraw(desk, 1);
+    const id = randomUUID();
+    const online = () => request('/api/transactions', {
+      origin, session: member, method: 'POST', requestHeaders: { 'x-request-id': id },
+      body: { materialId: item, type: 'out', warehouseId: 'a', quantity: 1, counterparty: 'Lab' },
+    });
+    assert.equal((await online()).response.status, 201);
+    desk.link.offline = false;
+    const conflict = await desk.until('offline duplicate needs review', async () => (await desk.status()).blocked);
+    assert.equal(await stock(desk), 0);
+    await desk.request('/api/warehouse/sync-retry', {
+      operationId: conflict.operationId, attempt: conflict.attempt, action: 'void', note: '已核实为网页重复登记',
+    });
+    await desk.until('void reconciled', async () => (await desk.status()).voided === 1 && await stock(desk) === 0);
+    await desk.restart();
+    assert.equal((await desk.status()).pending, 0);
+    assert.equal(await stock(desk), 0);
+    assert.equal((await online()).response.status, 200);
+    const central = (await request('/api/bootstrap', { origin, session: member })).payload;
+    assert.equal(central.transactionTotal, 1);
+    assert.equal(central.materials.find(m => m.id === item).quantity, 10);
+    const balances = await request('/api/warehouse-balances?materialId=' + item, { origin, session: member });
+    assert.deepEqual(balances.payload.map(r => r.quantity), [0, 10]);
+  });
+});
+
+test('分仓联验：双机断网领用与调拨冲突，重启后复核原单并恢复两仓余额', { timeout: 75000 }, async t => {
+  const { origin, owner, item, site, stock, transfer, withdraw } = await allocatedLab(t);
   const a = await site('a');
   const b = await site('b');
   await withTerminal(a, first => withTerminal(b, async second => {
