@@ -583,6 +583,10 @@ import '../styles/team-workspace.css';
       .warehouse-sync-modal .mapping-check input { width: 20px; height: 20px; cursor: pointer; accent-color: var(--primary); }
       .warehouse-sync-modal .mapping-check input:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
       .warehouse-sync-modal [data-sync-review] .button { margin-block: 12px 4px; }
+      .warehouse-sync-modal [data-sync-review] :is(th,td):first-child:nth-last-child(2) { width: 56%; }
+      .warehouse-sync-modal [data-sync-review] .ledger-choices { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+      .warehouse-sync-modal [data-sync-review] .ledger-choices .button { margin: 0; padding-inline: 10px; min-width: 44px; min-height: 44px; }
+      .warehouse-sync-modal [data-sync-review] .ledger-choices [aria-pressed="true"] { color: var(--surface); background: var(--primary); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
       .warehouse-sync-modal [data-sync-review] .record-pagination.single-page { min-height: 32px; padding-block: 4px; justify-content: center; background: none; }
       .warehouse-sync-modal [data-sync-review] .single-page .icon-button { display: none; }
       .warehouse-sync-modal [data-sync-review] summary:hover { text-decoration: underline; }

@@ -78,7 +78,8 @@ test('试算复用原会话，重算后只保留最新结果，不接受过期�
   const local = { ...baseline, members: [{ ...baseline.members[0], id: 'local' }] };
   const rows = table => table === 'transactions' ? examples.map(({ id, name }) => ({
     id, material_id: id, material_name: name, user_id: 'local', group_id: 'g', group_name: '组',
-    type: 'in', quantity: 1, unit: '盒', occurred_at: '2026-01-01', source_type: 'manual', operation: 'stock',
+    type: 'in', quantity: 1, unit: '盒', occurred_at: '2026-01-0' + (Number(id) + 1), source_type: 'manual', operation: 'stock',
+    user_name: '原名' + id, counterparty: '供应商' + id, note: '不展示备注',
   })) : [];
   const preview = (index = [], pending = false) => review.preview({ examples: [], history: 'different', pending }, 'owner', {
     index, baseline, sync: { readBaseline: () => local, compareHistory: (ids, visit) => compareHistory(rows, ids, visit) },
@@ -87,7 +88,17 @@ test('试算复用原会话，重算后只保留最新结果，不接受过期�
   assert.equal(preview(changed.historyIndex).mapping, undefined);
   assert.equal(preview([], true).mapping, undefined);
   assert.equal(preview(null).mapping, undefined);
-  const request = { planId: preview().mapping.planId, confirmed: ['member:local'] };
+  const plan = preview();
+  const request = { planId: plan.mapping.planId, confirmed: ['member:local'], include: [0, 1, 2, 3, 4, 5] };
+  assert.equal(plan.ledger.examples[0].localIndex, 5);
+  assert.doesNotMatch(JSON.stringify(plan), /不展示备注/);
+  for (const query of ['原名0', '供应商0']) {
+    const found = review.page({ reviewId: plan.ledger.reviewId, query, page: 1 }, 'owner');
+    assert.equal(found.total, 1);
+    assert.equal(found.examples[0].localIndex, 0);
+  }
+  assert.throws(() => review.estimate({ ...request, recorded: [2] }, 'owner'), { statusCode: 400 });
+  assert.equal(review.estimate({ ...request, include: [] }, 'owner').pending, 6);
   assert.throws(() => review.estimate(request, 'another'), { statusCode: 409 });
   assert.throws(() => review.estimate({ ...request, confirmed: ['member:unknown'] }, 'owner'), { statusCode: 400 });
   const first = review.estimate(request, 'owner');

@@ -66,15 +66,21 @@ export function createPairingReview() {
     let plan;
     if (history && diff.history === 'different') {
       const lines = [];
-      const ledger = history.sync.compareHistory(history.index, (table, row) => {
+      const ledger = history.sync.compareHistory(history.index, (table, row, example) => {
         const { material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at } = row;
-        lines.push({ material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at,
+        lines.push({ example, member: row.user_name, counterparty: row.counterparty,
+          material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at,
           manual: table === 'transactions' && row.source_type === 'manual' && row.operation === 'stock'
             && !row.inventory_unit_id && !row.correction_of_id });
       });
       result.ledger = ledger;
       if (ledger.state === 'ready' && !ledger.changed && !diff.pending && lines.length) {
         plan = prepareMergePreview(history.sync.readBaseline('', ''), history.baseline, lines);
+        for (const [index, { example, material_id, member, group_name, counterparty }] of lines.entries()) {
+          Object.assign(example, { member, group: group_name, counterparty });
+          if (plan.canReview(index)) example.localIndex = index;
+          else example.reason = plan.reasonFor(material_id);
+        }
       }
     }
     if (result.ledger?.state === 'ready') result.ledger = firstPage(lists, result.ledger);
@@ -97,16 +103,16 @@ export function createPairingReview() {
       throw failure(400, '请检查页码和搜索内容。');
     }
     const term = query.trim().toLowerCase();
-    const rows = term ? list.filter(row => row.name.toLowerCase().includes(term)
-      || row.remoteName?.toLowerCase().includes(term)) : list;
+    const rows = term ? list.filter(row => [row.name, row.remoteName, row.member, row.counterparty]
+      .some(value => value?.toLowerCase().includes(term))) : list;
     if (page > Math.max(1, Math.ceil(rows.length / pageSize))) throw failure(400, '页码超出核对清单范围。');
     return { total: rows.length, examples: rows.slice((page - 1) * pageSize, page * pageSize) };
   }
-  function estimate({ planId, confirmed }, session) {
+  function estimate({ planId, confirmed, include, recorded }, session) {
     if (!current?.estimate || current.planId !== planId || !current.session.equals(hash(session))) {
       throw failure(409, '本次试算已失效，请重新测试连接并核对历史流水。');
     }
-    const result = current.estimate(confirmed);
+    const result = current.estimate(confirmed, include, recorded);
     current.lists.delete(current.lastEstimate);
     const preview = firstPage(current.lists, { ...result, total: result.examples.length });
     current.lastEstimate = preview.reviewId;
