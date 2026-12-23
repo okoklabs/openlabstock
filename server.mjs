@@ -12,6 +12,8 @@ import { openStorage, validateBackupDatabase } from './storage.mjs';
 import { createSqliteMutations, quantityRepository } from './src/server/sqlite-mutations.mjs';
 import { fineAuthConfiguration, loadSupabaseContext, openHostedRuntime } from './src/server/composition/runtime.mjs';
 import { hashPassword, verifyPassword } from './password.mjs';
+import { warehouseMigrationPath, validSetupBaseline, createPairingReview } from './src/server/warehouse-sync.mjs';
+import { serializeMigration, decodeMigration, sendMigration, migrationMaxBytes, migrationEncoding } from './src/server/warehouse-migration.mjs';
 import { brandIconResource, brandIconUrl, isBrandIconUrl, normalizeBrandIcon } from './src/server/brand-icon.mjs';
 import { createLoginProtection, loginAccountAttemptKey } from './src/server/login-attempts.mjs';
 import { executeQuantityImport } from './packages/core/src/application/inventory/execute-quantity-import.mjs';
@@ -1789,6 +1791,57 @@ function warehouseSettingsMode(request, user) {
   return 'receiver';
 }
 
+let migrationGrant;
+const pairingReview = createPairingReview();
+function acceptsMigration(request, sync) {
+  return migrationGrant && migrationGrant.expires > Date.now()
+    && migrationGrant.ticket === request.headers['x-migration-ticket']
+    && migrationGrant.config === warehouseSyncConfig && sync.ownerId() === migrationGrant.ownerId
+    && sync.canInitialize() && !sync.migrationReceipt();
+}
+
+async function backupForSync() {
+  await mkdir(backupDir, { recursive: true });
+  const file = path.join(backupDir, `pre-sync-${randomUUID()}.sqlite`);
+  storage.createBackup(file);
+  validateBackupDatabase(file);
+}
+
+async function receiveMigration(request, response) {
+  authorizeWarehouseUpload(warehouseSyncConfig, request.headers.authorization);
+  if (!acceptsMigration(request, storage.readView.warehouseSync)) {
+    return sendJson(response, 409, { error: '迁入授权已失效或服务器已有数据。' });
+  }
+  const encoding = request.headers['content-encoding'];
+  if (encoding && encoding !== migrationEncoding && encoding !== 'identity') {
+    return sendJson(response, 415, { error: '不支持此迁入格式。' });
+  }
+  const snapshot = encoding === migrationEncoding
+    ? await decodeMigration(await readBinaryBody(request, migrationMaxBytes))
+    : await readJsonBody(request);
+  if (!snapshot?.baseline?.inventory || !validSetupBaseline(snapshot.baseline)
+    || !Array.isArray(snapshot.history?.transactions) || !Array.isArray(snapshot.history?.inventory_events)
+    || createHash('sha256').update(JSON.stringify([snapshot.baseline, snapshot.history])).digest('hex') !== snapshot.digest) {
+    return sendJson(response, 400, { error: '迁入数据不完整。' });
+  }
+  const check = sync => {
+    if (!acceptsMigration(request, sync)) throw Object.assign(new Error('请重新核对迁入授权。'), { statusCode: 409 });
+  };
+  await enqueueMutation(() => {
+    check(storage.readView.warehouseSync);
+    return backupForSync();
+  });
+  await withStorageMutation(async write => {
+    check(write.warehouseSync);
+    const owner = write.readActiveUser(migrationGrant.ownerId);
+    write.warehouseSync.importMigration(snapshot, owner.id);
+    await appendAuditLog(request, owner, { action: 'warehouse.migrate', targetType: 'warehouse_sync',
+      targetId: warehouseSyncConfig.deviceId, summary: '首次迁入登记机库存及流水',
+      after: { digest: snapshot.digest, transactions: snapshot.history.transactions.length } });
+  }, () => { migrationGrant = undefined; });
+  return sendJson(response, 200, { digest: snapshot.digest }, { 'Cache-Control': 'no-store' });
+}
+
 async function handleWarehouseSettings(request, response) {
   const view = storage.readView;
   const session = getSession(request);
@@ -1806,7 +1859,7 @@ async function handleWarehouseSettings(request, response) {
   const workspaceInfo = () => {
     if (!workspace || mode !== 'terminal') return null;
     const state = workspace.status();
-    if (state.active !== workspaceSlot || (workspaceSlot === 'local' && warehouseSyncConfig)) return null;
+    if (state.active !== workspaceSlot || !state.hasSecondary) return null;
     return { ...state, blocked: Boolean(view.warehouseSync.head()), cancelled: process.env.OPENLABSTOCK_SWITCH_BLOCKED === '1' };
   };
   if (request.method === 'GET') {
@@ -1818,13 +1871,19 @@ async function handleWarehouseSettings(request, response) {
       canInitialize: mode === 'terminal' && !config && !workspaceState?.next
         && !(workspaceSlot === 'local' && workspaceState?.hasSecondary) && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
-      ...(mode === 'receiver' ? { inventoryUnitSync: true } : {}),
+      ...(mode === 'receiver' ? { inventoryUnitSync: true, canMigrate: view.warehouseSync.canInitialize() && !view.warehouseSync.migrationReceipt() } : {}),
       ...warehouseSyncOverview(view, config, warehouseScheduler.snapshot()),
     }, headers);
   }
   if (request.method !== 'POST') return sendJson(response, 405, { error: '请求方法不支持' });
   if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
-  const { action, code, origin, next } = await readJsonBody(request);
+  const input = await readJsonBody(request);
+  const { action, code, origin, next, confirmation } = input;
+  const sessionToken = parseCookies(request.headers.cookie)[sessionCookieName];
+  if (mode === 'terminal' && action === 'review-page' && !warehouseSyncConfig) {
+    requireCurrentOwner(view);
+    return sendJson(response, 200, pairingReview.page(input, sessionToken), headers);
+  }
   if (action === 'workspace') {
     requireCurrentOwner(view);
     const info = workspaceInfo();
@@ -1834,29 +1893,52 @@ async function handleWarehouseSettings(request, response) {
     return sendJson(response, 200, { ok: true }, headers);
   }
   let config;
-  if (mode === 'receiver' && action === 'pairing-code') {
+  if (mode === 'receiver' && ['pairing-code', 'migration-code'].includes(action)) {
+    const ticket = action === 'migration-code' ? randomBytes(32).toString('hex') : undefined;
     const pairing = await withStorageMutation((write) => {
       requireCurrentOwner(write);
       config = warehouseSyncConfig ?? newWarehouseReceiver();
       let code;
-      try { code = warehousePairingCode(config, origin); }
+      if (ticket && (!write.warehouseSync.canInitialize() || write.warehouseSync.migrationReceipt())) {
+        throw Object.assign(new Error('仅空服务器可以首次迁入。'), { statusCode: 409 });
+      }
+      try { code = warehousePairingCode(config, origin, ticket); }
       catch { throw Object.assign(new Error('请从登记机可访问的 HTTPS 中心地址打开此设置。'), { statusCode: 400 }); }
       if (!warehouseSyncConfig) {
         bindWarehouseSync(write, config);
         write.warehouseSync.saveSettings(config);
       }
       return code;
-    }, () => { warehouseSyncConfig = config; });
+    }, () => {
+      warehouseSyncConfig = config;
+      migrationGrant = ticket ? { config, ticket, expires: Date.now() + 600000, ownerId: actor.id } : undefined;
+    });
     return sendJson(response, 200, { code: pairing }, headers);
   }
-  if (mode !== 'terminal' || !['test', 'pair'].includes(action)) return sendJson(response, 400, { error: '请选择仓库同步操作。' });
+  if (mode !== 'terminal' || !['test', 'pair', 'migrate'].includes(action)) return sendJson(response, 400, { error: '请选择仓库同步操作。' });
   const current = warehouseSyncConfig;
-  if (current && (action === 'pair' || code)) {
+  if (current && (action !== 'test' || code)) {
     return sendJson(response, 409, { error: '此登记机已绑定中心，原配对和本机登记均已保留。' });
   }
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
-  const { baseline, revision, reviewVersion, inventoryUnitSync } = await checkWarehouseConnection(config, { initialize: !current, afterOperation });
+  let { baseline, revision, reviewVersion, inventoryUnitSync, historyProof, migrationReady, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
+    initialize: !current, afterOperation, history: !current && !view.warehouseSync.canInitialize(),
+  });
+  requireCurrentOwner(view);
+  let plan = current ? null : view.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt);
+  if (migrationReady && config.migrationTicket && plan?.mode === 'review' && !view.warehouseSync.head()) {
+    const snapshot = view.warehouseSync.migrationSnapshot();
+    if (snapshot.baseline.members.some(user => baseline.members.some(server => server.id === user.id ||
+        server.username.toLowerCase() === user.username.toLowerCase()))) {
+      return sendJson(response, 409, { error: '有成员与服务器所有者的登录账号重复，请先修改重复的账号。' });
+    }
+    serializeMigration(snapshot, encoding, jsonBodyMaxBytes);
+    plan = { mode: 'migrate', localMaterials: plan.localMaterials, digest: snapshot.digest,
+      members: snapshot.baseline.members.length, transactions: snapshot.history.transactions.length,
+      events: snapshot.history.inventory_events.length };
+  }
+  const fingerprint = createHash('sha256').update(JSON.stringify([code, revision, plan, historyProof, inventoryUnitSync])).digest('hex');
   const supported = readInventoryUnitSync(inventoryUnitSync);
   if (action === 'test') {
     if (current) {
@@ -1865,34 +1947,71 @@ async function handleWarehouseSettings(request, response) {
         write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: supported });
       }, warehouseScheduler.resume);
     }
+    if (plan?.mode === 'review') plan.differences = pairingReview.preview(plan.differences, sessionToken);
+    else pairingReview.clear();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
+      plan, ...(plan && plan.mode !== 'review' ? { confirmation: fingerprint } : {}),
       materials: baseline.inventory.materials.length, members: baseline.members.length, inventoryUnitSync: supported }, headers);
   }
-  const initialPassword = hashPassword(randomBytes(32).toString('hex'));
-  await withStorageMutation(async (write) => {
-    requireCurrentOwner(write);
+  if (plan.mode === 'review') return sendJson(response, 409, { error: '两端数据未核对一致，未更改本机库存。' });
+  if (confirmation !== fingerprint) return sendJson(response, 409, { error: '请重新测试连接，核对最新库存后再开启同步。' });
+  if ((action === 'migrate') !== (plan.mode === 'migrate')) return sendJson(response, 409, { error: '请重新核对迁入操作。' });
+  const checkWorkspace = () => {
     const selection = workspace?.status();
     if (selection && (selection.active !== workspaceSlot || selection.next || (workspaceSlot === 'local' && selection.hasSecondary))) {
-      throw Object.assign(new Error('请切换到联网账本，再连接服务器。'), { statusCode: 409 });
+      throw Object.assign(new Error('旧版数据需要先核对，已保留原库存。'), { statusCode: 409 });
     }
-    if (warehouseSyncConfig || !write.warehouseSync.canInitialize()) {
-      throw Object.assign(new Error('首次同步需要空白登记机。本机现有数据已保留。'), { statusCode: 409 });
+  };
+  await enqueueMutation(async () => {
+    checkWorkspace();
+    requireCurrentOwner(view);
+    if (warehouseSyncConfig) throw Object.assign(new Error('此电脑已连接服务器。'), { statusCode: 409 });
+    await backupForSync();
+    if (plan.mode === 'migrate') {
+      const snapshot = view.warehouseSync.migrationSnapshot();
+      if (snapshot.digest !== plan.digest) throw Object.assign(new Error('本机数据已变化，请重新测试连接。'), { statusCode: 409 });
+      await sendMigration(config, serializeMigration(snapshot, encoding, jsonBodyMaxBytes), encoding, snapshot.digest);
+    }
+  });
+  delete config.migrationTicket;
+  if (plan.mode === 'migrate') {
+    ({ baseline, revision, reviewVersion, inventoryUnitSync, historyProof, migrationReceipt } =
+      await checkWarehouseConnection(config, { initialize: true, history: true }));
+    plan = view.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt);
+    if (plan.mode !== 'adopt') return sendJson(response, 409, { error: '服务器已收到数据，请重新核对两端库存。' });
+  }
+  const initialPassword = plan.mode === 'download' ? hashPassword(randomBytes(32).toString('hex')) : null;
+  await withStorageMutation(async (write) => {
+    requireCurrentOwner(write);
+    checkWorkspace();
+    if (warehouseSyncConfig || write.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt).mode !== plan.mode) {
+      throw Object.assign(new Error('本机库存已变化，请重新测试连接。'), { statusCode: 409 });
     }
     bindWarehouseSync(write, config);
-    write.warehouseSync.initialize(revision, baseline, actor.id, initialPassword);
+    write.warehouseSync.initialize(revision, baseline, plan.mode === 'download' ? actor.id : null, initialPassword, plan.mode === 'adopt');
     write.warehouseSync.saveSettings(config);
     write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: supported });
     write.warehouseSync.markSyncSuccess(new Date().toISOString());
     await appendAuditLog(request, actor, { action: 'warehouse.sync_pair', targetType: 'warehouse_sync',
       targetId: config.deviceId, summary: '连接登记机与中心库存' });
-  }, () => { warehouseSyncConfig = config; });
+  }, () => {
+    pairingReview.clear();
+    warehouseSyncConfig = config;
+  });
   return sendJson(response, 200, { ok: true }, headers);
 }
 
 async function handleApi(request, response, url) {
   if (url.pathname === warehouseSyncBaselinePath && request.method === 'GET') {
     authorizeWarehouseUpload(warehouseSyncConfig, request.headers.authorization);
-    return sendJson(response, 200, await serveWarehouseBaseline(requestStorage.getStore(), warehouseSyncConfig, url.searchParams, withStorageMutation));
+    const view = requestStorage.getStore();
+    const result = await serveWarehouseBaseline(view, warehouseSyncConfig, url.searchParams, withStorageMutation);
+    if (url.searchParams.get('initialize') === '1' && url.searchParams.get('history') === '1') {
+      result.migrationReady = Boolean(acceptsMigration(request, view.warehouseSync));
+      if (result.migrationReady) result.migrationEncoding = migrationEncoding;
+      result.migrationReceipt = view.warehouseSync.migrationReceipt();
+    }
+    return sendJson(response, 200, result);
   }
   if ([warehouseSyncReceivePath, warehouseSyncResolvePath].includes(url.pathname) && request.method === 'POST') {
     const receipt = await receiveWarehouseOperation(
@@ -2934,7 +3053,8 @@ async function sendStaticFile(request, response, filePath) {
       contentType: mimeTypes[extension] ?? 'application/octet-stream',
       cacheControl: revalidate ? 'no-cache' : 'public, max-age=31536000, immutable',
     };
-    staticFileCache.set(filePath, cached);
+    // A local rebuild changes the asset hashes referenced by HTML and the service worker.
+    if (process.env.NODE_ENV === 'production' || !revalidate) staticFileCache.set(filePath, cached);
   }
   const headers = {
     'Content-Type': cached.contentType,
@@ -3350,6 +3470,9 @@ const server = createServer(async (request, response) => {
       return await enqueueMutation(() => handleDatabaseBackup(request, response));
     }
     if (url.pathname === warehouseSyncSettingsPath) return await handleWarehouseSettings(request, response);
+    if (url.pathname === warehouseMigrationPath && request.method === 'POST' && !sharedPostgresRuntime) {
+      return await receiveMigration(request, response);
+    }
     if (url.pathname === '/api/admin/database-restore' && request.method === 'POST') {
       if (warehouseSyncConfig) return sendJson(response, 409, { error: '补传试点数据库需停止服务后按试点恢复流程处理。' });
       if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });

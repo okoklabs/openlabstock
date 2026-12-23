@@ -62,6 +62,9 @@ export function portableWorkspace(base) {
   }
 
   function schedule(active, next) {
+    if (next !== null && (!existsSync(paths('connected').databasePath) || !existsSync(paths('local').databasePath))) {
+      throw Object.assign(new Error('连接服务器不需要切换数据。请在当前库存中开启同步。'), { statusCode: 409 });
+    }
     if (read().active !== active || (next !== null && next !== other(active))) {
       throw Object.assign(new Error('工作区已变化，请重新打开设置。'), { statusCode: 409 });
     }
@@ -72,7 +75,15 @@ export function portableWorkspace(base) {
   // If setup is abandoned, a restart returns to the previous known-good ledger.
   function prepareStart() {
     const { active, next } = read();
+    if (!existsSync(paths(active).databasePath) && (active === 'connected' || existsSync(paths('connected').databasePath))) {
+      throw new Error('未找到原有库存文件。请检查数据目录或从备份恢复。');
+    }
     if (!next) return { slot: active, commit() {} };
+    // Older versions scheduled a new database on restart. Never create it.
+    if (!existsSync(paths(next).databasePath)) {
+      save(active, null);
+      return { slot: active, commit() {} };
+    }
     save(active, null);
     const source = new DatabaseSync(paths(active).databasePath, { readOnly: true });
     try {

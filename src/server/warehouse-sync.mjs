@@ -37,9 +37,45 @@ export const warehouseSyncReceivePath = '/api/warehouse-sync/receive';
 export const warehouseSyncResolvePath = '/api/warehouse-sync/resolve';
 export const warehouseSyncBaselinePath = '/api/warehouse-sync/baseline';
 export const warehouseSyncSettingsPath = '/api/warehouse-sync/settings';
+export const warehouseMigrationPath = '/api/warehouse-sync/migrate';
 const hash = (value) => createHash('sha256').update(value).digest();
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 export const readInventoryUnitSync = (value) => typeof value === 'boolean' ? value : null;
+
+// One short-lived, owner-session-bound preview per local terminal. Retain only
+// the display rows; never keep the pairing code, account directory or ledger.
+export function createPairingReview() {
+  const pageSize = 5;
+  let current;
+  let expiry;
+  function clear() {
+    clearTimeout(expiry);
+    current = undefined;
+  }
+  function preview(diff, session) {
+    clear();
+    if (diff.examples.length <= pageSize) return diff;
+    const reviewId = randomUUID();
+    current = { reviewId, session: hash(session), rows: diff.examples };
+    expiry = setTimeout(clear, 600000);
+    expiry.unref();
+    return { ...diff, reviewId, examples: diff.examples.slice(0, pageSize) };
+  }
+  function page({ reviewId, page, query }, session) {
+    if (!current || current.reviewId !== reviewId || !current.session.equals(hash(session))) {
+      throw failure(409, '这份核对清单已失效，请重新测试连接。');
+    }
+    if (!Number.isSafeInteger(page) || page < 1 || typeof query !== 'string' || query.length > 160) {
+      throw failure(400, '请检查页码和搜索内容。');
+    }
+    const term = query.trim().toLowerCase();
+    const rows = term ? current.rows.filter(row => row.name.toLowerCase().includes(term)
+      || row.remoteName?.toLowerCase().includes(term)) : current.rows;
+    if (page > Math.max(1, Math.ceil(rows.length / pageSize))) throw failure(400, '页码超出核对清单范围。');
+    return { total: rows.length, examples: rows.slice((page - 1) * pageSize, page * pageSize) };
+  }
+  return { preview, page, clear };
+}
 
 export function readWarehouseSyncConfig(environment) {
   const mode = environment.WAREHOUSE_SYNC_MODE;
@@ -73,8 +109,9 @@ export function newWarehouseReceiver() {
   return { mode: 'receiver', warehouseId: randomUUID(), deviceId: randomUUID(), token: randomBytes(32).toString('hex') };
 }
 
-export function warehousePairingCode(config, origin) {
+export function warehousePairingCode(config, origin, migrationTicket) {
   const settings = warehousePairingSettings(config, origin);
+  if (migrationTicket) settings.migrationTicket = migrationTicket;
   return `OLS1.${Buffer.from(JSON.stringify(settings)).toString('base64url')}`;
 }
 
@@ -88,23 +125,27 @@ export function readWarehousePairingCode(input) {
   const code = typeof input === 'string' ? input.trim() : '';
   if (code.length > 2048 || !/^OLS1\.[a-zA-Z0-9_-]+$/.test(code)) throw failure(400, '请粘贴服务器生成的完整配对码。');
   try {
-    const { warehouseId, deviceId, token, origin } = JSON.parse(Buffer.from(code.slice(5), 'base64url').toString('utf8'));
+    const { warehouseId, deviceId, token, origin, migrationTicket } = JSON.parse(Buffer.from(code.slice(5), 'base64url').toString('utf8'));
     if (![warehouseId, deviceId, token, origin].every((value) => typeof value === 'string')) throw new Error('Invalid pairing fields');
-    return readWarehouseSyncConfig({ WAREHOUSE_SYNC_MODE: 'terminal', WAREHOUSE_SYNC_WAREHOUSE_ID: warehouseId,
+    const config = readWarehouseSyncConfig({ WAREHOUSE_SYNC_MODE: 'terminal', WAREHOUSE_SYNC_WAREHOUSE_ID: warehouseId,
       WAREHOUSE_SYNC_DEVICE_ID: deviceId, WAREHOUSE_SYNC_TOKEN: token, WAREHOUSE_SYNC_URL: origin });
+    if (typeof migrationTicket === 'string' && /^[a-f0-9]{64}$/.test(migrationTicket)) config.migrationTicket = migrationTicket;
+    return config;
   } catch {
     throw failure(400, '配对码无效，请从服务器重新复制。');
   }
 }
 
-export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '' } = {}) {
+export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '', history = false } = {}) {
   const url = new URL(warehouseSyncBaselinePath, config.destination);
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
   if (initialize) url.searchParams.set('initialize', '1');
+  if (initialize && history) url.searchParams.set('history', '1');
   let response;
   try {
     response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000),
-      headers: { Authorization: `Bearer ${config.token}` } });
+      headers: { Authorization: `Bearer ${config.token}`,
+        ...(config.migrationTicket ? { 'X-Migration-Ticket': config.migrationTicket } : {}) } });
   } catch {
     throw failure(502, '无法连接服务器。请检查网络、证书和服务器地址。');
   }
@@ -124,7 +165,7 @@ export async function checkWarehouseConnection(config, { initialize = false, aft
   return payload;
 }
 
-function validSetupBaseline({ members, groups, inventory }) {
+export function validSetupBaseline({ members, groups, inventory }) {
   return isRegularBaseline({ members, groups, inventory })
     && members.every((member) => typeof member?.id === 'string' && materialIdPattern.test(member.id)
       && typeof member.username === 'string' && member.username.length > 0 && typeof member.name === 'string'
@@ -317,6 +358,7 @@ export function getWarehouseBaseline(view, config, query) {
   }
   const result = warehouseBaselineEnvelope(config, query, afterOperation,
     sync.readBaseline(config.deviceId, afterOperation, accounts), { inventoryUnitSync: true });
+  if (initialize && query.get('history') === '1' && sync.historyProof) result.historyProof = sync.historyProof();
   if (Number.isInteger(version)) {
     idleRevisions.set(sync, {
       version, accounts, deviceId: config.deviceId, warehouseId: config.warehouseId, afterOperation, revision: result.revision,

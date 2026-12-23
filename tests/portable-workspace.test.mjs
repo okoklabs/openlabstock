@@ -1,10 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { portableWorkspace } from '../src/server/portable-workspace.mjs';
+import { pairingDifferences } from '../src/storage/warehouse-sync.mjs';
+
+test('首次核对按标识区分同名耗材，零库存不等于没有档案', () => {
+  const item = (id, quantity) => ({ id, name: '试纸', quantity, unit: '盒' });
+  const baseline = materials => ({ groups: [], members: [], inventory: {
+    materials, inventory_statuses: [], inventory_units: [], inventory_unit_balances: [],
+  } });
+  const diff = pairingDifferences(baseline([item('a', 0), item('b', 3)]),
+    baseline([item('b', 4), item('c', 0)]), 'unverified');
+  assert.equal(diff.onlyLocal, 1);
+  assert.equal(diff.onlyRemote, 1);
+  assert.equal(diff.quantities, 1);
+  assert.deepEqual(diff.examples.map(row => [row.local, row.remote]), [['0 盒', null], ['3 盒', '4 盒'], [null, '0 盒']]);
+});
+
+test('旧版预约连接不会在重启时创建第二份库存', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ols-legacy-selection-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const profile = portableWorkspace(dir);
+  mkdirSync(profile.paths('local').dataDir);
+  new DatabaseSync(profile.paths('local').databasePath).close();
+  assert.throws(() => profile.schedule('local', 'connected'), /不需要切换/);
+  writeFileSync(path.join(dir, 'workspace.json'), JSON.stringify({ active: 'local', next: 'connected' }));
+  assert.equal(profile.prepareStart().slot, 'local');
+  assert.equal(profile.status().next, null);
+  assert.equal(existsSync(profile.paths('connected').dataDir), false);
+});
 
 function fixture(t) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'ols-workspace-'));

@@ -1,6 +1,7 @@
 // The wire schema carries current inventory and directory data only.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { hashPassword } from '../../password.mjs';
+import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { diffBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
 import { operationLines } from '../../packages/contracts/src/warehouse/sync.mjs';
 const inventoryTables = [
@@ -10,8 +11,21 @@ const inventoryTables = [
   ['inventory_unit_balances', 'inventory_unit_id,status_id,access_scope,owner_user_id,position_code,quantity', 'inventory_unit_id,status_id,access_scope,owner_user_id,position_code'],
 ];
 
+// Proof of a common backup, not a substitute for matching the live inventory.
+function historyProof(database) {
+  const digest = createHash('sha256');
+  for (const table of ['transactions', 'inventory_events']) {
+    digest.update(table);
+    for (const row of database.prepare(`SELECT * FROM ${table} ORDER BY id`).iterate()) {
+      digest.update(JSON.stringify(row));
+    }
+  }
+  return digest.digest('hex');
+}
+
 export function readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts = false) {
-  database.exec('BEGIN');
+  const ownTransaction = !database.isTransaction;
+  if (ownTransaction) database.exec('BEGIN');
   try {
     if (afterOperation) {
       const row = database.prepare('SELECT result FROM warehouse_sync_receipts WHERE device_id = ? AND operation_id = ?').get(deviceId, afterOperation);
@@ -27,7 +41,7 @@ export function readWarehouseBaseline(database, deviceId, afterOperation, includ
       ])),
     };
   } finally {
-    database.exec('ROLLBACK');
+    if (ownTransaction) database.exec('ROLLBACK');
   }
 }
 
@@ -198,6 +212,90 @@ function outboxHead(database, forUpload) {
   return oldest;
 }
 
+// This is a read-only explanation, never authority to write or to match by name.
+export function pairingDifferences(local, remote, history) {
+  const changes = diffBaseline(local, remote);
+  const result = {
+    onlyLocal: 0, onlyRemote: 0, quantities: 0, profiles: 0,
+    directory: Boolean(changes.groups || changes.members),
+    units: Boolean(changes.inventory_units || changes.inventory_statuses || changes.inventory_unit_balances),
+    history, examples: [],
+  };
+  const describe = row => row ? `${row.quantity} ${row.unit}` : null;
+  const add = (kind, left, right) => {
+    result[kind]++;
+    result.examples.push({
+      name: left?.name ?? right.name, local: describe(left), remote: describe(right), kind,
+      ...(left && right && left.name !== right.name ? { remoteName: right.name } : {}),
+    });
+  };
+  const remaining = new Map(remote.inventory.materials.map(row => [row.id, row]));
+  for (const row of local.inventory.materials) {
+    const other = remaining.get(row.id);
+    if (!other) add('onlyLocal', row, null);
+    else if (row.quantity !== other.quantity || row.unit !== other.unit) add('quantities', row, other);
+    else if (JSON.stringify(row) !== JSON.stringify(other)) add('profiles', row, other);
+    remaining.delete(row.id);
+  }
+  for (const row of remaining.values()) add('onlyRemote', null, row);
+  return result;
+}
+
+const ledgerTables = ['transactions', 'inventory_events'];
+const migrationError = message => Object.assign(new Error(message), { statusCode: 409 });
+
+function migrationSnapshot(database) {
+  const baseline = readWarehouseBaseline(database, '', '', true);
+  const history = Object.fromEntries(ledgerTables.map(table =>
+    [table, database.prepare(`SELECT * FROM ${table} ORDER BY id`).all()]));
+  const digest = createHash('sha256').update(JSON.stringify([baseline, history])).digest('hex');
+  return { baseline, history, digest };
+}
+
+function checkMigrationBalances({ inventory }, history) {
+  const totals = new Map();
+  const units = new Map(inventory.inventory_units.map(unit => [unit.id, unit.material_id]));
+  const statuses = new Map(inventory.inventory_statuses.map(status => [status.id, status.material_id]));
+  const unitTotals = new Map();
+  const add = (map, id, delta) => {
+    const sum = addQuantity(map.get(id) ?? 0, delta);
+    if (sum === null) throw migrationError('迁入数量无法精确核对。');
+    map.set(id, sum);
+  };
+  for (const row of history.transactions) add(totals, row.material_id, row.type === 'in' ? row.quantity : -row.quantity);
+  for (const row of inventory.inventory_unit_balances) {
+    const id = units.get(row.inventory_unit_id);
+    if (!id || statuses.get(row.status_id) !== id) throw migrationError('库存单元和状态不匹配。');
+    add(unitTotals, id, row.quantity);
+  }
+  for (const item of inventory.materials) {
+    const balance = item.tracking_mode === 'quantity' ? totals : unitTotals;
+    if (item.quantity !== (balance.get(item.id) ?? 0)) throw migrationError('库存与流水或库存单元余额不一致，未迁入。');
+  }
+}
+
+function installMigration(database, snapshot, ownerId) {
+  const { baseline, history } = snapshot;
+  const members = baseline.members;
+  const owner = database.prepare('SELECT username FROM users WHERE id = ?').get(ownerId);
+  if (!owner || !members.length || members.some(member => member.id === ownerId ||
+      member.username.toLowerCase() === owner.username.toLowerCase())) {
+    throw migrationError('成员与服务器所有者的账号冲突，请先修改重复的登录账号。');
+  }
+  applyWarehouseBaseline(database, baseline, { initializingOwner: ownerId });
+  for (const table of ledgerTables) {
+    const fields = database.prepare(`PRAGMA table_info(${table})`).all().map(field => field.name);
+    const insert = database.prepare(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`);
+    for (const row of history[table]) insert.run(...fields.map(field => row[field]));
+  }
+  const stored = migrationSnapshot(database);
+  checkMigrationBalances(stored.baseline, stored.history);
+  stored.baseline.members = stored.baseline.members.filter(member => member.id !== ownerId);
+  if (JSON.stringify([stored.baseline, stored.history]) !== JSON.stringify([baseline, history])) {
+    throw migrationError('迁入数据核对失败，服务器库存未更改。请确认两端版本一致。');
+  }
+}
+
 export function warehouseSyncReader(database) {
   return {
     conflictBalances: (ids) => ids.length ? database.prepare(`
@@ -249,7 +347,32 @@ export function warehouseSyncReader(database) {
     settings: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_settings'").get()?.value,
     canInitialize: () => Boolean(database.prepare(`SELECT
       NOT EXISTS (SELECT 1 FROM transactions) AND NOT EXISTS (SELECT 1 FROM inventory_events)
-      AND NOT EXISTS (SELECT 1 FROM materials) AND (SELECT count(*) FROM users) = 1 AS ready`).get().ready),
+      AND NOT EXISTS (SELECT 1 FROM materials) AND (SELECT count(*) FROM users) = 1
+      AND (SELECT count(*) FROM groups) = 1 AND EXISTS (SELECT 1 FROM groups WHERE is_default = 1 AND name = '默认组')
+      AS ready`).get().ready),
+    historyProof: () => historyProof(database),
+    migrationSnapshot: () => migrationSnapshot(database),
+    migrationReceipt: () => JSON.parse(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_migration_receipt'").get()?.value ?? 'null'),
+    ownerId: () => database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get()?.value,
+    pairingPlan(remote, proof, receipt) {
+      const sync = warehouseSyncReader(database);
+      if (sync.canInitialize()) return { mode: 'download', localMaterials: 0 };
+      const local = readWarehouseBaseline(database, '', '', true);
+      const localMaterials = local.inventory.materials.length;
+      const history = !proof ? 'unverified' : proof === historyProof(database) ? 'same' : 'different';
+      if (receipt && history === 'same' && !sync.head() && receipt.digest === migrationSnapshot(database).digest) {
+        const members = remote.members.filter(member => member.id !== receipt.ownerId);
+        if (members.length + 1 === remote.members.length && JSON.stringify(local) === JSON.stringify({ ...remote, members })) {
+          return { mode: 'adopt', localMaterials };
+        }
+      }
+      if (!sync.head() && history === 'same' && JSON.stringify(local) === JSON.stringify(remote)) {
+        return { mode: 'resume', localMaterials };
+      }
+      return { mode: 'review', localMaterials, differences: {
+        ...pairingDifferences(local, remote, history), pending: Boolean(sync.head()),
+      } };
+    },
     isLocalSetupOwner: (id) => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_local_owner'").get()?.value === id,
   };
 }
@@ -257,6 +380,16 @@ export function warehouseSyncReader(database) {
 export function warehouseSyncWriter(database, clearSnapshot) {
   return {
     ...warehouseSyncReader(database),
+    importMigration(snapshot, ownerId) {
+      const sync = warehouseSyncReader(database);
+      if (!sync.canInitialize() || sync.ownerId() !== ownerId || sync.migrationReceipt()) {
+        throw migrationError('服务器已变化，请重新核对库存。');
+      }
+      installMigration(database, snapshot, ownerId);
+      database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_migration_receipt', ?)").run(
+        JSON.stringify({ digest: snapshot.digest, ownerId }));
+      clearSnapshot();
+    },
     saveCheckpoint(encoded) {
       if (!encoded) return database.prepare("DELETE FROM metadata WHERE key = 'warehouse_sync_checkpoint'").run();
       database.prepare(`INSERT INTO metadata (key,value) VALUES ('warehouse_sync_checkpoint',?)
@@ -264,11 +397,12 @@ export function warehouseSyncWriter(database, clearSnapshot) {
     },
     bind: (binding) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_binding', ?)").run(binding),
     saveSettings: (config) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_settings', ?)").run(JSON.stringify(config)),
-    initialize(revision, baseline, localOwner, password) {
-      applyWarehouseBaseline(database, baseline, { initializingOwner: localOwner, initialPassword: password });
+    initialize(revision, baseline, localOwner, password, adopt = false) {
+      if (adopt) applyWarehouseDirectory(database, baseline, {});
+      if (localOwner) applyWarehouseBaseline(database, baseline, { initializingOwner: localOwner, initialPassword: password });
       const save = database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
       save.run('warehouse_sync_baseline', revision);
-      save.run('warehouse_sync_local_owner', localOwner);
+      if (localOwner) save.run('warehouse_sync_local_owner', localOwner);
       save.run('warehouse_sync_member_directory', '1');
       clearSnapshot();
     },

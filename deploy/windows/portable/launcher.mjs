@@ -79,7 +79,7 @@ async function initialized(databasePath) {
   }
 }
 
-async function firstPassword(connected) {
+async function firstPassword() {
   // Used for automated setup. The value is never persisted by the launcher.
   const supplied = process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD;
   if (supplied !== undefined) {
@@ -97,9 +97,7 @@ async function firstPassword(connected) {
       response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'");
       const json = (status, body) => response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
       if (request.headers.host !== `${host}:${port}` || request.url !== '/setup') return json(404, { error: '尚未完成设置。' });
-      if (request.method === 'GET') return response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(connected
-        ? setupPage.replace('设置这台电脑', '设置联网工作区').replace('登录后即可使用库存工作台，数据保存在这台电脑，无需连接服务器。', '原账本已保留。登录后请先打开「仓库同步」并粘贴服务器配对码，不要先录入数据。')
-        : setupPage);
+      if (request.method === 'GET') return response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(setupPage);
       const suppliedToken = Buffer.from(String(request.headers['x-setup-token'] ?? ''));
       if (accepted || request.method !== 'POST' || request.headers.origin !== origin || suppliedToken.length !== token.length
         || !timingSafeEqual(suppliedToken, Buffer.from(token))) return json(403, { error: '设置窗口已失效，请重新启动。' });
@@ -204,7 +202,7 @@ async function main() {
     const { dataDir, backupDir, databasePath } = workspace.paths(slot);
     process.env.DATA_DIR = dataDir;
     process.env.BACKUP_DIR = backupDir;
-    console.log(slot === 'connected' ? '工作区：联网账本' : '工作区：原本机账本');
+    console.log('正在使用本机库存。');
     return databasePath;
   };
   if (process.argv.includes('--backup')) {
@@ -304,6 +302,7 @@ async function main() {
   const databasePath = select(start.slot);
   await mkdir(process.env.DATA_DIR, { recursive: true });
   const needsSetup = !await initialized(databasePath);
+  if (needsSetup && start.slot === 'connected') throw new Error('未找到旧版库存，请先检查备份。');
   const browserIsSettingUp = needsSetup && process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD === undefined;
   Object.assign(process.env, {
     NODE_ENV: 'production', HOST: host, PORT: String(port), APP_VERSION: appVersion,
@@ -311,7 +310,7 @@ async function main() {
     TRUST_PROXY: 'false', COOKIE_SECURE: 'false', HEALTH_DETAIL_TOKEN: token, INSTANCE_EXPIRES_AT: '',
     OPENLABSTOCK_WORKSPACE: start.slot,
     OPENLABSTOCK_SWITCH_BLOCKED: start.blocked ? '1' : '0',
-    INITIAL_ADMIN_PASSWORD: needsSetup ? await firstPassword(start.slot === 'connected') : '',
+    INITIAL_ADMIN_PASSWORD: needsSetup ? await firstPassword() : '',
   });
   delete process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD;
   const serverRuntime = await import(new URL('server.mjs', app));

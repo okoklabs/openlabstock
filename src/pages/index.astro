@@ -570,6 +570,13 @@ import '../styles/team-workspace.css';
       a.nav-item { text-decoration: none; }
       .warehouse-settings-status { min-height: 1.5em; overflow-wrap: anywhere; }
       .warehouse-settings-status:empty { display: none; }
+      .warehouse-sync-modal .warehouse-settings-status { white-space: pre-line; line-height: 1.6; font-size: 14px; color: var(--ink); }
+      .warehouse-sync-modal [data-sync-review] { font-size: 14px; line-height: 1.5; }
+      .warehouse-sync-modal [data-sync-review] p { margin: 8px 0; color: var(--muted); }
+      .warehouse-sync-modal [data-sync-review] summary { cursor: pointer; padding-block: 10px; color: var(--primary-deep); font-weight: 600; }
+      .warehouse-sync-modal [data-sync-review] table { width: 100%; min-width: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
+      .warehouse-sync-modal [data-sync-review] :is(th, td) { padding: 8px 4px; white-space: normal; overflow-wrap: anywhere; text-align: right; }
+      .warehouse-sync-modal [data-sync-review] :is(th, td):first-child { width: 42%; text-align: left; }
       .warehouse-settings-connection > summary { cursor: pointer; padding-block: 0.625rem; font-weight: 600; }
       .warehouse-settings-connection > .modal-footer:empty { display: none; }
       .warehouse-sync-modal [hidden], .settings-modal [hidden] { display: none; }

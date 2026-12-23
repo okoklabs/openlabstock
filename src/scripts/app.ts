@@ -3320,7 +3320,7 @@ function renderFirstLedger(current: Bootstrap) {
   const connected = current.firstLedger === 'connected';
   $('[data-ledger-intro]', guide)!.textContent = connected
     ? '原有数据已保留在本机。请先连接服务器，再开始登记。'
-    : '这台电脑上的账本还是空的。选择库存数据的来源。';
+    : '还没有库存。可以直接入库，也可以连接已有的库存服务器。';
   $$('[data-first-inbound], [data-first-import], [data-first-restore]', guide).forEach((item) => { item.hidden = connected; });
 }
 $('[data-first-skip]')?.addEventListener('click', () => {
@@ -5215,10 +5215,125 @@ function selectSettingsPanel(panel: SettingsPanel) {
   if (activeSettingsPanel === 'groups') selectOrganizationSettingsPanel(organizationSettingsView);
 }
 
-type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean;
+type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean; canMigrate?: boolean;
   device?: { id: string; name: string; lastSeenAt: string | null } | null;
   workspace?: { active: 'local' | 'connected'; next: 'local' | 'connected' | null; blocked: boolean; cancelled: boolean; hasSecondary: boolean } | null;
   origin: string | null; lastSyncAt?: string | null };
+
+type PairingDifferences = {
+  onlyLocal: number; onlyRemote: number; quantities: number; profiles: number;
+  directory: boolean; units: boolean; pending: boolean; history: 'same' | 'different' | 'unverified';
+  reviewId?: string;
+  examples: { name: string; remoteName?: string; local: string | null; remote: string | null; kind: string }[];
+};
+
+function renderPairingDifferences(container: HTMLElement, diff: PairingDifferences) {
+  const reasons = [
+    diff.onlyLocal && `仅本机 ${diff.onlyLocal} 项`, diff.onlyRemote && `仅服务器 ${diff.onlyRemote} 项`,
+    diff.quantities && `数量或单位不同 ${diff.quantities} 项`, diff.profiles && `档案不同 ${diff.profiles} 项`,
+    diff.directory && '成员或分组不同', diff.units && '库存单元或状态不同',
+    diff.history === 'different' && '历史流水不同', diff.history === 'unverified' && '服务器未提供流水核对结果',
+    diff.pending && '本机仍有未同步的登记',
+  ].filter(Boolean);
+  const summary = document.createElement('p');
+  summary.textContent = reasons.join(' · ');
+  container.replaceChildren(summary);
+  container.hidden = false;
+  if (!diff.examples.length) return;
+  const total = diff.onlyLocal + diff.onlyRemote + diff.quantities + diff.profiles;
+  const details = document.createElement('details');
+  const label = document.createElement('summary');
+  label.textContent = `查看 ${total} 项耗材差异`;
+  const table = document.createElement('table');
+  table.setAttribute('aria-label', '本机和服务器的耗材差异');
+  const head = table.createTHead().insertRow();
+  for (const name of ['耗材', '本机', '服务器']) {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = name;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  function showRows(rows: PairingDifferences['examples']) {
+    body.replaceChildren();
+    table.hidden = !rows.length;
+    for (const example of rows) {
+      const row = body.insertRow();
+      row.insertCell().textContent = example.name + (example.kind === 'profiles' ? '（档案不同）' : '');
+      row.insertCell().textContent = example.local ?? '无此档案';
+      row.insertCell().textContent = (example.remoteName ? example.remoteName + ' · ' : '') + (example.remote ?? '无此档案');
+    }
+  }
+  showRows(diff.examples);
+  details.append(label, table);
+  container.append(details);
+  if (!diff.reviewId) return;
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.placeholder = '搜索差异耗材';
+  search.setAttribute('aria-label', search.placeholder);
+  search.maxLength = 160;
+  const field = document.createElement('div');
+  field.className = 'field';
+  field.append(search);
+  table.before(field);
+  const nav = document.createElement('nav');
+  nav.className = 'record-pagination';
+  nav.setAttribute('aria-label', '耗材差异分页');
+  function arrow(direction: 'previous' | 'next', title: string) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.title = title;
+    button.setAttribute('aria-label', title);
+    button.className = 'icon-button';
+    const icon = cloneButtonIcon(`[data-record-page-${direction}]`);
+    if (icon) button.append(icon);
+    else button.textContent = title;
+    return button;
+  }
+  const prev = arrow('previous', '上一页');
+  const next = arrow('next', '下一页');
+  const range = document.createElement('span');
+  range.className = 'record-pagination-summary';
+  range.setAttribute('aria-live', 'polite');
+  nav.append(prev, range, next);
+  details.append(nav);
+  const size = diff.examples.length;
+  let page = 1;
+  let serial = 0;
+  let timer: number;
+  function setRange(count: number) {
+    prev.disabled = page === 1;
+    next.disabled = page * size >= count;
+    range.textContent = count ? `第 ${page} / ${Math.ceil(count / size)} 页，共 ${count} 项` : '没有匹配的耗材';
+  }
+  setRange(total);
+  function loadPage(target: number, delay = 0) {
+    const id = ++serial;
+    window.clearTimeout(timer);
+    prev.disabled = next.disabled = true;
+    range.textContent = '正在核对…';
+    timer = window.setTimeout(async () => {
+      if (!details.isConnected) return;
+      try {
+        const data = await api<{ total: number; examples: PairingDifferences['examples'] }>('/api/warehouse-sync/settings', {
+          method: 'POST', body: JSON.stringify({ action: 'review-page', reviewId: diff.reviewId, page: target, query: search.value }),
+        });
+        if (id !== serial || !details.isConnected) return;
+        page = target;
+        showRows(data.examples);
+        setRange(data.total);
+      } catch (error) {
+        if (id !== serial || !details.isConnected) return;
+        showRows([]);
+        range.textContent = (error as Error).message;
+      }
+    }, delay);
+  }
+  prev.onclick = () => loadPage(page - 1);
+  next.onclick = () => loadPage(page + 1);
+  search.oninput = () => loadPage(1, 200);
+}
 
 function ensureWarehouseSyncModal() {
   if (!warehouseSyncModal) return;
@@ -5236,10 +5351,11 @@ function ensureWarehouseSyncModal() {
       </div>
       <div class="field" data-sync-code-field hidden>
         <label for="warehouse-pairing-code">配对码</label>
-        <input id="warehouse-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴服务器生成的配对码" />
+        <input id="warehouse-pairing-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴服务器生成的配对码" />
         <span class="field-hint" data-sync-code-hint></span>
       </div>
       <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
+      <div data-sync-review hidden></div>
       <p class="field-hint" data-sync-scope hidden></p>
       <div class="modal-footer" data-sync-actions></div>
     </details>
@@ -5256,6 +5372,7 @@ function ensureWarehouseSyncModal() {
   const code = $<HTMLInputElement>('#warehouse-pairing-code', panel)!;
   const hint = $('[data-sync-code-hint]', panel)!;
   const status = $('[data-sync-status]', panel)!;
+  const review = $('[data-sync-review]', panel)!;
   const scope = $('[data-sync-scope]', panel)!;
   const actions = $('[data-sync-actions]', panel)!;
   const showScope = (supported?: boolean | null) => {
@@ -5270,24 +5387,18 @@ function ensureWarehouseSyncModal() {
     workspacePanel.hidden = !current;
     if (!current) return;
     const local = current.active === 'local';
-    const firstConnection = local && !current.hasSecondary;
-    if (firstConnection && config.canInitialize && !current.next) {
-      workspacePanel.hidden = true;
-      return;
-    }
+    // Only installations with two pre-existing data files can recover the old one.
+    if (!current.hasSecondary) { workspacePanel.hidden = true; return; }
     const next = current.next ? null : local ? 'connected' : 'local';
     switchButton.disabled = !current.next && current.blocked;
     switchButton.textContent = current.next ? '取消切换' : !local ? '切回本机数据' :
-      firstConnection ? '准备连接服务器' : '打开服务器工作区';
+      '打开旧版库存';
     help.textContent = current.next
-      ? (firstConnection ? '还未连接服务器。重启后设置本机密码，再到「仓库同步」粘贴配对码。' :
-        local ? '重启后打开服务器工作区。' : '重启后使用原来的本机数据和密码。') +
+      ? '重启后打开旧版库存。' +
         '请在开始菜单运行 Stop OpenLabStock，便携版在启动窗口按 Ctrl+C，然后重新打开软件。仅关闭浏览器不会切换。'
       : current.blocked ? '请先完成待上传和需核对的登记，再切换数据。'
       : (current.cancelled ? '上次重启时仍有未同步登记，已取消切换。' : '') +
-        (firstConnection ? '本机已有数据。连接服务器将使用独立空间，不会上传、合并或覆盖原数据。需要重启软件，之后可随时切回。'
-          : local ? '服务器数据与本机数据分开保存。重启后可继续使用之前的服务器工作区。'
-          : '想继续使用原来的本机数据？重启切回后，这里的数据和配对信息仍会保留。');
+        '检测到旧版保留的另一份库存。仅在需要找回原数据时打开，不会合并库存。';
     switchButton.onclick = async () => {
       const request = generation;
       switchButton.disabled = true;
@@ -5308,10 +5419,20 @@ function ensureWarehouseSyncModal() {
   resetWarehouseSync = () => {
     generation++;
     window.clearTimeout(timer);
+    clearPreview();
     code.value = '';
     actions.replaceChildren();
   };
-  code.addEventListener('input', () => { scope.hidden = true; status.textContent = ''; });
+  let previewVersion = 0;
+  const clearPreview = () => {
+    previewVersion++;
+    review.replaceChildren();
+    review.hidden = true;
+    actions.querySelector('[data-start-sync]')?.remove();
+    scope.hidden = true;
+    status.textContent = '';
+  };
+  code.addEventListener('input', clearPreview);
 
   const addAction = (label: string, primary: boolean, run: () => Promise<void>) => {
     const button = document.createElement('button');
@@ -5355,8 +5476,9 @@ function ensureWarehouseSyncModal() {
       hint.textContent = '';
       renderWorkspace(config);
       if (config.mode === 'receiver') {
+        code.type = 'text';
         heading.textContent = '连接仓库登记机';
-        intro.textContent = '复制配对码，在仓库电脑的「侧栏 → 仓库同步」中展开「连接库存服务器」，再粘贴配对码。';
+        intro.textContent = config.canMigrate ? '服务器暂无库存。已有本机库存可使用迁入码。' : '配对码仅供对应的仓库电脑使用。';
         status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
         showScope(config.inventoryUnitSync);
         const device = config.device;
@@ -5382,13 +5504,17 @@ function ensureWarehouseSyncModal() {
               confirmLabel: '确认解绑' }) && request === generation) await change('unbind');
           });
         }
-        addAction(config.configured ? '显示配对码' : '生成配对码', true, async () => {
-          const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({ action: 'pairing-code', origin: window.location.origin }) });
+        const issueCode = async (migration: boolean) => {
+          if (migration && !await askConfirmation({ title: '允许迁入一份本机库存？',
+            message: '持码电脑可在 10 分钟内迁入库存、流水和成员。服务器所有者保持不变。', confirmLabel: '生成迁入码' })) return;
+          if (request !== generation) return;
+          const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({
+            action: migration ? 'migration-code' : 'pairing-code', origin: window.location.origin }) });
           if (request !== generation) return;
           code.readOnly = true;
           code.value = result.code;
           codeField.hidden = false;
-          hint.textContent = '配对码仅供这一台仓库登记机使用，请勿转发。';
+          hint.textContent = migration ? '迁入授权 10 分钟内有效。此码也含长期配对凭证，请勿转发。' : '配对码仅供这一台仓库登记机使用，请勿转发。';
           if (!$('[data-copy-pairing-code]', actions)) {
             const copy = addAction('复制配对码', false, async () => {
               if (navigator.clipboard) {
@@ -5406,10 +5532,12 @@ function ensureWarehouseSyncModal() {
             });
             copy.dataset.copyPairingCode = '';
           }
-          status.textContent = '配对码已生成。请在仓库电脑粘贴并完成初始化。';
+          status.textContent = migration ? '迁入码已生成，等待本机确认。' : '配对码已生成，等待仓库电脑连接。';
           code.focus();
           code.select();
-        });
+        };
+        if (config.canMigrate) addAction('生成迁入码', false, () => issueCode(true));
+        addAction(config.configured ? '显示配对码' : '生成配对码', true, () => issueCode(false));
         return;
       }
 
@@ -5487,7 +5615,7 @@ function ensureWarehouseSyncModal() {
         return;
       } else {
         heading.textContent = config.workspace?.active === 'connected' ? '等待连接服务器' : '单机工作台';
-        intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。多人轮流操作时，可从侧栏进入「仓库登记」，手动输入或扫码。';
+        intro.textContent = '库存和成员资料保存在这台电脑，无需连接服务器。';
         disclosure.hidden = false;
         connection.open = showPairing;
         explanation.hidden = false;
@@ -5502,36 +5630,69 @@ function ensureWarehouseSyncModal() {
           return;
         } else if (config.workspace?.active === 'connected' && !config.canInitialize) {
           explanation.textContent = '此处已有登记数据，不能直接用服务器数据覆盖。请先备份，也可以切回本机数据。';
-        } else if (!config.canInitialize) {
-          explanation.textContent = '这台电脑已有本机数据。粘贴配对码可测试连接，不会上传或覆盖数据。' +
-            (config.workspace ? '要正式连接，请使用下方按钮切换。' : '首次配对需要空白登记机。');
         } else {
-          explanation.textContent = '如果库存服务器提供配对码，可用它初始化这台空白登记机。配对后会下载库存和成员，库存档案由服务器管理。';
+          explanation.textContent = (config.canInitialize ? '' : '这台电脑已有本机数据。') +
+            '先核对服务器地址和库存。测试连接不会修改数据。';
         }
+        code.type = 'password';
         code.readOnly = false;
         codeField.hidden = false;
       }
-      const command = async (action: 'test' | 'pair') => {
-        const pairingCode = code.value;
-        if (!pairingCode.trim()) { code.focus(); throw new Error('请先粘贴配对码。'); }
-        scope.hidden = true;
-        status.textContent = action === 'test' ? '正在测试连接…' : '正在下载库存并初始化…';
-        const result = await api<{ origin: string; materials: number; members: number; inventoryUnitSync?: boolean | null }>(endpoint,
-          { method: 'POST', body: JSON.stringify({ action, code: pairingCode }) });
-        if (request !== generation) return;
-        if (action === 'test') {
-          if (code.value !== pairingCode) return;
-          status.textContent = `测试通过，尚未初始化 · ${result.materials} 项耗材 · ${result.members} 位成员`;
-          showScope(result.inventoryUnitSync);
-        } else {
-          code.value = '';
-          await loadBootstrap();
-          if (request !== generation) return;
-          await loadPanel();
+      const preview = async () => {
+        const pairingCode = code.value.trim();
+        clearPreview();
+        const version = previewVersion;
+        if (!pairingCode) { code.focus(); throw new Error('请先粘贴配对码。'); }
+        status.textContent = '正在核对库存…';
+        const result = await api<{ origin: string; materials: number; members: number; inventoryUnitSync?: boolean | null;
+          plan?: { mode: 'download' | 'resume' | 'review' | 'adopt' | 'migrate'; localMaterials: number;
+            members?: number; transactions?: number; events?: number; differences?: PairingDifferences }; confirmation?: string }>(endpoint,
+          { method: 'POST', body: JSON.stringify({ action: 'test', code: pairingCode }) });
+        if (request !== generation || version !== previewVersion) return;
+        const { plan, confirmation } = result;
+        status.textContent = `${result.origin} · 服务器 ${result.materials} 项耗材 · ${result.members} 位成员`;
+        showScope(result.inventoryUnitSync);
+        if (!plan || !confirmation || plan.mode === 'review') {
+          if (plan?.differences) {
+            status.textContent = `未开启同步，原库存不变。请核对服务器地址和数据来源。\n${result.origin}\n本机 ${plan.localMaterials} 项耗材 · 服务器 ${result.materials} 项耗材`;
+            renderPairingDifferences(review, plan.differences);
+            scope.hidden = true;
+          } else {
+            status.textContent += '。无法核对两端数据，未开启同步。';
+          }
+          return;
         }
+        const migrating = plan.mode === 'migrate';
+        if (migrating) {
+          status.textContent = `迁入到 ${result.origin}\n${plan.localMaterials} 项耗材 · ${plan.members} 位成员 · ${plan.transactions} 笔流水 · ${plan.events} 条库存事件`;
+          scope.textContent = '双方先自动备份。成员以普通成员身份迁入，不传密码和管理权限。';
+        } else if (plan.mode === 'adopt') {
+          status.textContent += '。服务器已收到这份库存，只需开启同步。';
+        } else {
+          status.textContent += plan.mode === 'resume'
+            ? '。两端库存、成员及流水一致。开启后保留当前数据，不重复入账。'
+            : '。开启后下载库存和成员，保留本机管理员密码。';
+        }
+        const start = addAction(migrating ? '迁入并开启同步' : '开启同步', true, async () => {
+          if (migrating && !await askConfirmation({ title: '确认上传本机库存？',
+            message: `将库存、流水和成员发送到 ${result.origin}。请确认这是你信任的服务器。`, confirmLabel: '确认迁入' })) return;
+          if (request !== generation || version !== previewVersion || pairingCode !== code.value.trim()) return;
+          clearPreview();
+          code.readOnly = true;
+          status.textContent = '正在备份并开启同步…';
+          try {
+            await api(endpoint, { method: 'POST', body: JSON.stringify({ action: migrating ? 'migrate' : 'pair', code: pairingCode, confirmation }) });
+            if (request !== generation) return;
+            code.value = '';
+            await loadBootstrap();
+            if (request === generation) await loadPanel();
+          } finally {
+            if (request === generation) code.readOnly = false;
+          }
+        });
+        start.dataset.startSync = '';
       };
-      addAction('测试连接', false, () => command('test'));
-      if (config.canInitialize) addAction('连接并初始化', true, () => command('pair'));
+      addAction('测试连接', false, preview);
     } catch (error) {
       if (request === generation) status.textContent = (error as Error).message;
     }
