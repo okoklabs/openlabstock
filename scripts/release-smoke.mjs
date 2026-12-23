@@ -1,4 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
+import { verifyRuntime } from './verify-runtime.mjs';
+import { releaseArtifactNames } from './release-version.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { freePort } from './test-http-port.mjs';
 import os from 'node:os';
@@ -115,6 +118,15 @@ try {
     throw new Error('Packaged runtime provenance does not match the release metadata.');
   }
 
+  const expectedCommit = process.env.GITHUB_SHA || process.env.OPENLABSTOCK_SOURCE_COMMIT || provenance.sourceCommit;
+  if (expectedCommit || process.env.GITHUB_ACTIONS === 'true') {
+    const versionOf = (name) => JSON.parse(readFileSync(path.join(temporaryRoot, 'packages', name, 'package.json'), 'utf8')).version;
+    verifyRuntime(health, {
+      tag: releaseArtifactNames(packageMetadata.version).releaseTag,
+      commit: expectedCommit?.toLowerCase(),
+      mode: 'self-hosted', packages: { core: versionOf('core'), contracts: versionOf('contracts') },
+    });
+  }
   const publicSettings = await fetch(`${origin}/api/public-settings`).then((response) => response.json());
   if (publicSettings.version !== packageMetadata.version) throw new Error('Public settings version does not match package.json');
   const loginResponse = await fetch(`${origin}/api/login`, {
@@ -126,6 +138,10 @@ try {
   const cookie = loginResponse.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
   const bootstrapResponse = await fetch(`${origin}/api/bootstrap`, { headers: { Cookie: cookie } });
   const bootstrap = await bootstrapResponse.json();
+  if (bootstrap.version !== health.version || !isDeepStrictEqual(publicSettings.build, health.build)
+      || !isDeepStrictEqual(bootstrap.build, health.build)) {
+    throw new Error('Packaged build differs across health, public settings and bootstrap');
+  }
   if (!bootstrapResponse.ok || bootstrap.user?.role !== 'admin' || !bootstrap.user?.isOwner) throw new Error('Packaged bootstrap owner check failed');
   if (bootstrap.materials?.length !== 0 || bootstrap.transactionTotal !== 0) throw new Error('Production smoke database is not empty');
 

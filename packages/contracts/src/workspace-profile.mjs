@@ -1,4 +1,4 @@
-// A missing or contradictory profile must never select the local sign-in flow.
+// Shared by the browser and release checks: never infer a profile from the host.
 export function resolveWorkspaceProfile(build) {
   const { deployment, capabilities } = build ?? {};
   const hosted = deployment?.mode === 'hosted' && deployment.auth === 'fine' && deployment.storage === 'postgres';
