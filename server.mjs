@@ -1528,7 +1528,7 @@ async function registerQuantity(response, view, user, input) {
   return sendJson(response, 201, { transaction, material, createdMaterial });
 }
 
-async function registerInventoryUnit(response, store, user, unitId, input) {
+async function registerInventoryUnit(response, store, user, unitId, input, { receiptOnly = false } = {}) {
   const unit = store.inventoryUnits.find((candidate) => candidate.id === unitId);
   if (!unit) return sendJson(response, 404, { error: '库存单元不存在' });
   const material = store.materials.find((candidate) => candidate.id === unit.materialId);
@@ -1554,6 +1554,12 @@ async function registerInventoryUnit(response, store, user, unitId, input) {
   let targetAccess = null;
   let targetPositionCode = '';
 
+  const balances = [];
+  function changeBalance(identity, delta) {
+    const quantity = upsertInventoryBalance(store, identity, delta);
+    balances.push({ ...identity, quantity });
+  }
+
   if (isInbound) {
     const expiry = inventoryExpiryInfo(unit.expiryDate, Date.now(), material.expiryWarningDays);
     if (expiry.status === 'expired') {
@@ -1574,7 +1580,7 @@ async function registerInventoryUnit(response, store, user, unitId, input) {
       positionCode: targetPositionCode,
     };
     assertPositionBalance(store, targetIdentity, quantity);
-    upsertInventoryBalance(store, targetIdentity, quantity);
+    changeBalance(targetIdentity, quantity);
   } else {
     fromStatus = statusById.get(String(input.fromStatusId ?? ''));
     if (!fromStatus) return sendJson(response, 400, { error: '请选择有效的原状态' });
@@ -1650,10 +1656,8 @@ async function registerInventoryUnit(response, store, user, unitId, input) {
       assertPositionBalance(store, targetIdentity, quantity, { ignoreIdentity: fromIdentity });
     }
 
-    if (operation !== 'use' || movesBalance) upsertInventoryBalance(store, fromIdentity, -quantity);
-    if (movesBalance) {
-      upsertInventoryBalance(store, targetIdentity, quantity);
-    }
+    if (operation !== 'use' || movesBalance) changeBalance(fromIdentity, -quantity);
+    if (movesBalance) changeBalance(targetIdentity, quantity);
   }
 
   let transaction = null;
@@ -1687,27 +1691,35 @@ async function registerInventoryUnit(response, store, user, unitId, input) {
     });
   }
   unit.updatedAt = new Date().toISOString();
-  refreshTrackedMaterialQuantity(store, material);
-  await writeStore({ operation: 'syncStore', store });
-  return sendJson(response, 200, { unit: inventoryUnitPayload(store, unit), material, transaction, inventoryEvent, summary: inventorySummary(store, material.id) });
+  const summary = refreshTrackedMaterialQuantity(store, material);
+  await writeStore({ operation: 'unitMovement', unit, material, balances, transaction, inventoryEvent });
+  if (receiptOnly) return sendJson(response, 200, { transaction });
+  return sendJson(response, 200, { unit: inventoryUnitPayload(store, unit), material, transaction, inventoryEvent, summary });
 }
 
-async function registerWarehouseLine(view, user, batch, line, occurredAt) {
-  const entryResponse = createBufferedResponse();
-  const input = { type: batch.type, quantity: line.quantity, counterparty: batch.counterparty, note: batch.note, occurredAt };
-  if (line.kind === 'material') {
-    await registerQuantity(entryResponse.response, view, user, { ...input, materialId: line.id });
-  } else {
-    const ownerUserId = line.accessScope === 'user' ? user.id : '';
-    const selection = batch.type === 'out'
-      ? { fromStatusId: line.statusId, fromAccessScope: line.accessScope, fromOwnerUserId: ownerUserId, fromPositionCode: line.positionCode }
-      : { toStatusId: line.statusId, toAccessScope: line.accessScope, toOwnerUserId: ownerUserId, toPositionCode: line.positionCode };
-    await registerInventoryUnit(entryResponse.response, await readStore(), user, line.id, { ...input, ...selection, operation: batch.type });
-  }
-  const { statusCode, payload } = entryResponse.result();
-  if (statusCode >= 400) throw Object.assign(new Error(payload.error), { statusCode });
-  if (!payload.transaction?.id) throw new Error('Warehouse registration did not produce a transaction');
-  return payload.transaction.id;
+// One instance per batch, inside its write transaction or receiver savepoint.
+// Quantity lines use direct SQL. Unit lines share the in-memory balances they mutate.
+function createWarehouseLineWriter() {
+  let store;
+  return async (view, user, batch, line, occurredAt) => {
+    const entryResponse = createBufferedResponse();
+    const input = { type: batch.type, quantity: line.quantity, counterparty: batch.counterparty, note: batch.note, occurredAt };
+    if (line.kind === 'material') {
+      await registerQuantity(entryResponse.response, view, user, { ...input, materialId: line.id });
+    } else {
+      const ownerUserId = line.accessScope === 'user' ? user.id : '';
+      const selection = batch.type === 'out'
+        ? { fromStatusId: line.statusId, fromAccessScope: line.accessScope, fromOwnerUserId: ownerUserId, fromPositionCode: line.positionCode }
+        : { toStatusId: line.statusId, toAccessScope: line.accessScope, toOwnerUserId: ownerUserId, toPositionCode: line.positionCode };
+      store ??= view.readCurrentInventoryStore();
+      await registerInventoryUnit(entryResponse.response, store, user, line.id,
+        { ...input, ...selection, operation: batch.type }, { receiptOnly: true });
+    }
+    const { statusCode, payload } = entryResponse.result();
+    if (statusCode >= 400) throw Object.assign(new Error(payload.error), { statusCode });
+    if (!payload.transaction?.id) throw new Error('Warehouse registration did not produce a transaction');
+    return payload.transaction.id;
+  };
 }
 
 async function registerWarehouseWorkbench(view, user, registration, occurredAt) {
@@ -1811,7 +1823,7 @@ const warehouseTerminal = createWarehouseTerminal({
     loginProtection.resetAccount(attempt);
     return user;
   },
-  register: registerWarehouseLine,
+  createLineWriter: createWarehouseLineWriter,
   enqueueSync: (view, user, batch, occurredAt, transactionIds) => queueWarehouseOperation(view, warehouseSyncConfig, user, batch, occurredAt, transactionIds),
   syncOverview: (view) => warehouseSyncOverview(view, warehouseSyncConfig, warehouseScheduler.snapshot()),
   audit: (request, actor, target, action) => appendAuditLog(request, actor, {
@@ -1942,7 +1954,7 @@ async function handleApi(request, response, url) {
   }
   if ([warehouseSyncReceivePath, warehouseSyncResolvePath].includes(url.pathname) && request.method === 'POST') {
     const receipt = await receiveWarehouseOperation(
-      requestStorage.getStore(), warehouseSyncConfig, await readJsonBody(request), registerWarehouseLine, registerWarehouseWorkbench,
+      requestStorage.getStore(), warehouseSyncConfig, await readJsonBody(request), createWarehouseLineWriter(), registerWarehouseWorkbench,
       url.pathname === warehouseSyncResolvePath,
     );
     return sendJson(response, 200, receipt);

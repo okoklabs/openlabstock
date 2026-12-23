@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import { warehouseCatalog, warehouseMembers } from './src/storage/warehouse-catalog.mjs';
 import { migrateWarehouseSync, warehouseSyncReader, warehouseSyncWriter } from './src/storage/warehouse-sync.mjs';
 
@@ -1570,7 +1571,14 @@ function replaceStore(database, store) {
     insertBalance.run(balance.inventoryUnitId, balance.statusId, balance.accessScope, balance.ownerUserId ?? '', balance.positionCode ?? '', balance.quantity);
   }
 
-  const insertEvent = database.prepare(`
+  const insertEvent = prepareEventInsert(database);
+  for (const event of store.inventoryEvents) insertInventoryEvent(insertEvent, event);
+  const statement = prepareTransactionInsert(database);
+  for (const record of store.transactions) insertTransaction(statement, record);
+}
+
+function prepareEventInsert(database) {
+  return database.prepare(`
     INSERT INTO inventory_events (
       id, material_id, material_name, inventory_unit_id, inventory_unit_label, quantity, event_type,
       from_status_id, from_status_name, to_status_id, to_status_name,
@@ -1579,32 +1587,79 @@ function replaceStore(database, store) {
       user_id, user_name, group_id, group_name, counterparty, note, correction_of_id, occurred_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  for (const event of store.inventoryEvents) {
-    insertEvent.run(
-      event.id, event.materialId, event.materialName, event.inventoryUnitId, event.inventoryUnitLabel, event.quantity, event.eventType,
-      event.fromStatusId ?? '', event.fromStatusName ?? '', event.toStatusId ?? '', event.toStatusName ?? '',
-      event.fromAccessScope ?? '', event.fromOwnerUserId ?? '', event.fromOwnerName ?? '', event.fromPositionCode ?? '',
-      event.toAccessScope ?? '', event.toOwnerUserId ?? '', event.toOwnerName ?? '', event.toPositionCode ?? '',
-      event.userId, event.userName, event.groupId ?? '', event.groupName ?? '', event.counterparty ?? '', event.note ?? '', event.correctionOfId ?? '', event.occurredAt,
-    );
-  }
+}
 
-  const insertTransaction = database.prepare(`
-    INSERT INTO transactions (id, type, material_id, material_name, quantity, unit, user_id, user_name, group_id, group_name, source_type, counterparty, note, occurred_at, operation, inventory_unit_id, inventory_unit_label, status_id, status_name, access_scope, owner_user_id, owner_name, position_code, correction_of_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  for (const record of store.transactions) {
-    insertTransaction.run(
-      record.id, record.type, record.materialId, record.materialName, record.quantity, record.unit,
-      record.userId, record.userName, record.groupId, record.groupName, record.sourceType,
-      record.counterparty, record.note, record.occurredAt, record.operation ?? 'stock', record.inventoryUnitId ?? '', record.inventoryUnitLabel ?? '',
-      record.statusId ?? '', record.statusName ?? '', record.accessScope ?? '', record.ownerUserId ?? '', record.ownerName ?? '', record.positionCode ?? '', record.correctionOfId ?? '',
-    );
+function insertInventoryEvent(statement, event) {
+  statement.run(
+    event.id, event.materialId, event.materialName, event.inventoryUnitId, event.inventoryUnitLabel, event.quantity, event.eventType,
+    event.fromStatusId ?? '', event.fromStatusName ?? '', event.toStatusId ?? '', event.toStatusName ?? '',
+    event.fromAccessScope ?? '', event.fromOwnerUserId ?? '', event.fromOwnerName ?? '', event.fromPositionCode ?? '',
+    event.toAccessScope ?? '', event.toOwnerUserId ?? '', event.toOwnerName ?? '', event.toPositionCode ?? '',
+    event.userId, event.userName, event.groupId ?? '', event.groupName ?? '', event.counterparty ?? '', event.note ?? '', event.correctionOfId ?? '', event.occurredAt,
+  );
+}
+
+// Membership, capacity and balance checks run against the current write transaction.
+// Persist only the affected rows, including both sides of a transfer.
+function recordUnitMovement(database, { unit, material, balances, transaction, inventoryEvent }) {
+  if (unit.materialId !== material.id || (!transaction && !inventoryEvent)) throw new Error('Invalid unit movement');
+  for (const record of [transaction, inventoryEvent]) {
+    if (record && (record.inventoryUnitId !== unit.id || record.materialId !== material.id)) throw new Error('Mismatched movement record');
   }
+  const touched = database.prepare('UPDATE inventory_units SET updated_at = ? WHERE id = ? AND material_id = ? AND active = 1')
+    .run(unit.updatedAt, unit.id, material.id);
+  const updated = database.prepare('UPDATE materials SET quantity = ?, updated_at = ? WHERE id = ? AND active = 1')
+    .run(material.quantity, material.updatedAt, material.id);
+  if (touched.changes !== 1 || updated.changes !== 1) throw new Error('Unit or material changed before registration');
+  for (const balance of balances) {
+    if (balance.inventoryUnitId !== unit.id) throw new Error('Unexpected balance unit');
+    const key = [unit.id, balance.statusId, balance.accessScope, balance.ownerUserId ?? '', balance.positionCode ?? ''];
+    if (balance.quantity === 0) {
+      const removed = database.prepare(`DELETE FROM inventory_unit_balances WHERE inventory_unit_id = ?
+        AND status_id = ? AND access_scope = ? AND owner_user_id = ? AND position_code = ?`).run(...key);
+      if (removed.changes !== 1) throw new Error('Missing balance during registration');
+    } else {
+      database.prepare(`INSERT INTO inventory_unit_balances
+        (inventory_unit_id, status_id, access_scope, owner_user_id, position_code, quantity)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET quantity = excluded.quantity`).run(...key, balance.quantity);
+    }
+  }
+  if (transaction) insertTransaction(prepareTransactionInsert(database), transaction);
+  if (inventoryEvent) insertInventoryEvent(prepareEventInsert(database), inventoryEvent);
 }
 
 function changed(before, after, fields) {
   return !before || fields.some((field) => before[field] !== after[field]);
+}
+
+function replaceUnitCatalog(database, after) {
+  database.prepare('DELETE FROM inventory_unit_balances').run();
+  database.prepare('DELETE FROM inventory_units').run();
+  database.prepare('DELETE FROM inventory_statuses').run();
+
+  const insertStatus = database.prepare(`
+    INSERT INTO inventory_statuses (id, material_id, code, name, usable, terminal, active, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const status of after.inventoryStatuses) {
+    insertStatus.run(status.id, status.materialId, status.code, status.name, Number(status.usable), Number(status.terminal), Number(status.active !== false), status.sortOrder ?? 0);
+  }
+
+  const insertUnit = database.prepare(`
+    INSERT INTO inventory_units (id, material_id, unit_type, label, position_code, capacity, expiry_date, note, active, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const unit of after.inventoryUnits) {
+    insertUnit.run(unit.id, unit.materialId, unit.unitType, unit.label, unit.positionCode, unit.capacity ?? 0, unit.expiryDate ?? '', unit.note ?? '', Number(unit.active !== false), unit.createdAt, unit.updatedAt);
+  }
+
+  const insertBalance = database.prepare(`
+    INSERT INTO inventory_unit_balances (inventory_unit_id, status_id, access_scope, owner_user_id, position_code, quantity)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  for (const balance of after.inventoryUnitBalances) {
+    insertBalance.run(balance.inventoryUnitId, balance.statusId, balance.accessScope, balance.ownerUserId ?? '', balance.positionCode ?? '', balance.quantity);
+  }
 }
 
 function syncStore(database, before, after) {
@@ -1733,32 +1788,10 @@ function syncStore(database, before, after) {
   const deleteMaterial = database.prepare('DELETE FROM materials WHERE id = ?');
   for (const material of before.materials) if (!nextMaterials.has(material.id)) deleteMaterial.run(material.id);
 
-  database.prepare('DELETE FROM inventory_unit_balances').run();
-  database.prepare('DELETE FROM inventory_units').run();
-  database.prepare('DELETE FROM inventory_statuses').run();
-
-  const insertStatus = database.prepare(`
-    INSERT INTO inventory_statuses (id, material_id, code, name, usable, terminal, active, sort_order)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  for (const status of after.inventoryStatuses) {
-    insertStatus.run(status.id, status.materialId, status.code, status.name, Number(status.usable), Number(status.terminal), Number(status.active !== false), status.sortOrder ?? 0);
-  }
-
-  const insertUnit = database.prepare(`
-    INSERT INTO inventory_units (id, material_id, unit_type, label, position_code, capacity, expiry_date, note, active, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  for (const unit of after.inventoryUnits) {
-    insertUnit.run(unit.id, unit.materialId, unit.unitType, unit.label, unit.positionCode, unit.capacity ?? 0, unit.expiryDate ?? '', unit.note ?? '', Number(unit.active !== false), unit.createdAt, unit.updatedAt);
-  }
-
-  const insertBalance = database.prepare(`
-    INSERT INTO inventory_unit_balances (inventory_unit_id, status_id, access_scope, owner_user_id, position_code, quantity)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  for (const balance of after.inventoryUnitBalances) {
-    insertBalance.run(balance.inventoryUnitId, balance.statusId, balance.accessScope, balance.ownerUserId ?? '', balance.positionCode ?? '', balance.quantity);
+  if (!isDeepStrictEqual(before.inventoryStatuses, after.inventoryStatuses)
+      || !isDeepStrictEqual(before.inventoryUnits, after.inventoryUnits)
+      || !isDeepStrictEqual(before.inventoryUnitBalances, after.inventoryUnitBalances)) {
+    replaceUnitCatalog(database, after);
   }
 
   const oldInventoryEvents = new Map(before.inventoryEvents.map((event) => [event.id, event]));
@@ -1766,15 +1799,7 @@ function syncStore(database, before, after) {
   for (const event of before.inventoryEvents) {
     if (!nextInventoryEventIds.has(event.id)) throw new Error('Historical inventory events are immutable');
   }
-  const insertInventoryEvent = database.prepare(`
-    INSERT INTO inventory_events (
-      id, material_id, material_name, inventory_unit_id, inventory_unit_label, quantity, event_type,
-      from_status_id, from_status_name, to_status_id, to_status_name,
-      from_access_scope, from_owner_user_id, from_owner_name, from_position_code,
-      to_access_scope, to_owner_user_id, to_owner_name, to_position_code,
-      user_id, user_name, group_id, group_name, counterparty, note, correction_of_id, occurred_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  const eventStatement = prepareEventInsert(database);
   const inventoryEventFields = [
     'materialId', 'materialName', 'inventoryUnitId', 'inventoryUnitLabel', 'quantity', 'eventType',
     'fromStatusId', 'fromStatusName', 'toStatusId', 'toStatusName',
@@ -1788,20 +1813,11 @@ function syncStore(database, before, after) {
       if (changed(previous, event, inventoryEventFields)) throw new Error('Historical inventory events are immutable');
       continue;
     }
-    insertInventoryEvent.run(
-      event.id, event.materialId, event.materialName, event.inventoryUnitId, event.inventoryUnitLabel, event.quantity, event.eventType,
-      event.fromStatusId ?? '', event.fromStatusName ?? '', event.toStatusId ?? '', event.toStatusName ?? '',
-      event.fromAccessScope ?? '', event.fromOwnerUserId ?? '', event.fromOwnerName ?? '', event.fromPositionCode ?? '',
-      event.toAccessScope ?? '', event.toOwnerUserId ?? '', event.toOwnerName ?? '', event.toPositionCode ?? '',
-      event.userId, event.userName, event.groupId ?? '', event.groupName ?? '', event.counterparty ?? '', event.note ?? '', event.correctionOfId ?? '', event.occurredAt,
-    );
+    insertInventoryEvent(eventStatement, event);
   }
 
   const oldTransactions = new Map(before.transactions.map((record) => [record.id, record]));
-  const insertTransaction = database.prepare(`
-    INSERT INTO transactions (id, type, material_id, material_name, quantity, unit, user_id, user_name, group_id, group_name, source_type, counterparty, note, occurred_at, operation, inventory_unit_id, inventory_unit_label, status_id, status_name, access_scope, owner_user_id, owner_name, position_code, correction_of_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  const transactionStatement = prepareTransactionInsert(database);
   const transactionFields = [
     'type', 'materialId', 'materialName', 'quantity', 'unit', 'userId',
     'userName', 'groupId', 'groupName', 'sourceType', 'counterparty', 'note', 'occurredAt', 'operation',
@@ -1813,12 +1829,7 @@ function syncStore(database, before, after) {
       if (changed(previous, record, transactionFields)) throw new Error('Historical transactions are immutable');
       continue;
     }
-    insertTransaction.run(
-      record.id, record.type, record.materialId, record.materialName, record.quantity, record.unit,
-      record.userId, record.userName, record.groupId, record.groupName, record.sourceType,
-      record.counterparty, record.note, record.occurredAt, record.operation ?? 'stock', record.inventoryUnitId ?? '', record.inventoryUnitLabel ?? '',
-      record.statusId ?? '', record.statusName ?? '', record.accessScope ?? '', record.ownerUserId ?? '', record.ownerName ?? '', record.positionCode ?? '', record.correctionOfId ?? '',
-    );
+    insertTransaction(transactionStatement, record);
   }
 }
 
@@ -1972,6 +1983,12 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
           if (!command.store || typeof command.store !== 'object') throw new Error('Invalid Store sync command');
           syncStore(writeDatabase, transactionSnapshot, command.store);
           transactionSnapshot = structuredClone(command.store);
+          return;
+        }
+        if (command.operation === 'unitMovement') {
+          if (!writeTransactionActive) throw new Error('Unit registration requires an active write transaction');
+          recordUnitMovement(writeDatabase, command);
+          transactionSnapshot = null;
           return;
         }
         if (command.operation === 'quantityTransaction') {

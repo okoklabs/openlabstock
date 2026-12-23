@@ -34,7 +34,7 @@ function sessionCookie(token, age) {
   return { 'Set-Cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api/warehouse; Max-Age=${age}` };
 }
 
-export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, canManageUser, readBadgeKey, checkPassword, checkCardAttempt, register, audit, enqueueSync, syncOverview }) {
+export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, canManageUser, readBadgeKey, checkPassword, checkCardAttempt, createLineWriter, audit, enqueueSync, syncOverview }) {
   const sessions = new Map();
 
   function identify(view, request) {
@@ -215,6 +215,7 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
           if (previous.input_hash !== hash) throw failure(409, '此登记编号已用于不同的清单，请重新开始。');
           return sendJson(response, 200, JSON.parse(previous.result));
         }
+        const register = createLineWriter();
         const transactionIds = [];
         const member = { ...user, role: 'member', isOwner: false };
         const occurredAt = new Date().toISOString();
