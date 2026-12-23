@@ -2112,6 +2112,17 @@ async function handleApi(request, response, url) {
     if (result) return sendJson(response, result.statusCode, result.body);
   }
 
+  if (url.pathname === '/api/inventory-events' && request.method === 'GET') {
+    const materialId = String(url.searchParams.get('materialId') ?? '');
+    const unitId = String(url.searchParams.get('unitId') ?? '');
+    const query = String(url.searchParams.get('q') ?? '').trim().toLocaleLowerCase('zh-CN');
+    const requestedLimit = Number(url.searchParams.get('limit') ?? 200);
+    const limit = Number.isInteger(requestedLimit) ? Math.min(500, Math.max(1, requestedLimit)) : 200;
+    const view = requestStorage.getStore() ?? storage.readView;
+    if (!view.readActiveUser(session.userId)) return sendJson(response, 401, { error: '账号已停用' });
+    return sendJson(response, 200, view.queryInventoryEventPage({ materialId, unitId, query, limit }));
+  }
+
   if (url.pathname === '/api/transactions' && request.method === 'GET') {
     const view = requestStorage.getStore() ?? storage.readView;
     const result = readTransactionsResponse({
@@ -2691,18 +2702,6 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { unit: inventoryUnitPayload(store, unit) });
   }
 
-  if (url.pathname === '/api/inventory-events' && request.method === 'GET') {
-    const materialId = String(url.searchParams.get('materialId') ?? '');
-    const unitId = String(url.searchParams.get('unitId') ?? '');
-    const query = String(url.searchParams.get('q') ?? '').trim().toLocaleLowerCase('zh-CN');
-    const requestedLimit = Number(url.searchParams.get('limit') ?? 200);
-    const limit = Number.isInteger(requestedLimit) ? Math.min(500, Math.max(1, requestedLimit)) : 200;
-    const events = [...store.inventoryEvents]
-      .filter((event) => (!materialId || event.materialId === materialId) && (!unitId || event.inventoryUnitId === unitId))
-      .filter((event) => !query || `${event.materialName} ${event.inventoryUnitLabel} ${event.fromPositionCode} ${event.toPositionCode} ${event.fromStatusName} ${event.toStatusName} ${event.fromOwnerName} ${event.toOwnerName} ${event.userName} ${event.counterparty} ${event.note}`.toLocaleLowerCase('zh-CN').includes(query))
-      .sort((left, right) => new Date(right.occurredAt) - new Date(left.occurredAt));
-    return sendJson(response, 200, { events: events.slice(0, limit), total: events.length });
-  }
 
   const inventoryEventCorrectionMatch = url.pathname.match(/^\/api\/inventory-events\/([^/]+)\/correction$/);
   if (inventoryEventCorrectionMatch && request.method === 'POST') {
