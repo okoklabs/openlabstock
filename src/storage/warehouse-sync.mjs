@@ -115,6 +115,8 @@ export function migrateWarehouseSync(database) {
       result TEXT
     ) STRICT;
     CREATE INDEX IF NOT EXISTS warehouse_sync_outbox_ready ON warehouse_sync_outbox(sequence) WHERE state <> 'applied';
+    CREATE INDEX IF NOT EXISTS warehouse_sync_outbox_voided ON warehouse_sync_outbox(sequence)
+      WHERE state = 'applied' AND json_extract(result, '$.review.action') = 'void';
     CREATE TABLE IF NOT EXISTS warehouse_sync_reviews (
       operation_id TEXT NOT NULL REFERENCES warehouse_sync_outbox(operation_id),
       attempt INTEGER NOT NULL,
@@ -133,14 +135,40 @@ export function migrateWarehouseSync(database) {
 
 export function warehouseSyncReader(database) {
   return {
+    conflictBalances: (ids) => ids.length ? database.prepare(`
+      SELECT id, quantity FROM materials WHERE active = 1 AND id IN (SELECT value FROM json_each(?))
+    `).all(JSON.stringify(ids)) : [],
+    // Keep the submitted order and missing rows. Archived labels still explain a conflict.
+    conflictLabels: (lines) => database.prepare(`
+      SELECT m.name, m.unit, u.label
+      FROM json_each(?) AS line
+      LEFT JOIN inventory_units u ON json_extract(line.value, '$.kind') = 'unit'
+        AND u.id = json_extract(line.value, '$.id')
+      LEFT JOIN materials m ON m.id = CASE json_extract(line.value, '$.kind')
+        WHEN 'material' THEN json_extract(line.value, '$.id') ELSE u.material_id END
+      ORDER BY line.key
+    `).all(JSON.stringify(lines)),
     head: () => database.prepare(`SELECT operation_id AS operationId, payload, state, result,
       local_transaction_ids AS localTransactionIds,
       (SELECT decision FROM warehouse_sync_reviews WHERE operation_id = outbox.operation_id
         AND attempt = coalesce(json_extract(outbox.result, '$.attempt'), 0) + 1) AS review
       FROM warehouse_sync_outbox AS outbox WHERE state <> 'applied' ORDER BY sequence LIMIT 1`).get(),
-    counts: () => database.prepare(`SELECT CASE WHEN state = 'applied' AND json_extract(result, '$.review.action') = 'void'
-      THEN 'voided' ELSE state END AS state, COUNT(*) AS count
-      FROM warehouse_sync_outbox GROUP BY 1`).all(),
+    counts() {
+      // One snapshot, two partial indexes. Completed receipts need no JSON scan at poll time.
+      const { total, voided, waiting, conflict } = database.prepare(`
+        SELECT (SELECT count(*) FROM warehouse_sync_outbox) AS total,
+          (SELECT count(*) FROM warehouse_sync_outbox
+            WHERE state = 'applied' AND json_extract(result, '$.review.action') = 'void') AS voided,
+          count(*) AS waiting, count(*) FILTER (WHERE state = 'conflict') AS conflict
+        FROM warehouse_sync_outbox WHERE state <> 'applied'
+      `).get();
+      return [
+        { state: 'applied', count: total - waiting - voided },
+        { state: 'conflict', count: conflict },
+        { state: 'pending', count: waiting - conflict },
+        { state: 'voided', count: voided },
+      ].filter(({ count }) => count > 0);
+    },
     lastOperation: () => database.prepare(`SELECT operation_id AS id
       FROM warehouse_sync_outbox WHERE state = 'applied' ORDER BY sequence DESC LIMIT 1`).get()?.id ?? '',
     lastSyncAt: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_last_success'").get()?.value ?? null,

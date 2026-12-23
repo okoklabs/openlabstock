@@ -5,7 +5,9 @@ import { listenForTest } from '../scripts/test-http-port.mjs';
 import test from 'node:test';
 import fc from 'fast-check';
 import { createWarehouseScheduler } from '../src/server/warehouse-scheduler.mjs';
-import { pullWarehouseBaseline, queueWarehouseOperation, queueWarehouseRegistration, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead } from '../src/server/warehouse-sync.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { migrateWarehouseSync, warehouseSyncReader, warehouseSyncWriter } from '../src/storage/warehouse-sync.mjs';
+import { pullWarehouseBaseline, queueWarehouseOperation, queueWarehouseRegistration, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead, warehouseSyncStatus } from '../src/server/warehouse-sync.mjs';
 
 const terminal = () => ({ mode: 'terminal', warehouseId: 'a', deviceId: 'desk', destination: 'http://127.0.0.1/' });
 
@@ -30,6 +32,93 @@ test('explicit quantity-only scope rejects new unit movements but leaves ordinar
   }
   assert.equal(queue([unit], null), undefined);
   assert.equal(queued.length, 2);
+});
+
+test('conflict display needs only the referenced descriptions, not a full inventory or history', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  migrateWarehouseSync(db);
+  db.exec(`
+    CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE materials(id TEXT PRIMARY KEY, name TEXT, unit TEXT, active INTEGER);
+    CREATE TABLE inventory_units(id TEXT PRIMARY KEY, material_id TEXT, label TEXT);
+    INSERT INTO materials VALUES ('m','试剂','升',0), ('t','滤膜','片',1), ('missing','同名但不是单元','件',1);
+    INSERT INTO inventory_units VALUES ('u','t','A-1');
+  `);
+  const lines = [
+    { id: 'u', kind: 'unit', quantity: 2 },
+    { id: 'm', kind: 'material', quantity: 0.5 },
+    { id: 'missing', kind: 'unit', quantity: 1 },
+  ];
+  db.prepare(`INSERT INTO warehouse_sync_outbox(operation_id,payload,local_transaction_ids,state,result)
+    VALUES ('op',?,'[]','conflict',?)`).run(JSON.stringify({ batch: { type: 'out', lines } }),
+    JSON.stringify({ balances: [{ id: 'm', quantity: 0 }] }));
+  const { blocked } = warehouseSyncStatus({ warehouseSync: warehouseSyncReader(db) }, terminal(), {});
+  assert.deepEqual(blocked.lines, [
+    { name: '滤膜 · A-1', unit: '片', quantity: 2, balance: undefined },
+    { name: '试剂', unit: '升', quantity: 0.5, balance: 0 },
+    { name: 'missing', unit: '', quantity: 1, balance: undefined },
+  ]);
+});
+
+test('receiver reports only active requested balances after the batch savepoint rolls back', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  migrateWarehouseSync(db);
+  db.exec('CREATE TABLE materials(id TEXT PRIMARY KEY, active INTEGER, quantity REAL)');
+  const [item, archived, unrelated, missing] = Array.from({ length: 4 }, () => randomUUID());
+  const insert = db.prepare('INSERT INTO materials VALUES (?, ?, ?)');
+  insert.run(item, 1, 3);
+  insert.run(archived, 0, 0);
+  insert.run(unrelated, 1, 8);
+  const groupId = randomUUID();
+  const view = { warehouseSync: warehouseSyncWriter(db, () => {}), readActiveUser: () => ({ groupId }) };
+  const config = terminal();
+  const operation = { operationId: randomUUID(), memberId: randomUUID(), groupId, occurredAt: new Date().toISOString(),
+    warehouseId: config.warehouseId, deviceId: config.deviceId, batch: {
+      requestId: randomUUID(), type: 'out', counterparty: 'test',
+      lines: [item, archived, missing].map(id => ({ id, kind: 'material', quantity: 1 })),
+    } };
+  const receipt = await receiveWarehouseOperation(view, config, operation, (_, actor, batch, line) => {
+    if (line.id !== item) throw Object.assign(new Error('耗材已归档'), { statusCode: 409 });
+    db.prepare('UPDATE materials SET quantity = 2 WHERE id = ?').run(item);
+    return randomUUID();
+  }, assert.fail);
+  assert.equal(receipt.state, 'conflict');
+  assert.deepEqual(receipt.balances.map(row => ({ ...row })), [{ id: item, quantity: 3 }]);
+});
+
+test('existing outbox upgrades atomically and counts retries, voids and rollbacks without rewriting receipts', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('PRAGMA trusted_schema = OFF');
+  migrateWarehouseSync(db);
+  db.exec('DROP INDEX warehouse_sync_outbox_voided');
+  const sync = warehouseSyncWriter(db, () => {});
+  const counts = () => Object.fromEntries(sync.counts().map(({ state, count }) => [state, count]));
+  const snapshot = () => db.prepare('SELECT * FROM warehouse_sync_outbox ORDER BY sequence').all();
+  assert.deepEqual(counts(), {});
+  for (const operationId of ['done', 'reduced', 'void', 'retry', 'new']) sync.enqueue({ operationId }, []);
+  sync.acknowledge('done', { state: 'applied' });
+  sync.acknowledge('reduced', { state: 'applied', review: { action: 'reduce' } });
+  sync.acknowledge('void', { state: 'applied', review: { action: 'void' } });
+  sync.acknowledge('retry', { state: 'conflict', review: { action: 'void' } });
+  const before = snapshot();
+  db.exec('BEGIN IMMEDIATE');
+  migrateWarehouseSync(db);
+  migrateWarehouseSync(db);
+  db.exec('COMMIT');
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='warehouse_sync_outbox_voided'").get());
+  assert.deepEqual(snapshot(), before);
+  assert.deepEqual(counts(), { applied: 2, voided: 1, conflict: 1, pending: 1 });
+  sync.retryConflict('retry');
+  assert.deepEqual(counts(), { applied: 2, voided: 1, pending: 2 });
+  db.exec('BEGIN IMMEDIATE');
+  sync.acknowledge('retry', { state: 'applied', review: { action: 'void' } });
+  assert.deepEqual(counts(), { applied: 2, voided: 2, pending: 1 });
+  db.exec('ROLLBACK');
+  assert.deepEqual(counts(), { applied: 2, voided: 1, pending: 2 });
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
 });
 
 test('older receiver receipts reject extra decimals before changing the pending review', () => {
