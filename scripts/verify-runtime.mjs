@@ -1,0 +1,45 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveWorkspaceProfile } from '../packages/contracts/src/workspace-profile.mjs';
+import { releaseArtifactNames, isPackageReleaseVersion } from './release-version.mjs';
+
+export function verifyRuntime(health, { tag, commit, mode, packages }) {
+  if (typeof tag !== 'string' || releaseArtifactNames(tag)?.releaseTag !== tag
+      || typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)
+      || !['hosted', 'self-hosted'].includes(mode)) {
+    throw new Error('Expected a release tag, full commit and hosted or self-hosted mode');
+  }
+  const build = health?.build;
+  resolveWorkspaceProfile(build);
+  if (health.ok !== true || health.entitlement === 'expired') throw new Error('Runtime is not ready');
+  if (!isPackageReleaseVersion(health.version) || health.version !== build.appVersion
+      || releaseArtifactNames(health.version).releaseTag !== tag) throw new Error('Release version mismatch');
+  if (build.sourceCommit !== commit) throw new Error('Release commit mismatch');
+  if (build.deployment.mode !== mode) throw new Error('Deployment mode mismatch');
+  if (mode === 'hosted' && (build.capabilities.warehouseTerminal || build.capabilities.backupRestore)) {
+    throw new Error('Hosted runtime advertises local-only tools');
+  }
+  for (const name of ['core', 'contracts']) {
+    const version = build.packages?.[name];
+    if (typeof version !== 'string' || !version.trim() || version === 'unknown'
+        || (packages && version !== packages[name])) throw new Error(name + ' version mismatch');
+  }
+  return { tag, commit, mode };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const [tag, commit, mode] = process.argv.slice(2);
+    if (process.argv.length !== 5 || process.stdin.isTTY) {
+      throw new Error('Usage: node scripts/verify-runtime.mjs TAG COMMIT MODE < health.json');
+    }
+    let health;
+    try { health = JSON.parse(readFileSync(0, 'utf8')); }
+    catch { throw new Error('Expected health JSON on stdin'); }
+    console.log(JSON.stringify(verifyRuntime(health, { tag, commit, mode })));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

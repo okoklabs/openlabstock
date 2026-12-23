@@ -17,7 +17,7 @@ import {
   materialIdPattern,
 } from './material-qr.mjs';
 
-import { resolveWorkspaceProfile } from './workspace-profile.mjs';
+import { resolveWorkspaceProfile } from '../../packages/contracts/src/workspace-profile.mjs';
 
 let workspaceProfile: ReturnType<typeof resolveWorkspaceProfile> | undefined;
 let isTeamWorkspace = false;

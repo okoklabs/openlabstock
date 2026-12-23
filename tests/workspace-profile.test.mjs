@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBuildInfo } from '../src/server/build-info.mjs';
-import { resolveWorkspaceProfile } from '../src/scripts/workspace-profile.mjs';
+import { resolveWorkspaceProfile } from '../packages/contracts/src/workspace-profile.mjs';
 
 const local = createBuildInfo({ capabilities: { warehouseTerminal: true } });
 const hosted = createBuildInfo({ deploymentMode: 'hosted', authMode: 'fine', storageMode: 'postgres',
