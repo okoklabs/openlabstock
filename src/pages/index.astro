@@ -765,6 +765,8 @@ import '../styles/team-workspace.css';
       .database-restore-form, .database-restore-authorization { display: grid; gap: 10px; min-width: 0; }
       .database-restore-form { max-width: 55ch; }
       .database-restore-form .field-hint { margin: 0; }
+      .database-restore-form > [data-restore-database] { justify-self: start; }
+      .database-restore-form > [data-database-restore-status]:empty { min-height: 0; }
       .database-restore-form input[type="file"] { min-width: 0; padding: 10px 12px; }
       .database-restore-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
       .import-drop { display: grid; justify-items: center; gap: 9px; padding: 25px 14px; border: 1px dashed #aac8bd; border-radius: 7px; background: #f8fcfa; color: var(--muted); text-align: center; }
@@ -791,7 +793,7 @@ import '../styles/team-workspace.css';
       .confirm-content { display: grid; grid-template-columns: 42px minmax(0, 1fr); align-items: start; gap: 13px; }
       .confirm-icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 50%; color: var(--danger); background: var(--danger-soft); }
       .confirm-copy strong { display: block; margin: 2px 0 6px; font-size: 14px; }
-      .confirm-copy p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+      .confirm-copy p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
       .toast.show { transform: translate(-50%, 0); opacity: 1; }
       .mobile-nav { display: none; }
       .drawer-scrim { display: none; }

@@ -699,7 +699,8 @@ function sendBytes(request, response, status, body, headers) {
   try {
     response.writeHead(status, {
       ...securityHeaders,
-      ...(body && { 'Content-Length': body.length }),
+      // A 304 has no body. Some clients discard the connection if it advertises the full length.
+      ...(body && status !== 304 && { 'Content-Length': body.length }),
       ...headers,
     });
     response.end(request.method === 'HEAD' || status === 304 ? undefined : body);
@@ -2936,9 +2937,7 @@ async function sendStaticFile(request, response, filePath) {
     staticFileCache.set(filePath, cached);
   }
   const headers = {
-    ...securityHeaders,
     'Content-Type': cached.contentType,
-    'Content-Length': cached.body.length,
     'Cache-Control': cached.cacheControl,
     ETag: cached.etag,
   };
@@ -2947,21 +2946,8 @@ async function sendStaticFile(request, response, filePath) {
       .replace("form-action 'self'", "form-action 'self' https://okklab.com https://id.okkfine.com");
     headers['Referrer-Policy'] = 'strict-origin';
   }
-  if (!responseCanWrite(response)) return false;
-  try {
-    if (request.headers['if-none-match'] === cached.etag) {
-      response.writeHead(304, headers);
-      response.end();
-      return true;
-    }
-    response.writeHead(200, headers);
-    if (request.method === 'HEAD') { response.end(); return true; }
-    response.end(cached.body);
-    return true;
-  } catch (error) {
-    if (isResponseClosedError(error)) return false;
-    throw error;
-  }
+  const status = request.headers['if-none-match'] === cached.etag ? 304 : 200;
+  return sendBytes(request, response, status, cached.body, headers);
 }
 
 async function serveStatic(request, response, url) {

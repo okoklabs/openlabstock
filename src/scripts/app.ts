@@ -694,7 +694,7 @@ const finishConfirmation = (confirmed: boolean) => {
   resolve?.(confirmed);
 };
 
-const askConfirmation = ({ title, message, confirmLabel }: { title: string; message: string; confirmLabel: string }) => {
+const askConfirmation = ({ title, message, confirmLabel, focusCancel = false }: { title: string; message: string; confirmLabel: string; focusCancel?: boolean }) => {
   if (confirmResolver) finishConfirmation(false);
   const titleNode = $('[data-confirm-title]');
   const messageNode = $('[data-confirm-message]');
@@ -706,7 +706,8 @@ const askConfirmation = ({ title, message, confirmLabel }: { title: string; mess
   updateMobileViewportMetrics();
   confirmModal?.classList.add('open');
   document.body.classList.add('modal-open');
-  requestAnimationFrame(() => submit?.focus());
+  const initialFocus = focusCancel ? confirmModal?.querySelector<HTMLButtonElement>('.modal-footer [data-confirm-cancel]') : submit;
+  requestAnimationFrame(() => initialFocus?.focus());
   return new Promise<boolean>((resolve) => { confirmResolver = resolve; });
 };
 
@@ -5629,10 +5630,10 @@ function ensureDatabaseBackupPanel() {
             <p class="field-hint" id="database-restore-login-hint">在新电脑上，请输入新电脑刚设置的密码。恢复后则使用备份里的账号和密码登录。</p>
             <div class="database-restore-buttons">
               <button class="button tonal" type="submit" data-authorize-database-restore disabled><span>验证密码</span></button>
-              <button class="button danger-filled" type="button" data-restore-database disabled><span>替换并恢复</span></button>
             </div>
           </form>
-          <p class="field-hint" role="status" data-database-restore-status></p>
+          <p class="field-hint" id="database-restore-status" role="status" data-database-restore-status></p>
+          <button class="button danger-filled" type="button" data-restore-database aria-describedby="database-restore-status" hidden disabled><span>替换并恢复</span></button>
         </div>
       </details>
     </div>`;
@@ -5670,15 +5671,18 @@ function ensureDatabaseBackupPanel() {
   const disclosure = $<HTMLDetailsElement>('.database-restore', section)!;
   const authorizationForm = $<HTMLFormElement>('.database-restore-authorization', section)!;
   let authorization: { token: string; expiresAt: number } | null = null;
+  let restoring = false;
   let expiryTimer: number | undefined;
   let selection = 0;
   let busy = false;
   const updateControls = () => {
     const hasFile = Boolean(fileInput.files?.length);
     fileInput.disabled = busy;
+    authorizationForm.hidden = restoring || Boolean(authorization);
     passwordInput.disabled = busy || !hasFile || Boolean(authorization);
     authorizeButton.disabled = passwordInput.disabled;
     restoreButton.disabled = busy || !hasFile || !authorization;
+    restoreButton.hidden = restoreButton.disabled;
   };
   const clearAuthorization = (message: string) => {
     window.clearTimeout(expiryTimer);
@@ -5727,28 +5731,34 @@ function ensureDatabaseBackupPanel() {
       const result = await api<{ token: string; expiresInSeconds: number }>('/api/admin/database-restore/authorize', { method: 'POST', body: JSON.stringify({ currentPassword }) });
       if (requestSelection !== selection) return;
       authorization = { token: result.token, expiresAt: startedAt + result.expiresInSeconds * 1000 };
-      status.textContent = '密码已验证。请确认选择的是要恢复的备份。';
+      status.textContent = '所有者密码已验证。请核对备份文件，恢复后用备份里的账号和密码登录。';
       expiryTimer = window.setTimeout(() => clearAuthorization('验证已过期，请重新输入密码。'), Math.max(0, authorization.expiresAt - Date.now()));
     } catch (failure) {
-      if (requestSelection === selection) clearAuthorization((failure as Error).message);
+      if (requestSelection === selection) status.textContent = (failure as Error).message;
     } finally {
       passwordInput.value = '';
       busy = false;
       updateControls();
-      if (requestSelection === selection && authorization) restoreButton.focus({ preventScroll: true });
+      if (requestSelection === selection) (authorization ? restoreButton : passwordInput).focus();
     }
   });
   restoreButton.addEventListener('click', async () => {
     const file = fileInput.files?.[0];
     const approved = authorization;
     if (!file || !approved || busy) return;
-    if (!await askConfirmation({ title: '用备份替换当前数据？', message: '系统会先自动备份当前数据，再用你选的文件替换。恢复后请使用备份里的账号和密码重新登录。', confirmLabel: '确认替换并恢复' })) return;
+    if (!await askConfirmation({
+      title: '用备份替换当前数据？',
+      message: `将使用「${file.name}」替换当前库存、流水、账号和设置，不会合并。系统会先自动备份当前数据。恢复后请使用备份里的账号和密码登录。`,
+      confirmLabel: '确认替换并恢复',
+      focusCancel: true,
+    })) return;
     if (approved !== authorization) return;
     if (approved.expiresAt <= Date.now()) {
       clearAuthorization('验证已过期，请重新输入密码。');
       return;
     }
     busy = true;
+    restoring = true;
     clearAuthorization('正在恢复，请不要关闭页面…');
     const requestSelection = selection;
     try {
@@ -5762,6 +5772,7 @@ function ensureDatabaseBackupPanel() {
       if (requestSelection === selection) status.textContent = `${message}。再次尝试前请重新验证密码。`;
       else toast(message);
     } finally {
+      restoring = false;
       busy = false;
       updateControls();
     }

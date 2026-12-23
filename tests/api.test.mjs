@@ -1993,14 +1993,18 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.match(pageHtml, /data-modal="audit-detail"/);
   const unchangedPage = await fetch(baseUrl, { headers: { 'If-None-Match': page.headers.get('etag') } });
   assert.equal(unchangedPage.status, 304);
+  assert.equal(unchangedPage.headers.has('content-length'), false);
+  assert.equal(unchangedPage.headers.get('etag'), page.headers.get('etag'));
   const headPage = await fetch(baseUrl, { method: 'HEAD' });
   assert.equal(headPage.status, 200);
+  assert.equal(Number(headPage.headers.get('content-length')), Buffer.byteLength(pageHtml));
   assert.equal((await headPage.arrayBuffer()).byteLength, 0);
   const hashedAssetPath = pageHtml.match(/(?:src|href)="(\/_astro\/[^"]+)"/)?.[1];
   assert.ok(hashedAssetPath, 'built page should reference a hashed Astro asset');
   const hashedAsset = await fetch(`${baseUrl}${hashedAssetPath}`);
   assert.equal(hashedAsset.response?.status ?? hashedAsset.status, 200);
   assert.match(hashedAsset.headers.get('cache-control') ?? '', /max-age=31536000, immutable/);
+  await hashedAsset.arrayBuffer();
 
   const manifestResponse = await fetch(`${baseUrl}/manifest.webmanifest`);
   assert.equal(manifestResponse.status, 200);
@@ -2016,6 +2020,8 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.ok(manifest.icons.some((icon) => icon.sizes === '512x512' && icon.purpose === 'maskable'));
   const unchangedManifest = await fetch(`${baseUrl}/manifest.webmanifest`, { headers: { 'If-None-Match': manifestEtag } });
   assert.equal(unchangedManifest.status, 304);
+  assert.equal(unchangedManifest.headers.has('content-length'), false);
+  assert.equal(unchangedManifest.headers.get('cache-control'), 'no-cache');
 
   const iconResponse = await fetch(`${baseUrl}/icons/openlabstock-192-v1.png`);
   assert.equal(iconResponse.status, 200);
@@ -2204,6 +2210,10 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.match(brandIconResponse.headers.get('cache-control') ?? '', /max-age=31536000, immutable/);
   assert.match(brandIconResponse.headers.get('etag') ?? '', /^"[a-f0-9]{16}"$/);
   assert.ok((await brandIconResponse.arrayBuffer()).byteLength > 0);
+  const cachedIcon = await fetchForTest(brandIconResponse.url, { headers: { 'If-None-Match': brandIconResponse.headers.get('etag') } });
+  assert.equal(cachedIcon.status, 304);
+  assert.equal(cachedIcon.headers.has('content-length'), false);
+  assert.equal(cachedIcon.headers.get('etag'), brandIconResponse.headers.get('etag'));
   const preservedSettings = await request('/api/settings', {
     method: 'PATCH', session: admin,
     body: { appName: 'LabStock 实验室', labName: '示例材料研究实验室', brandIcon: updatedSettings.payload.settings.brandIcon },
@@ -3509,13 +3519,14 @@ test('完整的耗材、权限和成员管理流程', async () => {
   });
   assert.equal(createdByRecoveredOwner.response.status, 201);
 
-  const nonOwnerBackup = await fetch(`${baseUrl}/api/admin/database-backup`, { headers: { Cookie: admin.cookie } });
+  const nonOwnerBackup = await fetchForTest(`${baseUrl}/api/admin/database-backup`, { headers: { Cookie: admin.cookie } });
   assert.equal(nonOwnerBackup.status, 403);
+  await nonOwnerBackup.arrayBuffer();
   const nonOwnerRestore = await request('/api/admin/database-restore/authorize', {
     method: 'POST', session: admin, body: {},
   });
   assert.equal(nonOwnerRestore.response.status, 403);
-  const backupResponse = await fetch(`${baseUrl}/api/admin/database-backup`, { headers: { Cookie: recoveredOwner.cookie } });
+  const backupResponse = await fetchForTest(`${baseUrl}/api/admin/database-backup`, { headers: { Cookie: recoveredOwner.cookie } });
   assert.equal(backupResponse.status, 200);
   assert.match(backupResponse.headers.get('content-disposition') ?? '', /OpenLabStock-database-.*\.sqlite/);
   const backupBody = Buffer.from(await backupResponse.arrayBuffer());
@@ -3538,7 +3549,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
     method: 'POST', session: recoveredOwner, body: { currentPassword: temporaryPassword },
   });
   assert.equal(invalidAuthorization.response.status, 200);
-  const invalidRestore = await fetch(`${baseUrl}/api/admin/database-restore`, {
+  const invalidRestore = await fetchForTest(`${baseUrl}/api/admin/database-restore`, {
     method: 'POST',
     headers: {
       Cookie: recoveredOwner.cookie,
@@ -3548,6 +3559,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: Buffer.from('not a sqlite database'),
   });
   assert.equal(invalidRestore.status, 400);
+  await invalidRestore.arrayBuffer();
   assert.equal((await request('/api/bootstrap', { session: recoveredOwner })).response.status, 200);
 
   const postBackupMaterial = await request('/api/materials', {
@@ -3561,7 +3573,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
     method: 'POST', session: recoveredOwner, body: { currentPassword: temporaryPassword },
   });
   assert.equal(restoreAuthorization.response.status, 200);
-  const restoreResponse = await fetch(`${baseUrl}/api/admin/database-restore`, {
+  const restoreResponse = await fetchForTest(`${baseUrl}/api/admin/database-restore`, {
     method: 'POST',
     headers: {
       Cookie: recoveredOwner.cookie,
