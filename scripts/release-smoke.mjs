@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { startPackagedServer, stopChild, waitForHealth } from './packaged-server.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { verifyRuntime } from './verify-runtime.mjs';
 import { releaseArtifactNames } from './release-version.mjs';
@@ -12,28 +13,6 @@ import { pathToFileURL } from 'node:url';
 const archivePath = path.resolve(process.argv[2] ?? '');
 if (!process.argv[2]) throw new Error('Usage: node scripts/release-smoke.mjs <archive.tar.gz>');
 
-async function waitForHealth(origin, child, output) {
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`Packaged server exited early (${child.exitCode})\n${output()}`);
-    try {
-      const response = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(1_000) });
-      if (response.ok) return response.json();
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
-  throw new Error(`Packaged server did not become healthy\n${output()}`);
-}
-
-async function stopChild(child) {
-  if (child.exitCode !== null) return;
-  child.kill('SIGTERM');
-  await Promise.race([
-    new Promise((resolve) => child.once('exit', resolve)),
-    new Promise((resolve) => setTimeout(resolve, 3_000)),
-  ]);
-  if (child.exitCode === null) child.kill('SIGKILL');
-}
 
 async function checkPackagedRegistration(origin, password) {
   const account = { username: 'admin', password };
@@ -76,24 +55,6 @@ async function checkPackagedRegistration(origin, password) {
   return material.id;
 }
 
-function startPackagedServer({ port, dataDir, password, warehouse = false }) {
-  let logs = '';
-  const child = spawn(process.execPath, ['server.mjs'], {
-    cwd: temporaryRoot,
-    env: {
-      ...process.env,
-      NODE_ENV: 'production', HOST: '127.0.0.1', PORT: String(port), DATA_DIR: dataDir,
-      BACKUP_DIR: path.join(temporaryRoot, 'backups'), INITIAL_ADMIN_PASSWORD: password,
-      SHARED_POSTGRES_API: '', TRUST_PROXY: '0', WAREHOUSE_SYNC_MODE: '',
-      WAREHOUSE_TERMINAL: warehouse ? '1' : '0', OPENLABSTOCK_PORTABLE: '0',
-      OPENLABSTOCK_SOURCE_COMMIT: '',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.stdout.on('data', (chunk) => { logs += chunk; });
-  child.stderr.on('data', (chunk) => { logs += chunk; });
-  return { child, output: () => logs };
-}
 
 const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'openlabstock-release-smoke-'));
 const dataDir = path.join(temporaryRoot, 'data');
@@ -109,7 +70,7 @@ try {
   const { CURRENT_SCHEMA_VERSION } = await import(pathToFileURL(path.join(temporaryRoot, 'storage.mjs')).href);
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  let started = startPackagedServer({ port, dataDir, password });
+  let started = startPackagedServer({ temporaryRoot, port, dataDir, password });
   child = started.child;
   const health = await waitForHealth(origin, child, started.output);
   if (health.version !== packageMetadata.version) throw new Error('Health version does not match package.json');
@@ -178,7 +139,7 @@ try {
   legacyDatabase.prepare("UPDATE metadata SET value = '14' WHERE key = 'schema_version'").run();
   legacyDatabase.close();
 
-  started = startPackagedServer({ port, dataDir, password, warehouse: true });
+  started = startPackagedServer({ temporaryRoot, port, dataDir, password, warehouse: true });
   child = started.child;
   const upgradedHealth = await waitForHealth(origin, child, started.output);
   if (upgradedHealth.version !== packageMetadata.version) throw new Error('Migrated packaged server health version mismatch');
