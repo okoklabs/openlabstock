@@ -3460,6 +3460,10 @@ test('完整的耗材、权限和成员管理流程', async () => {
 
   const nonOwnerBackup = await fetch(`${baseUrl}/api/admin/database-backup`, { headers: { Cookie: admin.cookie } });
   assert.equal(nonOwnerBackup.status, 403);
+  const nonOwnerRestore = await request('/api/admin/database-restore/authorize', {
+    method: 'POST', session: admin, body: {},
+  });
+  assert.equal(nonOwnerRestore.response.status, 403);
   const backupResponse = await fetch(`${baseUrl}/api/admin/database-backup`, { headers: { Cookie: recoveredOwner.cookie } });
   assert.equal(backupResponse.status, 200);
   assert.match(backupResponse.headers.get('content-disposition') ?? '', /OpenLabStock-database-.*\.sqlite/);
