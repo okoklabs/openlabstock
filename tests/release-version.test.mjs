@@ -76,6 +76,16 @@ test('release provenance is added to the staged artifact without mutating source
   }
 });
 
+test('main stages the verified archive and manifest inside the workspace before upload', () => {
+  const quality = readFileSync(new URL('../.github/workflows/quality.yml', import.meta.url), 'utf8');
+  assert.match(quality, /git diff --quiet HEAD\^ HEAD -- \.github\/workflows\/quality\.yml/);
+  assert.match(quality, /pnpm run release\s+tag=.*releaseArtifactNames\(pkg.version\).releaseTag/);
+  assert.match(quality, /cp "\.\.\/openlabstock-releases\/\$base\.tar\.gz" "\.\.\/openlabstock-releases\/\$base\.manifest\.txt" release-output\//);
+  const upload = quality.split('uses: actions/upload-artifact@').at(-1);
+  assert.match(upload, /path: \|\s+release-output\/OpenLabStock-production-\*\.tar\.gz\s+release-output\/OpenLabStock-production-\*\.manifest\.txt/);
+  assert.doesNotMatch(upload, /^\s*\.\.?\//m);
+});
+
 test('GitHub publishes the tested production, Windows portable and installer assets', () => {
   const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const releaseScript = readFileSync(path.join(rootDir, 'scripts', 'release.mjs'), 'utf8');
