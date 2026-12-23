@@ -973,14 +973,17 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await expect(page.locator('#camera-status')).toContainText('没有摄像头权限');
   await scanner.fill('https://previous.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d');
   await scanner.press('Enter');
-  await expect(page.getByRole('status')).toContainText('本机找不到此标签');
+  const registrationNotice = page.locator('#notice');
+  await expect(registrationNotice).toHaveRole('status');
+  await expect(page.locator('#sync-indicator')).toHaveRole('status');
+  await expect(registrationNotice).toContainText('本机找不到此标签');
   await expect(page.locator('#cart li')).toHaveCount(0);
   await scanner.fill(`https://previous.example.test/?material=${material.id}`);
   await scanner.press('Enter');
   await expect(page.locator('#cart li')).toHaveCount(1);
   await scanner.fill(`https://previous.example.test/?material=${material.id}`);
   await scanner.press('Enter');
-  await expect(page.getByRole('status')).toContainText('已在清单里');
+  await expect(registrationNotice).toContainText('已在清单里');
   await expect(page.locator('#cart [data-highlighted]')).toHaveCount(1);
   await expect(page.getByLabel(`${material.name}数量`)).toHaveValue('1');
   await page.getByLabel('去向', { exact: true }).fill('仓库试点工位');
@@ -990,7 +993,7 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
     await route.abort();
   }, { times: 1 });
   await page.getByRole('button', { name: '确认出库' }).click();
-  await expect(page.getByRole('status')).toContainText('还未收到本次提交结果');
+  await expect(registrationNotice).toContainText('还未收到本次提交结果');
   await page.getByRole('button', { name: '重试提交' }).click();
   await expect(page.locator('#notice')).toHaveText('1 项出库登记已保存在这台电脑。');
   await expect(page.locator('#sync-indicator')).toHaveText('仅保存在这台电脑');
