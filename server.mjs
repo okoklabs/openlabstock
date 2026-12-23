@@ -1788,7 +1788,7 @@ async function registerAndQueueWorkbench(request, response, view, user, kind, id
 }
 
 const warehouseTerminal = createWarehouseTerminal({
-  sendJson, readJsonBody, readStore, getSession, canManageUser,
+  sendJson, readJsonBody, getSession, canManageUser,
   readBadgeKey: warehouseBadgeKey(dataDir),
   checkCardAttempt(request) {
     const attempt = loginAttemptState(request, '', 'warehouse-card');
