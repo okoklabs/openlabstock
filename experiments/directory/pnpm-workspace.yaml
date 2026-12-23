@@ -1,3 +1,0 @@
-# This optional comparison must not change the application or hosted lockfile.
-packages:
-  - '.'

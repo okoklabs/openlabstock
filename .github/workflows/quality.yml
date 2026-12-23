@@ -54,16 +54,6 @@ jobs:
             exit 1
           fi
 
-      - name: Test optional directory experiment when changed
-        if: github.event_name != 'push'
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- experiments/directory; then
-            exit 0
-          fi
-          pnpm --dir experiments/directory install --frozen-lockfile --ignore-scripts
-          pnpm --dir experiments/directory test
-
       - name: Exercise native deployment changes on a fresh VM
         if: github.event_name != 'push'
         env:

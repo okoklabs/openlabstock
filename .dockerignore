@@ -7,7 +7,6 @@ backup-exports
 data
 dist
 node_modules
-experiments/
 .env
 .env.*
 !.env.docker.example

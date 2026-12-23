@@ -15,7 +15,7 @@
 
 1. **先保证单机闭环**：断网首次启动、建成员、手工出入库、盘点、导出、异机恢复；选择启动界面不切换账本、不自动登录。见[仓库登记与验收](./docs/WAREHOUSE_TERMINAL.md)。
 2. **再保证交接**：参考 [Odoo POS 的工牌与人员切换](https://www.odoo.com/documentation/19.0/applications/sales/point_of_sale/extra/employee_login.html)。保留本机账号密码、个人码和已有卡片；结束、换人或超时清空上个人的清单。需要管理权限时回工作台验证，后续按需评估单次批准，不常驻管理员。
-3. **最后验证可选同步**：借鉴 [Odoo 的待提交订单](https://github.com/odoo/odoo/blob/19.0/addons/point_of_sale/static/src/app/services/pos_store.js)和 [RxDB 的断点拉取](https://rxdb.info/replication.html)。目录只读同步与库存提交分开：目录不下发密码验证数据或管理权限；库存按唯一操作号、事务和回执防重，不采用最后写入覆盖余额。依据[成员目录选型与重启试验](./docs/OPENLABSTOCK_CONSUMPTION.md#成员目录沿用-sqlite-与现有拉取协议)，保留 SQLite，RxDB 仅作开发对照。SQLite 双端用有大小上限的快照恢复增量，缺失时回退全量。下一步验证托管环境的租户隔离、重启恢复及同一套补传契约；只有能减少维护代码且不增加自托管服务时才切换。
+3. **最后验证可选同步**：借鉴 [Odoo 的待提交订单](https://github.com/odoo/odoo/blob/19.0/addons/point_of_sale/static/src/app/services/pos_store.js)。本机只使用 SQLite，配对后通过统一的应用接口与自托管 SQLite 或托管 PostgreSQL 同步。同步所需组件必须支持免费开源的生产部署，不依赖付费适配器或额外同步服务。目录只读下发，不含密码验证数据或管理权限；库存按唯一操作号、事务和回执防重，不用最后写入覆盖余额。继续验证[成员目录增量与重启恢复](./docs/OPENLABSTOCK_CONSUMPTION.md#成员目录沿用-sqlite-与现有拉取协议)、托管环境的租户隔离和两类接收端的补传契约。
 
 ### 维护公共应用主仓
 

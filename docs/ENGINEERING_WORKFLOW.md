@@ -47,7 +47,7 @@
 | 纯文档 | 直接编辑 | `corepack pnpm run check:docs` | 核对命令和链接；涉及版本/产物命名时再运行 `check:naming` |
 | 普通前端/文案 | 受影响页面 | `corepack pnpm run verify:auto` | 布局或交互改动检查桌面和 `390 x 844` |
 | 普通后端逻辑 | 相关 API 测试 | `corepack pnpm run verify:quick` | 核对错误口径和事务边界 |
-| 目录同步对照试验 | 见[独立试验命令](./OPENLABSTOCK_CONSUMPTION.md#成员目录沿用-sqlite-与现有拉取协议) | 修改 `experiments/directory/` 的 PR 和手动 Quality 工作流独立运行 | 常规 SQLite 和设备同步契约仍在主测试集；对照工具不进入主锁文件和发行包 |
+| SQLite 成员目录传输与重启 | `node tests/benchmarks/directory.mjs` | 修改目录增量、断点或传输格式时按需运行 | [千人目录回归](./OPENLABSTOCK_CONSUMPTION.md#成员目录沿用-sqlite-与现有拉取协议)；常规同步契约仍在主测试集 |
 | 数据库、认证、权限、恢复、共享库存写入 | 最小回归 | `corepack pnpm run verify` | 按改动验证迁移升级、越权及失败路径 |
 | 备份、交接、实例健康或更新回滚协议 | 最小回归 | `corepack pnpm run verify` | 核对清单、失败恢复、告警状态和不执行任意命令 |
 | 二维码、PWA、输入法、摄像头 | 最小回归 | `corepack pnpm run verify` | 按对应文档做真机或浏览器专项验收 |

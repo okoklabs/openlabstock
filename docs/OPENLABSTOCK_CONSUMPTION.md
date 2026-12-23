@@ -113,32 +113,22 @@ curl -fsS --max-time 5 http://127.0.0.1:4388/api/health | node scripts/verify-ru
 - `packages/core` 目前承载一部分领域规则与用例，`packages/contracts` 承载存储/分页/仓库同步契约；这不是完整的应用服务层。`server.mjs` 仍集中大量 HTTP 路由和库存事务编排。
 - `src/storage/open.mjs` 仅在测试或显式注入 PostgreSQL adapter 时允许选择 PostgreSQL；公开发行物不含该 adapter。当前公共仓库没有可运行的 PostgreSQL SaaS 存储层、租户控制面或共享租户容量测试。
 - 公共 SQLite 和登记机使用同一套仓库同步协议。托管接收端独立验收；登录后由服务端通过 `warehouseSettings: receiver` 指示配对管理入口，公开配置不披露团队、成员或配对状态。
-- RxDB 只读目录试验（仅源码仓库 `experiments/directory/rxdb-directory.mjs`）复用该 HTTP 协议，不连接业务数据库。试验用独立 pnpm 工作区和锁文件，不进入主应用安装或托管依赖清单。先在仓库根目录完成常规冻结安装，再执行 `corepack pnpm --dir experiments/directory install --frozen-lockfile --ignore-scripts` 和 `corepack pnpm --dir experiments/directory test`，在临时 SQLite 实例验证断网恢复、成员新增和停用。内存和持久化试验均仅用于开发；不替代现有 SQLite、待传队列及服务器回执。RxDB 17.7.2 内置 SQLite 试用适配器有文档和操作次数限制，不作为发行依赖。转入运行时前须在隔离托管实例验收同一接口、验证跨团队隔离、离线重启、性能与制品体积，并确认能移除对应的旧逻辑。
 - 工作台从 `/api/bootstrap` 读取 `build`，未登录（401）时从 `/api/public-settings` 读取同一契约。两者都必须提供 `format: 1`、`product: openlabstock`、`deployment` 和布尔能力 `capabilities.warehouseTerminal`、`capabilities.backupRestore`。仅接受 `self-hosted/local/sqlite` 和 `hosted/fine/postgres` 两种组合，登录入口与团队样式按组合选择，不再从域名推断。缺失或矛盾时提示重新加载，不回退到本地登录。托管端升级时先提供这两个接口，再切换工作台资源。
 - 本机备份限自托管所有者；仓库登记还要求服务端返回 `warehouseSettings: terminal`。配对管理由 `warehouseSettings` 决定，首次配对时 `warehouseSync` 仍可能为 `false`。这些显示规则不替代服务端授权。
 
 ### 成员目录：沿用 SQLite 与现有拉取协议
 
-决策：独立单机仍只写本机 SQLite。配对终端继续共用同一套 HTTP 接口，不为目录引入第二份运行时数据库。服务端必须同时适配自托管 SQLite 和托管 PostgreSQL，且不能要求普通自托管者额外安装同步服务。本次仅 RxDB 做了代码试验，其他方案按官方接口筛选：
+独立单机只写本机 SQLite。配对终端通过同一套 HTTP 接口连接自托管 SQLite 或托管 PostgreSQL。生产同步必须能完全使用免费开源组件，不引入第二份本地数据库、付费适配器或额外同步服务。以下方案不能直接满足这组约束：
 
 - [PowerSync](https://docs.powersync.com/intro/powersync-overview) 的客户端 SQLite 不等于支持 SQLite 作为上游源库；当前不能直接覆盖两类服务端。
 - [Electric](https://electric-sql.com/docs/guides/writes) 适合 PostgreSQL 下行，写入仍需应用接口；会留下另一条 SQLite 下行路径。
 - [PouchDB](https://pouchdb.com/faq.html) 的原生同步要求 CouchDB 兼容接口，现有两类接收端都需适配。
-- [RxDB](https://rxdb.info/replication.html) 可对接自定义接口，但本次仍依赖原有拉取、校验和快照差异，不能移除原实现。免费 [LocalStorage](https://rxdb.info/rx-storage-localstorage.html) 试验使用 Node 24 的实验性 Web Storage（10 MB），不是付费 SQLite 适配器，也不是库存账本。
 
-运行 `corepack pnpm --dir experiments/directory benchmark` 复测。1,000 名合成成员、空库存、相同本机 HTTP 接口，每格为未压缩 JSON 响应字节数 / 三次耗时中位数（毫秒）。从拉取到写入完成，不含进程启动，首次包含 SQLite 本机凭证初始化或 RxDB 建集合。重启使用新子进程，只保留各自的磁盘文件。每步核对全部 ID、姓名、分组和启用状态。
+SQLite 两端各保存一个最多 1 MiB 的快照，按内容版本恢复增量基准。断点缺失、损坏、超限或版本不匹配时重新读取完整快照，不重放库存流水。托管端须单独验收，不能据此推断 PostgreSQL 的重启行为。
 
-| 场景 | SQLite | RxDB 内存 | RxDB Web Storage |
-| --- | ---: | ---: | ---: |
-| 初次接收 | 120223 / 106.7 | 120223 / 92.6 | 120223 / 273.0 |
-| 单人停用 | 537 / 22.5 | 537 / 27.7 | 537 / 37.7 |
-| 同批修改首尾两人 | 635 / 25.8 | 635 / 43.0 | 635 / 45.2 |
-| 两端重启，名单不变 | 273 / 43.9 | 120228 / 96.2 | 273 / 80.9 |
-| 两端重启，名单已变 | 537 / 69.3 | 120228 / 86.0 | 120228 / 130.7 |
+在源码根目录运行 `node tests/benchmarks/directory.mjs`。使用 1,000 名合成成员和空库存，经本机 HTTP 在真实 SQLite 两端同步。每轮依次验证初次接收、无变动、单人停用、同批修改首尾两人，以及两端重启后名单不变和只改一人。重启使用新子进程，只保留磁盘数据；这不是断电测试。每步核对全部成员 ID、姓名、分组和启用状态。
 
-仅代表本机这三种实现。断点依据整份内容版本而非更新时间；重启后若内容已变且缺少增量基准，三者都重新读取全部数据。SQLite 两端各保存一个最多 1 MiB 的已序列化普通快照，复用现有摘要与差量格式。缺失、损坏、超限或版本不匹配时回退完整快照，不重放历史。试验接收端使用合成数据和真实 SQLite 检查点；仅 SQLite 客户端保存相同的完整传输基准。两端重启后改一人从 120228 降至 537 字节，优化的是传输量，不保证本机延迟下降。
-
-用 `node experiments/directory/directory.mjs --resume-only` 单独复测 RxDB 分批写入：首批 128 人落盘后正常退出，分别测试离线期间名单不变、改名并删除及停用成员。未完成时不得拿目标版本向服务端确认已同步；重启后按已落盘成员重新计算差异，不能沿用进程内差异列表的偏移。这不是断电测试。
+三轮中每次非首次拉取的 JSON 响应总量均须小于 1 KiB。一次本机测量中，初次接收为 120,223 字节，重启后名单不变为 273 字节、只改一人为 537 字节。脚本另报三次耗时中位数，不以本机延迟作为通过条件。
 
 终端仅在持有对应快照时声明 `delta=1&sparseMembers=1`。名单 ID 顺序不变时，服务端可用 `changes.members.byId` 发送分散变更的完整成员行（本例原连续区间传输 120203 字节）。增删、重排、未声明支持时仍可用连续区间或完整快照。终端拒绝重复或未知 ID，恢复后仍校验字段和整份内容版本；异常时不提交，下次重新读取。此优化不更改库存写事务、补传或回执。
 

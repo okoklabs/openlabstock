@@ -17,8 +17,6 @@ Versions are pinned by [`pnpm-lock.yaml`](./pnpm-lock.yaml). This table is an in
 | `react-dom` | Component rendering/build input | MIT | <https://github.com/facebook/react> |
 | `xlsx` | Spreadsheet import/export | Apache-2.0 | <https://git.sheetjs.com/sheetjs/sheetjs> |
 | `@astrojs/check` | Type and Astro validation | MIT | <https://github.com/withastro/language-tools> |
-| `rxdb` | Directory replication contract experiment (development only) | Apache-2.0 | <https://github.com/pubkey/rxdb> |
-| `rxjs` | Replication events (development only) | Apache-2.0 | <https://github.com/ReactiveX/rxjs> |
 | `@types/qrcode` | Type declarations | MIT | <https://github.com/DefinitelyTyped/DefinitelyTyped> |
 | `typescript` | Type checking | Apache-2.0 | <https://github.com/microsoft/TypeScript> |
 
