@@ -286,7 +286,7 @@ after(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
-async function scopedLab(t) {
+async function scopedLab(t, { withHistory = false } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-scoped-api-'));
   let instance;
   t.after(async () => {
@@ -300,6 +300,11 @@ async function scopedLab(t) {
   const item = randomUUID();
   seed.materials.push({ id: item, name: 'Filters', category: 'Lab', quantity: 11, safetyStock: 0,
     unit: 'box', spec: '', active: true, trackingMode: 'quantity', updatedAt: new Date().toISOString() });
+  if (withHistory) seed.transactions.push({
+    id: randomUUID(), materialId: item, materialName: 'Filters', type: 'in', quantity: 11, unit: 'box',
+    userId: seed.users[0].id, userName: seed.users[0].name, groupId, groupName: seed.groups[0].name,
+    occurredAt: new Date().toISOString(), sourceType: 'manual', counterparty: 'Original', note: '',
+  });
   const storage = await openStorage({ dataDir: dir, createDefaultStore: () => seed, normalizeStore: s => s });
   storage.close();
   const origin = 'http://127.0.0.1:' + await freePort();
@@ -321,6 +326,41 @@ async function scopedLab(t) {
   };
   return { dir, origin, seed, groupId, item, owner, member, settings, pair, warehouses, restart };
 }
+
+test('分仓流水：分页、本人筛选与完整导出一致，旧流水保持未分仓', async t => {
+  const { origin, owner, member, settings, warehouses, item, seed } = await scopedLab(t, { withHistory: true });
+  const query = (params, session = member) => request('/api/transactions?' + params, { origin, session });
+  assert.equal((await query('mode=page&warehouseId=a')).response.status, 400);
+  const preview = await settings({ action: 'preview-allocation', warehouses });
+  assert.equal((await settings({ action: 'confirm-allocation', warehouses, confirmation: preview.payload.digest })).response.status, 200);
+  const record = async (warehouseId, session) => {
+    const result = await request('/api/transactions', { origin, session, method: 'POST', requestHeaders: { 'x-request-id': randomUUID() },
+      body: { type: 'in', materialId: item, quantity: 1, warehouseId, counterparty: 'Refill' } });
+    assert.equal(result.response.status, 201);
+    return result.payload.transaction.id;
+  };
+  const ids = [await record('a', member), await record('a', member)];
+  await record('b', member);
+  await record('a', owner);
+  const filter = '&warehouseId=a&type=in&q=Refill&scope=mine';
+  const first = (await query('mode=page&pageSize=1' + filter)).payload;
+  assert.equal(first.total, 2);
+  assert.ok(first.nextCursor);
+  const second = (await query('mode=page&pageSize=1' + filter + '&cursor=' + first.nextCursor)).payload;
+  assert.equal(second.hasMore, false);
+  const rows = [first.items[0].record, second.items[0].record];
+  assert.deepEqual(rows.map(row => row.id).sort(), ids.sort());
+  assert.ok(rows.every(row => row.warehouseId === 'a'));
+  const exported = (await query('mode=export' + filter)).payload;
+  assert.deepEqual(exported.transactions.map(row => row.id), rows.map(row => row.id));
+  assert.equal(exported.eventTotal, 0);
+  assert.equal((await query('mode=page')).payload.total, 5);
+  assert.equal((await query('mode=page&warehouseId=~')).payload.items[0].record.id, seed.transactions[0].id);
+  assert.deepEqual((await query('mode=export&warehouseId=~')).payload.transactions.map(row => row.id), [seed.transactions[0].id]);
+  assert.equal((await query('mode=export&warehouseId=missing')).response.status, 400);
+  assert.equal((await query('mode=page&warehouseId=a&warehouseId=b')).response.status, 400);
+  assert.equal((await query('warehouseId=b')).response.status, 400);
+});
 
 test('分仓接收端：所有者配对、重复补传、重启与停用只影响指定设备', async t => {
   const lab = await scopedLab(t);
@@ -380,7 +420,13 @@ test('分仓接收端：所有者配对、重复补传、重启与停用只影�
     origin, session: member, method: 'POST', requestHeaders: { 'x-request-id': id },
     body: { ...input, type, warehouseId, materialId: item },
   });
-  assert.equal((await request('/api/bootstrap', { origin, session: member })).payload.warehouseSelection, true);
+  const catalog = (await request('/api/bootstrap', { origin, session: member })).payload;
+  assert.equal(catalog.warehouseSelection, true);
+  assert.deepEqual(catalog.warehouseNames, { a: 'A 仓', b: 'B 仓' });
+  const warehouseStock = id => request('/api/warehouse-balances?warehouseId=' + id, { origin, session: member });
+  assert.equal((await warehouseStock('unknown')).response.status, 400);
+  assert.equal((await warehouseStock('a&materialId=' + item)).response.status, 400);
+  assert.deepEqual((await warehouseStock('b')).payload, [{ materialId: item, quantity: 10, total: 11 }]);
   const balances = () => request('/api/warehouse-balances?materialId=' + item, { origin, session: member });
   assert.deepEqual((await balances()).payload, [{ id: 'a', name: 'A 仓', quantity: 1 }, { id: 'b', name: 'B 仓', quantity: 10 }]);
   assert.equal((await direct('unknown')).response.status, 409);
@@ -398,6 +444,7 @@ test('分仓接收端：所有者配对、重复补传、重启与停用只影�
   const receipt = (await upload()).payload;
   assert.equal(receipt.state, 'applied');
   assert.equal((await direct('a')).response.status, 409);
+  assert.deepEqual((await warehouseStock('a')).payload, [{ materialId: item, quantity: 0, total: 10 }]);
   assert.equal((await direct('a', randomUUID(), 'in')).payload.balance.quantity, 1);
   const firstOperation = body.operationId;
   body.operationId = randomUUID();

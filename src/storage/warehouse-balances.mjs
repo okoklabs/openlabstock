@@ -89,6 +89,11 @@ export function warehouseDeviceReader(db) {
         ORDER BY sequence DESC LIMIT ?`).all(before, ...(warehouseId ? [warehouseId, warehouseId] : []), limit + 1);
       return { items: rows.slice(0, limit), next: rows.length > limit ? rows[limit - 1].sequence : null };
     },
+    warehouseStock(warehouseId) {
+      return db.prepare(`SELECT b.material_id AS materialId, b.quantity, m.quantity AS total
+        FROM warehouse_balances b JOIN materials m ON m.id=b.material_id
+        WHERE b.warehouse_id=? AND m.active=1 ORDER BY b.material_id`).all(warehouseId);
+    },
     materialWarehouses(materialId) {
       const names = this.warehouseNames();
       return db.prepare('SELECT warehouse_id AS id, quantity FROM warehouse_balances WHERE material_id=? ORDER BY warehouse_id')

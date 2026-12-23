@@ -1036,6 +1036,46 @@ test('首次读取登记机状态失败会自动恢复，不重复换人或提�
   expect(writes).toEqual([]);
 });
 
+test('分仓库存：本仓缺货、全仓总数与搜索筛选独立', { tag: '@flow-sync' }, async ({ page }, testInfo) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  const before = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  const [a, b] = before.materials.filter(m => m.active && m.trackingMode === 'quantity');
+  await page.route('**/api/bootstrap', route => route.fulfill({ json: { ...before, warehouseSelection: true,
+    warehouseNames: { a: '试剂仓', b: '备用仓' } } }));
+  await page.route('**/api/warehouse-balances?warehouseId=*', route => route.fulfill({ json: [
+    { materialId: a.id, quantity: 0, total: 11 }, { materialId: b.id, quantity: 2, total: 3 },
+  ] }));
+  await page.goto(baseUrl);
+  const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
+  await page.locator(nav + ' [data-view-target="inventory"]').click();
+  const panel = page.locator('[data-view="inventory"]');
+  const picker = panel.getByRole('combobox', { name: /库存仓库/ });
+  const rows = panel.locator('[data-inventory-body] tr:visible');
+  const original = await rows.count();
+  await picker.click();
+  await page.getByRole('option', { name: '试剂仓' }).click();
+  await expect(rows).toHaveCount(2);
+  const row = rows.filter({ hasText: a.name }).first();
+  await expect(row.locator('[data-inventory-quantity]')).toHaveText('0');
+  await expect(row.locator('[data-inventory-safety]')).toHaveText('11');
+  await expect(row.locator('[data-inventory-status]')).toHaveText('缺货');
+  await expect(panel.locator('[data-stock-summary]')).toContainText('2 / 2');
+  expect(await panel.locator('.inventory-panel .table-scroll').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await expect(panel.locator('[data-material-action]:visible')).toHaveCount(0);
+  await panel.screenshot({ path: testInfo.outputPath('stock-scope.png') });
+  await panel.getByRole('combobox', { name: /本仓全部/ }).click();
+  await page.getByRole('option', { name: '本仓缺货' }).click();
+  await expect(rows).toHaveCount(1);
+  await panel.locator('#inventory-search').fill('no-such-stock');
+  await expect(rows).toHaveCount(0);
+  await panel.locator('#inventory-search').clear();
+  await picker.click();
+  await page.getByRole('option', { name: '全部仓库' }).click();
+  await expect(rows).toHaveCount(original);
+  await expect(panel.getByRole('columnheader', { name: /安全/ })).toBeVisible();
+  await expect(panel.locator('[data-stock-summary]')).toBeHidden();
+});
+
 test('仓库调拨：核对两仓余量、重试原单与成员只读', { tag: '@flow-sync' }, async ({ page }, testInfo) => {
   await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
   const before = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
@@ -2022,6 +2062,48 @@ test('桌面端仅右侧内容区滚动，导航与退出入口保持可见', { 
   const sidebarAfter = await sidebar.boundingBox();
   expect(sidebarAfter?.y).toBe(sidebarBefore?.y);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test('分仓流水：筛选与 CSV 均保留仓库名称及未分仓历史', { tag: '@flow-export' }, async ({ page }, testInfo) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  const before = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  await page.route('**/api/bootstrap', route => route.fulfill({ json: { ...before, warehouseSelection: true,
+    warehouseNames: { a: '试剂仓', b: '备用仓' } } }));
+  const records = ['a', 'b', undefined].map((warehouseId, index) => ({
+    ...before.transactions[0], warehouseId, id: 'item-' + index, materialName: ['玻璃样品瓶', '手套', '旧试剂'][index],
+    type: 'out', quantity: 1, unit: '盒', userName: '林老师', occurredAt: new Date().toISOString(), counterparty: '101', note: '',
+  }));
+  await page.route('**/api/transactions?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    const id = params.get('warehouseId');
+    const transactions = records.filter(row => !id || (row.warehouseId ?? '~') === id);
+    return route.fulfill({ json: params.get('mode') === 'export' ? { transactions, inventoryEvents: [] }
+      : { items: transactions.map(record => ({ kind: 'transaction', record })), total: transactions.length, hasMore: false, nextCursor: '' } });
+  });
+  await page.goto(baseUrl);
+  const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
+  await page.locator(nav + ' [data-view-target="transactions"]').click();
+  const panel = page.locator('[data-view="transactions"]');
+  const picker = panel.getByRole('combobox', { name: /流水仓库/ });
+  const rows = panel.locator('.record-row');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last()).toContainText('未分仓');
+  await panel.screenshot({ path: testInfo.outputPath('history.png') });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await picker.click();
+  await page.getByRole('option', { name: '试剂仓' }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('试剂仓');
+  const download = page.waitForEvent('download');
+  await panel.locator('[data-download-records]').click();
+  const csv = await readFile(await (await download).path(), 'utf8');
+  expect(csv.split('\n')[0]).toContain('仓库');
+  expect(csv).toContain('试剂仓');
+  expect(csv).not.toContain('手套');
+  expect(csv).not.toContain('旧试剂');
+  await picker.click();
+  await page.getByRole('option', { name: '未分仓记录' }).click();
+  await expect(rows).toContainText('旧试剂');
 });
 
 test('记录页自定义时间段保持紧凑并用于导出请求', { tag: '@flow-export' }, async ({ page }, testInfo) => {

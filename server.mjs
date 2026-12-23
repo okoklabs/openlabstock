@@ -1443,6 +1443,7 @@ function formatBootstrap(store, user, observedAtMs, history) {
 }
 
 function recordExportMatches(item, source, filter = {}) {
+  if (filter.warehouseId && (item.warehouseId ?? '~') !== filter.warehouseId) return false;
   if (filter.userId && item.userId !== filter.userId) return false;
   if (filter.from && item.occurredAt < filter.from) return false;
   if (filter.to && item.occurredAt > filter.to) return false;
@@ -2342,6 +2343,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/transactions' && request.method === 'GET') {
     const view = requestStorage.getStore() ?? storage.readView;
     const result = readTransactionsResponse({
+      warehouseNames: scopedReceiver && view.hasWarehouseBalances() ? view.warehouseNames() : undefined,
       url,
       session,
       view,
@@ -2380,6 +2382,13 @@ async function handleApi(request, response, url) {
     const view = requestStorage.getStore() ?? storage.readView;
     if (!view.readActiveUser(session.userId)) return sendJson(response, 401, { error: '账号已停用' });
     if (!view.hasWarehouseBalances()) return sendJson(response, 409, { error: '请联系所有者先完成库存分仓。' });
+    if (url.searchParams.has('warehouseId')) {
+      const warehouseId = url.searchParams.get('warehouseId');
+      if (url.searchParams.has('materialId') || !Object.hasOwn(view.warehouseNames(), warehouseId)) {
+        return sendJson(response, 400, { error: '请选择一个有效仓库。' });
+      }
+      return sendJson(response, 200, view.warehouseStock(warehouseId));
+    }
     return sendJson(response, 200, view.materialWarehouses(url.searchParams.get('materialId') ?? ''));
   }
 
@@ -2471,7 +2480,7 @@ async function handleApi(request, response, url) {
     const firstLedger = selection && !selection.next && selection.active === workspaceSlot
       && !(workspaceSlot === 'local' && selection.hasSecondary) ? workspaceSlot : null;
     return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs, bootstrapHistory), warehouseSettings,
-      ...(scopedReceiver ? { warehouseSelection: true } : {}),
+      ...(scopedReceiver ? { warehouseSelection: true, warehouseNames: view.warehouseNames() } : {}),
       ...(firstLedger ? { firstLedger } : {}),
       ...(workspace && warehouseEnabled && warehouseSettings === 'terminal' ? { startupPage: workspace.startupPage() } : {}),
       warehouseCredentials: warehouseEnabled && warehouseLocalRequest(request) });

@@ -68,7 +68,7 @@ type InventoryEvent = { id: string; materialId: string; materialName: string; un
 type InventoryAnomalyEntry = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; ownerUserId: string; ownerName: string; positionCode: string; displayCode: string; quantity: number; repairable: boolean };
 type InventoryAnomaly = { id: string; type: 'position_conflict' | 'capacity_exceeded' | 'material_quantity_mismatch'; materialId: string; materialName: string; materialUnit: string; inventoryUnitId: string; inventoryUnitLabel: string; positionCode: string; duplicate: boolean; invalidQuantities: boolean; totalQuantity: number; capacity?: number; storedQuantity?: number; entries: InventoryAnomalyEntry[] };
 type InventoryDetailResponse = { material: Material; summary: InventorySummary; statuses: InventoryStatus[]; units: InventoryUnit[]; total: number };
-type Transaction = { id: string; type: 'in' | 'out'; materialId: string; materialName: string; quantity: number; unit: string; userId: string; userName: string; groupId: string; groupName: string; sourceType: 'manual' | 'inventory_adjustment'; counterparty: string; note: string; occurredAt: string; operation?: 'stock' | 'dispose'; inventoryUnitId?: string; inventoryUnitLabel?: string; statusName?: string; accessScope?: string; ownerName?: string; positionCode?: string; correctionOfId?: string; correctedQuantity?: number | null };
+type Transaction = { warehouseId?: string; id: string; type: 'in' | 'out'; materialId: string; materialName: string; quantity: number; unit: string; userId: string; userName: string; groupId: string; groupName: string; sourceType: 'manual' | 'inventory_adjustment'; counterparty: string; note: string; occurredAt: string; operation?: 'stock' | 'dispose'; inventoryUnitId?: string; inventoryUnitLabel?: string; statusName?: string; accessScope?: string; ownerName?: string; positionCode?: string; correctionOfId?: string; correctedQuantity?: number | null };
 type RecordPageItem = { kind: 'transaction'; occurredAt: string; record: Transaction } | { kind: 'event'; occurredAt: string; event: InventoryEvent };
 type RecordPageResponse = { items: RecordPageItem[]; total: number; hasMore: boolean; nextCursor: string };
 type AuditLog = { id: string; actorUserId: string; actorName: string; actorRole: 'owner' | 'admin' | 'inventory' | 'member' | 'system'; action: string; actionLabel?: string; targetType: string; targetId: string; targetName: string; summary: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null; sourceIp: string; requestId: string; occurredAt: string };
@@ -85,7 +85,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { warehouseSelection?: boolean; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = { warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -862,20 +862,91 @@ function renderMaterialOptions(type: 'in' | 'out' = currentTransactionType()) {
   }).join('');
 }
 
-function renderMaterials() {
+const stockWarehouse = $<HTMLSelectElement>('[data-stock-warehouse]')!;
+const recordWarehouse = $<HTMLSelectElement>('[data-record-warehouse]')!;
+function recordWarehouseName(id?: string) {
+  return id ? state?.warehouseNames?.[id] ?? id : '未分仓';
+}
+const stockFilter = $<HTMLSelectElement>('[data-filter-select="stock"]')!;
+const globalStockOptions = [...stockFilter.options];
+const stockSummary = $<HTMLElement>('[data-stock-summary]')!;
+type WarehouseStock = { materialId: string; quantity: number; total: number };
+let warehouseLoad = 0;
+let warehouseOwner = '';
+let warehouseRows: Map<string, WarehouseStock> | null = null;
+
+function configureWarehouseStock() {
+  if (!state) return;
+  const names = Object.entries(state.warehouseNames ?? {});
+  const previous = warehouseOwner === state.user.id ? stockWarehouse.value : '';
+  const recordChoice = warehouseOwner === state.user.id ? recordWarehouse.value : '';
+  recordWarehouse.replaceChildren(new Option('全部仓库', ''));
+  for (const [id, name] of names) recordWarehouse.add(new Option(name, id));
+  if (names.length) recordWarehouse.add(new Option('未分仓记录', '~'));
+  recordWarehouse.value = [...recordWarehouse.options].some(option => option.value === recordChoice) ? recordChoice : '';
+  recordWarehouse.closest<HTMLElement>('[data-record-picker]')!.hidden = !names.length;
+  refreshM3Select(recordWarehouse);
+  warehouseOwner = state.user.id;
+  stockWarehouse.replaceChildren(new Option('全部仓库', ''));
+  for (const [id, name] of names) stockWarehouse.add(new Option(name, id));
+  stockWarehouse.value = names.some(([id]) => id === previous) ? previous : '';
+  stockWarehouse.closest<HTMLElement>('.warehouse-picker')!.hidden = !names.length;
+  refreshM3Select(stockWarehouse);
+  void refreshWarehouseStock();
+}
+
+async function refreshWarehouseStock() {
+  const request = ++warehouseLoad;
+  const id = stockWarehouse.value;
+  const scoped = Boolean(id);
+  if (scoped !== (stockFilter.options[0]?.value === 'assigned')) {
+    stockFilter.replaceChildren(...(scoped ? [new Option('本仓全部', 'assigned'), new Option('本仓有货', 'available'), new Option('本仓缺货', 'empty')] : globalStockOptions));
+    stockFilter.selectedIndex = 0;
+    refreshM3Select(stockFilter);
+  }
+  $$<HTMLElement>('[data-global-heading]').forEach(label => label.hidden = scoped);
+  $$<HTMLElement>('[data-location-heading]').forEach(label => label.hidden = !scoped);
+  stockSummary.hidden = !scoped;
+  $('[data-open-material-guide]')?.toggleAttribute('hidden', scoped);
+  warehouseRows = null;
+  if (!id) return renderInventoryRows();
+  $('[data-inventory-body]')?.replaceChildren();
+  stockSummary.textContent = '正在查询本仓库存…';
+  try {
+    const rows = await api<WarehouseStock[]>('/api/warehouse-balances?warehouseId=' + encodeURIComponent(id));
+    if (request !== warehouseLoad) return;
+    warehouseRows = new Map(rows.map(row => [row.materialId, row]));
+    renderInventoryRows();
+  } catch (error) {
+    if (request === warehouseLoad) stockSummary.textContent = '无法读取本仓库存，请重新选择仓库。';
+  }
+}
+
+stockWarehouse.addEventListener('change', () => void refreshWarehouseStock());
+
+function resetWarehouseStock() {
+  if (!stockWarehouse.value) return;
+  stockWarehouse.value = '';
+  refreshM3Select(stockWarehouse);
+  void refreshWarehouseStock();
+}
+
+function renderInventoryRows() {
   if (!state) return;
   const inventoryBody = $('[data-inventory-body]');
   if (inventoryBody) {
     const template = $<HTMLTemplateElement>('[data-inventory-row-template]');
     const fragment = document.createDocumentFragment();
     state.materials.forEach((material) => {
+      const local = warehouseRows?.get(material.id);
+      if (warehouseRows && !local) return;
       const row = template?.content.firstElementChild?.cloneNode(true) as HTMLTableRowElement | undefined;
       if (!row) return;
       const lifecycleStatus = stockStatus(material);
-      const low = lifecycleStatus === 'low';
+      const low = local ? local.quantity === 0 : lifecycleStatus === 'low';
       const expiryStatus = materialExpiryStatus(material);
       const expirySummary = state.inventorySummaries.find((candidate) => candidate.materialId === material.id);
-      row.dataset.stockStatus = lifecycleStatus;
+      row.dataset.stockStatus = local ? (low ? 'empty' : 'available') : lifecycleStatus;
       row.dataset.expired = String((expirySummary?.expired ?? 0) > 0);
       row.dataset.expiring = String((expirySummary?.expiring ?? 0) > 0);
       $('[data-inventory-initial]', row)!.textContent = initial(material.name);
@@ -890,14 +961,14 @@ function renderMaterials() {
       });
       $('[data-inventory-category]', row)!.textContent = material.category;
       const quantity = $('[data-inventory-quantity]', row)!;
-      quantity.textContent = formatNumber(material.availableQuantity);
+      quantity.textContent = formatNumber(local?.quantity ?? material.availableQuantity);
       quantity.setAttribute('data-unit', material.unit);
       quantity.classList.toggle('stock-low', low);
       const total = $<HTMLElement>('[data-inventory-total]', row)!;
       total.hidden = material.trackingMode === 'quantity';
       total.textContent = `总数 ${formatNumber(material.quantity)} ${material.unit}`;
       const safety = $('[data-inventory-safety]', row)!;
-      safety.textContent = formatNumber(material.safetyStock);
+      safety.textContent = formatNumber(local?.total ?? material.safetyStock);
       safety.setAttribute('data-unit', material.unit);
       $('[data-inventory-unit]', row)!.textContent = material.unit;
       $('[data-inventory-updated]', row)!.textContent = formatTime(material.updatedAt);
@@ -905,12 +976,13 @@ function renderMaterials() {
       status.classList.add(lifecycleStatus);
       status.classList.toggle('warning', expiryStatus === 'expiring');
       status.classList.toggle('low', low || expiryStatus === 'expired');
-      const quantityStatus = material.availableQuantity === 0 ? '缺货' : low ? '低库存' : '库存正常';
+      const quantityStatus = local ? (low ? '缺货' : '有货') : material.availableQuantity === 0 ? '缺货' : low ? '低库存' : '库存正常';
+      if (local) status.className = 'status-chip ' + (low ? 'low' : 'ok');
       status.textContent = lifecycleStatus === 'archived' ? '已归档' : expiryStatus === 'expired' ? '有过期批次' : expiryStatus === 'expiring' ? '有临期批次' : quantityStatus;
       const action = $<HTMLButtonElement>('[data-material-action]', row)!;
       action.dataset.materialAction = material.id;
       action.setAttribute('aria-label', `管理耗材 ${material.name}`);
-      action.classList.toggle('is-hidden', !canManageInventory(state!.user));
+      action.classList.toggle('is-hidden', Boolean(state!.warehouseSelection) || !canManageInventory(state!.user));
       const detailAction = $<HTMLButtonElement>('[data-inventory-detail]', row)!;
       detailAction.dataset.inventoryDetail = material.id;
       detailAction.setAttribute('aria-label', `查看 ${material.name} 的库存明细`);
@@ -924,6 +996,10 @@ function renderMaterials() {
     applyInventoryFilters();
   }
 
+}
+
+function renderMaterials() {
+  configureWarehouseStock();
   const lowMaterials = dashboardStockMaterials();
   const lowSubtitle = $('[data-low-stock-panel-subtitle]');
   if (lowSubtitle) lowSubtitle.textContent = lowMaterials.length ? `共 ${lowMaterials.length} 种耗材需要补货，列表可滚动查看` : '当前没有需要显示的补货预警';
@@ -945,11 +1021,14 @@ function openMaterialInfo(materialId: string) {
   const material = state?.materials.find((candidate) => candidate.id === materialId);
   if (!material || !state) return;
   materialInfoTargetId = material.id;
+  const local = warehouseRows?.get(material.id);
   const fields: Array<[string, string]> = [
     ['[data-material-info-name]', material.name],
     ['[data-material-info-category]', material.category || '未填写'],
     ['[data-material-info-spec]', material.spec || '未填写'],
-    ['[data-material-info-stock]', material.trackingMode === 'quantity'
+    ['[data-material-info-stock]', local
+      ? `${stockWarehouse.selectedOptions[0].textContent} ${formatNumber(local.quantity)} / 合计 ${formatNumber(local.total)} ${material.unit}`
+      : material.trackingMode === 'quantity'
       ? `${formatNumber(material.quantity)} ${material.unit}`
       : `开放可用 ${formatNumber(material.availableQuantity)} / 总数 ${formatNumber(material.quantity)} ${material.unit}`],
     ['[data-material-info-safety]', `${formatNumber(material.safetyStock)} ${material.unit}`],
@@ -984,7 +1063,7 @@ function openMaterialInfo(materialId: string) {
   const detailAction = $<HTMLButtonElement>('[data-material-info-detail]');
   const manageAction = $<HTMLButtonElement>('[data-material-info-manage]');
   detailAction?.toggleAttribute('hidden', material.trackingMode === 'quantity');
-  manageAction?.toggleAttribute('hidden', !canManageInventory(state.user));
+  manageAction?.toggleAttribute('hidden', Boolean(state.warehouseSelection) || !canManageInventory(state.user));
   openModal(materialInfoModal);
 }
 
@@ -2584,12 +2663,13 @@ function transactionRows(records: Transaction[], recent = false) {
     const user = `<div class="user-cell"><span class="mini-avatar" aria-hidden="true">${escapeHtml(initial(record.userName))}</span><span class="record-user-name" title="${userName}">${userName}</span></div>`;
     const scope = record.accessScope === 'user' ? `自用 · ${record.ownerName || '历史成员'}` : record.accessScope === 'shared' ? '开放使用' : '';
     const inventoryDetail = [record.correctionOfId ? '更正记录' : record.operation === 'dispose' ? '处置' : '', record.inventoryUnitLabel, record.statusName, scope].filter(Boolean).join(' · ');
-    const material = recordMaterialMarkup(record.materialName, record.type, inventoryDetail);
+    const warehouse = state?.warehouseSelection ? recordWarehouseName(record.warehouseId) : '';
+    const material = recordMaterialMarkup(record.materialName, record.type, [warehouse, inventoryDetail].filter(Boolean).join(' · '));
     if (recent) return `<tr class="record-row"><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-note">${escapeHtml(record.note || '-')}</td></tr>`;
     const attributes = `data-record-type="${record.type}" data-occurred-at="${escapeHtml(record.occurredAt)}"`;
     const correctedQuantity = record.correctedQuantity;
     const corrected = correctedQuantity != null;
-    const canCorrect = !isTeamWorkspace && record.sourceType === 'manual' && !record.correctionOfId && !corrected && (record.userId === state?.user.id || state?.user.role === 'admin');
+    const canCorrect = !isTeamWorkspace && !state?.warehouseSelection && record.sourceType === 'manual' && !record.correctionOfId && !corrected && (record.userId === state?.user.id || state?.user.role === 'admin');
     const correctionIcon = document.querySelector('[data-correction-icon-template]')?.innerHTML ?? '';
     const action = canCorrect
       ? `<button class="icon-button record-action-button" type="button" title="更正此登记" aria-label="更正此登记" data-correct-transaction="${escapeHtml(record.id)}">${correctionIcon}</button>`
@@ -2747,6 +2827,7 @@ function currentRecordPageUrl({ cursor = recordPager.currentCursor(), pageSize =
     pageSize,
     type: typeOverride ?? $<HTMLSelectElement>('select[data-record-type]')?.value ?? 'all',
     scope: scopeOverride ?? recordPager.scope,
+    warehouseId: queryOverride === undefined ? recordWarehouse.value : '',
     query,
     from: queryOverride === undefined ? recordPager.from : '',
     to: queryOverride === undefined ? recordPager.to : '',
@@ -3803,9 +3884,12 @@ function renderApp() {
   $$('[data-current-name]').forEach((node) => { node.textContent = state!.user.name; });
   $$('[data-current-role]').forEach((node) => { node.textContent = `${roleLabel(state!.user)} · 在线`; });
   $('[data-inventory-action="transfer"]')?.classList.toggle('is-hidden', !state.warehouseSelection);
-  $$('[data-open-import], [data-download-template], [data-inventory-admin-only]').forEach((node) => node.classList.toggle('is-hidden', !canManageInventory(state!.user)));
+  $$('[data-open-import], [data-download-template], [data-inventory-admin-only]').forEach((node) => node.classList.toggle('is-hidden', Boolean(state!.warehouseSelection) || !canManageInventory(state!.user)));
+  const exportInventory = $('[data-inventory-action="export"]');
+  if (exportInventory?.lastChild?.nodeType === Node.TEXT_NODE) {
+    exportInventory.lastChild.textContent = state.warehouseSelection ? '导出全部仓库统计' : '导出库存统计';
+  }
   $$<HTMLOptionElement>('[data-material-admin-filter]').forEach((option) => { option.hidden = !canManageInventory(state!.user); });
-  const stockFilter = $<HTMLSelectElement>('[data-filter-select="stock"]');
   if (stockFilter) {
     if (!canManageInventory(state.user) && stockFilter.value === 'archived') stockFilter.value = 'active';
     refreshM3Select(stockFilter);
@@ -3833,7 +3917,9 @@ function renderApp() {
   if (recentHeading) recentHeading.textContent = '最近动态';
   if (recentDescription) recentDescription.textContent = '团队成员最近的库存活动';
   if (allRecordsLabel) allRecordsLabel.textContent = '全部记录';
-  if (recordsDescription) recordsDescription.textContent = '查看全部或仅自己的流水；普通耗材记录领用去向，探针等库存单元记录使用状态。';
+  if (recordsDescription) recordsDescription.textContent = state.warehouseSelection
+    ? '按仓库查看和导出出入库流水。调拨记录请到库存管理查看。'
+    : '查看全部或仅自己的流水；普通耗材记录领用去向，探针等库存单元记录使用状态。';
   renderGroups();
   renderTags();
   renderMaterials();
@@ -4067,6 +4153,7 @@ inventoryCommandMenu?.addEventListener('keydown', (event) => {
   }
 });
 const openTransfers = setupTransfers({
+  onTransfer: () => { if (stockWarehouse.value) void refreshWarehouseStock(); },
   api, openModal, askConfirmation, refreshM3Select, formatTime, formatNumber, toast, createStockRequestId,
 });
 
@@ -5508,6 +5595,10 @@ function ensureWarehouseSyncModal() {
                 confirmLabel: '备份并分仓' }) || request !== generation) return;
               await api(endpoint, { method: 'POST', body: JSON.stringify({ action: 'confirm-allocation', warehouses,
                 confirmation: plan.digest }) });
+              if (state?.warehouseSelection) {
+                state.warehouseNames = Object.fromEntries(warehouses.map(w => [w.id, w.name]));
+                configureWarehouseStock();
+              }
               if (request === generation) await loadPanel();
             });
             return;
@@ -6789,14 +6880,17 @@ $<HTMLFormElement>('[data-password-form]')?.addEventListener('submit', async (ev
 const applyInventoryFilters = () => {
   const query = $<HTMLInputElement>('[data-filter="inventory"]')?.value.trim().toLowerCase() ?? '';
   const status = $<HTMLSelectElement>('[data-filter-select="stock"]')?.value ?? 'active';
+  let visible = 0;
   $$<HTMLTableRowElement>('[data-inventory-body] tr').forEach((row) => {
-    const matchesStatus = status === 'active'
+    const matchesStatus = status === 'assigned' || (status === 'active'
       ? row.dataset.stockStatus === 'low' || row.dataset.stockStatus === 'ok'
       : status === 'expired' || status === 'expiring'
         ? row.dataset[status] === 'true'
-        : row.dataset.stockStatus === status;
+        : row.dataset.stockStatus === status);
     row.hidden = (query.length > 0 && !row.textContent?.toLowerCase().includes(query)) || !matchesStatus;
+    if (!row.hidden) visible++;
   });
+  if (warehouseRows) stockSummary.textContent = `${stockWarehouse.selectedOptions[0].textContent} · 显示 ${visible} / ${warehouseRows.size} 种耗材。合计为全部仓库库存。`;
 };
 
 const applyRecordFilters = () => {
@@ -6820,6 +6914,7 @@ $<HTMLInputElement>('[data-filter="records"]')?.addEventListener('input', () => 
   window.clearTimeout(recordSearchTimer);
   recordSearchTimer = window.setTimeout(applyRecordFilters, 250);
 });
+recordWarehouse.addEventListener('change', applyRecordFilters);
 $<HTMLSelectElement>('select[data-record-type]')?.addEventListener('change', applyRecordFilters);
 $<HTMLSelectElement>('select[data-record-range]')?.addEventListener('change', applyRecordFilters);
 $$<HTMLInputElement>('[data-record-range-from], [data-record-range-to]').forEach((input) => input.addEventListener('change', applyRecordFilters));
@@ -6856,6 +6951,7 @@ $<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async (
   if (!query || !state) return;
   const materialMatch = state.materials.find((material) => `${material.name} ${material.category} ${material.spec}`.toLowerCase().includes(query));
   if (materialMatch) {
+    resetWarehouseStock();
     switchView('inventory');
     const filter = $<HTMLSelectElement>('[data-filter-select="stock"]');
     if (filter && !materialMatch.active && canManageInventory(state.user)) { filter.value = 'archived'; refreshM3Select(filter); }
@@ -6882,6 +6978,8 @@ $<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async (
   try {
     const recordMatch = await api<RecordPageResponse>(currentRecordPageUrl({ pageSize: 1, queryOverride: query, typeOverride: 'all', scopeOverride: 'all' }));
     if (recordMatch.total) {
+      recordWarehouse.value = '';
+      refreshM3Select(recordWarehouse);
       switchView('transactions');
       const search = $<HTMLInputElement>('[data-filter="records"]');
       if (search) { search.value = query; applyRecordFilters(); }
@@ -6895,6 +6993,7 @@ $<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async (
 
 $<HTMLButtonElement>('[data-open-notifications]')?.addEventListener('click', () => openModal(notificationsModal));
 const showLowStockInventory = () => {
+  resetWarehouseStock();
   closeModals();
   switchView('inventory');
   const search = $<HTMLInputElement>('[data-filter="inventory"]');
@@ -7172,12 +7271,14 @@ $<HTMLButtonElement>('[data-download-records]')?.addEventListener('click', async
   try {
     const currentSnapshot = await api<Pick<ExportSnapshot, 'transactions' | 'inventoryEvents'> & { materials?: Material[] }>(currentRecordExportUrl());
     const materialUnits = new Map(currentSnapshot.materials?.map((material) => [material.id, material.unit]));
+    const scoped = state.warehouseSelection;
     const transactionRowsForExport = currentSnapshot.transactions.map((record) => [
       record.occurredAt, record.correctionOfId ? '更正冲销' : record.type === 'in' ? '入库' : '出库', record.materialName, record.quantity, record.unit,
       record.userName, record.groupName || '历史未归属', record.sourceType === 'inventory_adjustment' ? 'Excel 库存调整' : '手工登记',
       record.operation === 'dispose' ? '处置' : record.correctionOfId ? '反向冲销' : '库存变更', record.inventoryUnitLabel ?? '', record.statusName ?? '',
       record.accessScope === 'user' ? '成员自用' : record.accessScope === 'shared' ? '开放使用' : '', record.ownerName ?? '', record.counterparty,
       record.type === 'in' ? '供应商' : record.operation === 'dispose' ? '处置去向' : '房间号 / 领用人 / 项目', record.note,
+      ...(scoped ? [recordWarehouseName(record.warehouseId)] : []),
     ]);
     const eventRowsForExport = currentSnapshot.inventoryEvents.map((event) => [
       event.occurredAt, eventTypeLabel(event), event.materialName, event.quantity,
@@ -7185,9 +7286,10 @@ $<HTMLButtonElement>('[data-download-records]')?.addEventListener('click', async
       '库存明细事件', eventTypeLabel(event), event.inventoryUnitLabel, `${event.fromStatusName || '-'} → ${event.toStatusName || '-'}`,
       `${event.fromAccessScope === 'user' ? '成员自用' : event.fromAccessScope === 'shared' ? '开放使用' : '-'} → ${event.toAccessScope === 'user' ? '成员自用' : event.toAccessScope === 'shared' ? '开放使用' : '-'}`,
       `${event.fromOwnerName || '-'} → ${event.toOwnerName || '-'}`, ['use', 'use_correction'].includes(event.eventType) ? event.counterparty : eventChangeLabel(event), ['use', 'use_correction'].includes(event.eventType) ? '使用位置 / 项目' : '状态 / 使用范围 / 位置变更', event.note,
+      ...(scoped ? ['未分仓'] : []),
     ]);
     const allRows = [...transactionRowsForExport, ...eventRowsForExport].sort((left, right) => new Date(String(right[0])).valueOf() - new Date(String(left[0])).valueOf());
-    downloadCsv(`${exportPrefix()}-库存审计记录.csv`, [['时间', '类型', '耗材', '数量', '单位', '操作人', '发生时组织分组', '记录来源', '库存操作', '库存单元 / 位置', '库存状态', '使用范围', '自用成员', '来源 / 去向或变更内容', '字段类型', '备注'], ...allRows]);
+    downloadCsv(`${exportPrefix()}-库存审计记录.csv`, [['时间', '类型', '耗材', '数量', '单位', '操作人', '发生时组织分组', '记录来源', '库存操作', '库存单元 / 位置', '库存状态', '使用范围', '自用成员', '来源 / 去向或变更内容', '字段类型', '备注', ...(scoped ? ['仓库'] : [])], ...allRows]);
     toast(`已按当前筛选导出 ${allRows.length} 条记录`);
   } catch (failure) {
     toast((failure as Error).message || '记录导出失败');

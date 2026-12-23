@@ -19,6 +19,7 @@ export function buildRecordPageUrl({
   pageSize = DEFAULT_RECORD_PAGE_SIZE,
   type = 'all',
   scope = 'all',
+  warehouseId = '',
   query = '',
   from = '',
   to = '',
@@ -29,6 +30,7 @@ export function buildRecordPageUrl({
     type,
     scope,
   });
+  if (warehouseId) parameters.set('warehouseId', warehouseId);
   if (query) parameters.set('q', query);
   if (from) parameters.set('from', from);
   if (to) parameters.set('to', to);

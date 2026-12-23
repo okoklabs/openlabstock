@@ -4,6 +4,7 @@ type Item = { id: string; name: string; unit: string; active: boolean; trackingM
 type Balance = { id: string; name: string; quantity: number };
 type Transfer = { materialName: string; quantity: number; unit: string; fromName: string; toName: string; userName: string; occurredAt: string };
 type Controls = {
+  onTransfer(): void;
   api<T>(url: string, options?: RequestInit): Promise<T>;
   openModal(node: Element): void;
   askConfirmation(options: { title: string; message: string; confirmLabel: string; focusCancel: boolean }): Promise<boolean>;
@@ -14,7 +15,7 @@ type Controls = {
   createStockRequestId(): string;
 };
 
-export function setupTransfers({ api, openModal, askConfirmation, refreshM3Select, formatTime, formatNumber, toast, createStockRequestId }: Controls) {
+export function setupTransfers({ api, openModal, askConfirmation, refreshM3Select, formatTime, formatNumber, toast, createStockRequestId, onTransfer }: Controls) {
   const modal = document.querySelector<HTMLElement>('[data-modal="transfers"]')!;
   const get = <T extends HTMLElement = HTMLElement>(selector: string) => modal.querySelector<T>(selector)!;
   const form = get<HTMLFormElement>('form');
@@ -181,6 +182,7 @@ export function setupTransfers({ api, openModal, askConfirmation, refreshM3Selec
     try {
       await api(endpoint, { method: 'POST', body, headers: { 'x-request-id': id } });
       pending.delete(key);
+      onTransfer();
       if (version !== revision || !modal.classList.contains('open')) return;
       form.reset();
       filter.value = '';
