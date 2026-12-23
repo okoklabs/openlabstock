@@ -273,3 +273,21 @@ jobs:
             --prerelease \
             --title "OpenLabStock Public Preview ${GITHUB_REF_NAME}" \
             --notes "Public preview. Windows x64: install with OpenLabStock-Setup-windows-x64-${GITHUB_REF_NAME}.exe, or use the portable ZIP. Inventory data stays in the Windows user profile and is not removed by uninstall. The installer is unsigned; Windows may show an unknown-publisher or SmartScreen warning. Verify downloads with their .sha256 files. For the production tar.gz, use the matching manifest to verify SHA-256."
+
+  verify-downloads:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the published commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Verify published downloads against the tagged checkout
+        run: node scripts/verify-release-downloads.mjs

@@ -135,6 +135,8 @@ corepack pnpm run verify:status
 
 该流程不会把 `.tar.gz`、`.manifest.txt`、数据库、`.env` 或备份目录提交到公开仓库。合并 PR 后先运行 `corepack pnpm run release:tag` 预览；确认公开 `main` 的版本和文件树完全一致后，再运行 `corepack pnpm run release:tag -- --push --yes`。该命令只推送公开主线提交对应的一个规范标签，不会给私有 `HEAD` 打标签；标签随后触发 GitHub Actions 重新生成 Release 资产。
 
+发布后，独立的只读任务 `verify-downloads` 从公开下载地址读取三个发行包及配套清单，核对标签提交、源码指纹、清单条目数、文件名与实际下载的 SHA-256。此步骤不安装或执行下载的程序，也不代表生产实例已升级。若检查失败，资产可能已经公开；先检查对应文件和下载服务，禁止重推已有标签。可以在该公开标签的干净 checkout 内运行 `node scripts/verify-release-downloads.mjs` 单独复核，不需要安装依赖。
+
 ## 5. 回滚与发布后确认
 
 - 发布失败先查看服务日志和四处版本：网页侧栏、本地健康接口、对外 HTTPS 健康接口、`/opt/openlabstock/package.json`。
