@@ -2,9 +2,8 @@ function normalizePath(value) {
   return String(value).replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/$/u, '');
 }
 
-export function missingDockerContextInputs(entries, dockerfileText) {
-  const normalizedEntries = entries.map(normalizePath);
-  const missing = [];
+export function dockerContextInputs(dockerfileText) {
+  const inputs = [];
   for (const [index, text] of dockerfileText.split(/\r?\n/u).entries()) {
     const instruction = /^\s*(?:COPY|ADD)\s+(.+)$/iu.exec(text);
     if (!instruction) continue;
@@ -17,12 +16,16 @@ export function missingDockerContextInputs(entries, dockerfileText) {
       throw new Error(`Unsupported Docker build input at Dockerfile:${line}`);
     }
     for (const source of sources.map(normalizePath)) {
-      if (!normalizedEntries.some((entry) => entry === source || entry.startsWith(`${source}/`))) {
-        missing.push({ source, line });
-      }
+      inputs.push({ source, line });
     }
   }
-  return missing;
+  return inputs;
+}
+
+export function missingDockerContextInputs(entries, dockerfileText) {
+  const normalizedEntries = entries.map(normalizePath);
+  return dockerContextInputs(dockerfileText).filter(({ source }) =>
+    !normalizedEntries.some((entry) => entry === source || entry.startsWith(`${source}/`)));
 }
 
 export function assertDockerContextComplete(entries, dockerfileText) {
