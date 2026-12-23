@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkspaceProfile } from '../packages/contracts/src/workspace-profile.mjs';
+import { readReleasePin } from './release-manifest.mjs';
 import { releaseArtifactNames, isPackageReleaseVersion } from './release-version.mjs';
 
 // Use the same check for a packaged server and a deployment's anonymous login page.
@@ -45,10 +46,11 @@ export function verifyRuntime(health, { tag, commit, mode, packages }) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [tag, commit, mode] = process.argv.slice(2);
+    const [first, second, mode] = process.argv.slice(2);
     if (process.argv.length !== 5 || process.stdin.isTTY) {
-      throw new Error('Usage: node scripts/verify-runtime.mjs TAG COMMIT MODE < health.json');
+      throw new Error('Usage: node scripts/verify-runtime.mjs (TAG COMMIT | --manifest FILE) MODE < health.json');
     }
+    const { tag, commit } = first === '--manifest' ? readReleasePin(second) : { tag: first, commit: second };
     let health;
     try { health = JSON.parse(readFileSync(0, 'utf8')); }
     catch { throw new Error('Expected health JSON on stdin'); }

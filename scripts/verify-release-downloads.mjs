@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { releaseArtifactNames } from './release-version.mjs';
+import { archiveDigest } from './release-manifest.mjs';
 import { gitHead, repositoryState } from './verification-state.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -20,19 +21,12 @@ export async function verifyDownloads({ version, commit, source }, download = fe
     return response;
   };
   const manifest = await (await get(manifestName)).text();
-  const [header, ...entries] = manifest.trimEnd().split(/\r?\n\r?\n/);
-  const fields = header.split(/\r?\n/);
-  const count = entries[0]?.split(/\r?\n/).length;
-  const expected = ['package: openlabstock', 'version: ' + version, 'release: ' + releaseTag,
-    'archive: ' + archiveName, 'source-sha256: ' + source, 'source-commit: ' + commit, 'entries: ' + count];
-  const hash = fields.find(line => /^sha256: [a-fA-F0-9]{64}$/.test(line));
-  if (entries.length !== 1 || !count || fields.length !== expected.length + 1 || !hash ||
-      !expected.every(line => fields.includes(line))) throw new Error('Manifest does not match the tagged checkout');
+  const serverDigest = archiveDigest(manifest, { version, commit, source });
 
   const results = [];
   for (const name of [archiveName, 'OpenLabStock-windows-x64-portable-' + releaseTag + '.zip',
     'OpenLabStock-Setup-windows-x64-' + releaseTag + '.exe']) {
-    let digest = hash.slice(8);
+    let digest = serverDigest;
     if (name !== archiveName) {
       const checksum = (await (await get(name + '.sha256')).text()).trim();
       digest = checksum.slice(0, 64);

@@ -146,7 +146,15 @@ corepack pnpm run verify:status
 
 ### 5.1 两个已发行服务器包之间的升级演练
 
-在运行 Node 24 且有 tar 的维护机上，使用两个已审核的公开标签、完整提交和对应服务器归档的 SHA-256（不是源码指纹）。只使用可信发行物；脚本会执行两个版本的程序。例：
+在运行 Node 24 且有 tar 的维护机上，优先使用两份已审核的服务器发行清单和对应的本地 Git 标签。请保留清单原文件名，按旧版、新版的顺序传入。脚本在当前工具所属仓库中读取标签，不自动拉取或覆盖标签。
+
+```bash
+node scripts/rehearse-upgrade.mjs --manifests OpenLabStock-production-20261222-r5.manifest.txt OpenLabStock-production-20261223-r10.manifest.txt
+```
+
+脚本核对标签提交、该提交的包版本、清单字段及归档文件摘要。清单必须来自独立审核的发布记录，标签本身不能证明归档内容可信；此模式不重新计算标签源码指纹。没有本地标签时，可显式指定已经审核的提交和摘要：
+
+只使用可信发行物；脚本会执行两个版本的程序。注意：下方 SHA-256 为归档摘要，不是源码指纹。
 
 ```bash
 node scripts/rehearse-upgrade.mjs 20261222-r5 60d6a012cbbbaeabb14829c3e0a7882bde9f5a9c b4d60cc2227ca843b2d8c317eda3278242fe4d86097185c2ffa13e80895958d7 20261223-r10 5d53e47544e709095e418c7fc85772caa78dc7b1 6B5AA0E827364C31826E4ADBFB71C066002559DFB7205EA042DBEAB095D36103
