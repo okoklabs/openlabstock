@@ -380,6 +380,34 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
   }
 });
 
+test('补货预警按安全库存比例排序并区分临界值', async ({ page }, testInfo) => {
+  const app = await startApp();
+  try {
+    const post = (path, data) => page.request.post(app.url + path, { data });
+    expect((await post('/api/login', { username: 'admin', password: 'admin123' })).ok()).toBe(true);
+    await page.goto(app.url);
+    const before = await readBootstrap(page);
+    for (const [materialName, quantity, safetyStock] of [['试剂甲', 0.009, 0.01], ['试剂乙', 0.2, 1], ['试剂丙', 0.001, 0.001]]) {
+      expect((await post('/api/transactions', { type: 'in', materialName, quantity, safetyStock, category: '试剂', unit: '升' })).status()).toBe(201);
+    }
+    expect((await post('/api/materials', { name: '试剂丁', category: '试剂', unit: '升', safetyStock: 0 })).status()).toBe(201);
+    await page.reload();
+    expect((await readBootstrap(page)).stats.lowStock).toBe(before.stats.lowStock + 4);
+    const labels = ['无可用库存', '低于安全线', '低于安全线', '已到安全线'];
+    for (const selector of ['[data-low-stock-body] tr', '[data-notification-list] .notification-item']) {
+      const rows = page.locator(selector).filter({ hasText: /试剂[甲乙丙丁]/ });
+      await expect(rows.locator('strong')).toHaveText(['试剂丁', '试剂乙', '试剂甲', '试剂丙']);
+      await expect(rows).toContainText(labels);
+    }
+    await page.locator('.low-stock-panel').screenshot({ path: testInfo.outputPath('stock-panel.png'), animations: 'disabled' });
+    await page.locator('[data-open-notifications]').click();
+    await expect(page.locator('[data-notification-list]')).toBeVisible();
+    await page.locator('[data-notification-list]').screenshot({ path: testInfo.outputPath('stock-alerts.png'), animations: 'disabled' });
+  } finally {
+    await app.stop();
+  }
+});
+
 test('小数出入库保留微量库存并拒绝零数量', async ({ page }, testInfo) => {
   const app = await startApp();
   try {
