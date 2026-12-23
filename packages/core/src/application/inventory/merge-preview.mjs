@@ -57,43 +57,60 @@ export function prepareMergePreview(local, remote, lines) {
   const examples = [...members.values(), ...materials.values()].map(entry => entry.display)
     .filter(row => row.reason || row.key);
   const batches = new Map();
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     const member = members.get(line.user_id);
     const material = materials.get(line.material_id);
     if (!batches.has(line.material_id)) batches.set(line.material_id, {
       name: material.display.name, remoteName: material.display.remoteName,
       before: material.target?.quantity, unit: material.target?.unit,
-      needed: new Set(), movements: [], reason: material.display.reason,
+      movements: [], reason: material.display.reason,
     });
     const batch = batches.get(line.material_id);
-    for (const row of [member.display, material.display]) if (row.key) batch.needed.add(row.key);
     batch.reason ||= member.display.reason;
     if (!batch.reason && (line.group_id !== member.source.group_id || line.group_name !== groups.get(line.group_id))) {
       batch.reason = '登记时的分组与当前不同';
     }
     if (!line.manual) batch.reason ||= '含盘点、更正或库存事件';
-    batch.movements.push({ type: line.type, quantity: line.quantity, unit: line.unit, at: line.occurred_at });
+    batch.movements.push({ index, type: line.type, quantity: line.quantity, unit: line.unit, at: line.occurred_at,
+      memberKey: member.display.key, materialKey: material.display.key });
   }
-  return { examples, estimate: estimator(batches, new Set(examples.map(row => row.key).filter(Boolean))) };
+  // Indices only have meaning within this plan. Keep the original index when
+  // sorting by occurrence time; the review screen shows newest entries first.
+  const eligible = new Set();
+  for (const batch of batches.values()) {
+    if (!batch.reason) for (const { index } of batch.movements) eligible.add(index);
+  }
+  return { examples, canReview: index => eligible.has(index), reasonFor: id => batches.get(id)?.reason,
+    estimate: estimator(batches, new Set(examples.map(row => row.key).filter(Boolean)), eligible) };
 }
 
 // Retain only the data needed for a temporary, read-only estimate. No account
 // permissions, pairing credentials, full history or database references.
-function estimator(batches, allowed) {
+function estimator(batches, allowed, eligible) {
   for (const batch of batches.values()) batch.movements.sort((a, b) => a.at.localeCompare(b.at));
-  return confirmed => {
+  return (confirmed, include = [], recorded = []) => {
     if (!Array.isArray(confirmed) || confirmed.length > allowed.size || new Set(confirmed).size !== confirmed.length
       || confirmed.some(key => !allowed.has(key))) {
       throw Object.assign(new Error('档案选择无效，请重新核对。'), { statusCode: 400 });
     }
-    const selected = new Set(confirmed);
+    if (!Array.isArray(include) || !Array.isArray(recorded) || include.length + recorded.length > eligible.size
+      || new Set([...include, ...recorded]).size !== include.length + recorded.length
+      || include.some(i => !eligible.has(i)) || recorded.some(i => !eligible.has(i))) {
+      throw Object.assign(new Error('流水选择无效，请重新核对。'), { statusCode: 400 });
+    }
+    const selected = new Set(confirmed), added = new Set(include), skipped = new Set(recorded);
     const examples = [];
-    let included = 0, excluded = 0;
-    for (const { name, remoteName, before, unit, needed, movements, reason } of batches.values()) {
+    let included = 0, excluded = 0, pending = 0;
+    for (const { name, remoteName, before, unit, movements, reason } of batches.values()) {
       let problem = reason;
-      if (!problem && [...needed].some(key => !selected.has(key))) problem = '档案尚未确认';
+      const remaining = movements.filter(move => !skipped.has(move.index));
+      const undecided = problem ? 0 : remaining.filter(move => !added.has(move.index)).length;
+      pending += undecided;
+      if (undecided) problem = `还有 ${undecided} 笔待核对`;
+      if (!problem && remaining.some(({ memberKey, materialKey }) =>
+        (memberKey && !selected.has(memberKey)) || (materialKey && !selected.has(materialKey)))) problem = '档案尚未确认';
       let quantity = before;
-      if (!problem) for (const move of movements) {
+      if (!problem) for (const move of remaining) {
         const result = planQuantityMovement({ quantity, unit }, move.type, move.quantity, move.unit);
         if (!result.ok) {
           problem = result.reason === 'insufficient' ? '服务器库存不足'
@@ -102,11 +119,11 @@ function estimator(batches, allowed) {
         }
         quantity = result.balance;
       }
-      if (problem) excluded += movements.length;
-      else included += movements.length;
-      examples.push({ name, remoteName, before, unit, count: movements.length,
+      if (problem) excluded += remaining.length;
+      else included += remaining.length;
+      examples.push({ name, remoteName, before, unit, count: movements.length, recorded: movements.length - remaining.length,
         ...(problem ? { reason: problem } : { after: quantity }) });
     }
-    return { examples, included, excluded };
+    return { examples, included, excluded, pending, recorded: skipped.size };
   };
 }

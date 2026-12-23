@@ -48,11 +48,12 @@ export function compareHistory(readRows, index, onLocal) {
         continue;
       }
       if (remote) changed++;
-      else onLocal?.(table, row);
-      examples.push({
+      const example = {
         name: row.material_name, occurredAt: row.occurred_at, kind: remote ? 'changed' : 'onlyLocal',
         type: row.event_type ?? row.type, quantity: row.quantity, unit: row.unit ?? '',
-      });
+      };
+      if (!remote) onLocal?.(table, row, example);
+      examples.push(example);
     }
   }
   examples.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));

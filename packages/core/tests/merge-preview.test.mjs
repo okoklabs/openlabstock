@@ -25,7 +25,7 @@ test('核对只接受当前候选，确认成员与耗材后才试算，取消�
   assert.equal(estimate(['member:local']).included, 0);
   assert.throws(() => estimate(['material:other']), { statusCode: 400 });
   assert.throws(() => estimate(['member:local', 'member:local']), { statusCode: 400 });
-  const result = estimate(examples.map(row => row.key));
+  const result = estimate(examples.map(row => row.key), [0]);
   assert.equal(result.included, 1);
   assert.equal(result.examples[0].after, 0.3);
   assert.equal(estimate([]).examples[0].after, undefined);
@@ -62,9 +62,41 @@ test('复用原编号，按登记时间逐笔试算；不完整的一项整项�
     const preview = plan({ ...line, quantity: 10, occurred_at: '2026-01-02T01:00:00Z' }, { ...line, ...bad },
       { ...line, material_id: 'other' });
     assert.equal(preview.examples.length, 0);
-    const result = preview.estimate([]);
+    const result = preview.estimate([], [0, 1, 2].filter(preview.canReview));
     assert.deepEqual([result.included, result.excluded], [1, 2]);
     assert.equal(result.examples[0].after, undefined);
     assert.equal(result.examples[1].after, 0.3);
   }
+});
+
+test('按流水逐笔核对，不能漏掉同一耗材的未决记录或重复计入另一端已登记的业务', () => {
+  const { local, remote, line, plan } = setup();
+  Object.assign(remote, structuredClone(local));
+  const { estimate } = plan({ ...line, type: 'out', occurred_at: '2026-01-03' }, line, { ...line, quantity: 2 });
+  const pending = estimate([], [1], [2]);
+  assert.equal(pending.pending, 1);
+  assert.equal(pending.excluded, 2);
+  assert.equal(pending.examples[0].after, undefined);
+  assert.match(pending.examples[0].reason, /待核对/);
+  const result = estimate([], [0, 1], [2]);
+  assert.deepEqual([result.included, result.excluded, result.recorded, result.pending], [2, 0, 1, 0]);
+  assert.equal(result.examples[0].after, 0.2);
+  assert.equal(estimate([], [1, 2], [0]).examples[0].after, 2.3);
+  assert.equal(estimate([], [], [0, 1, 2]).examples[0].after, 0.2);
+  assert.equal(estimate([]).pending, 3);
+  for (const args of [[[0], [0]], [[2, 2]], [[-1]], [[3]], [['0']], [null], [[], 'bad']]) {
+    assert.throws(() => estimate([], ...args), { statusCode: 400 });
+  }
+  const blocked = plan(line, { ...line, manual: false });
+  assert.throws(() => blocked.estimate([], [], [1]), { statusCode: 400 });
+});
+
+test('已在服务器登记的流水不需要为试算确认对应人员', () => {
+  const { local, remote, line, plan } = setup();
+  Object.assign(remote, structuredClone(local));
+  local.members.push({ ...local.members[0], id: 'b', name: '乙' });
+  remote.members.push({ ...remote.members[0], id: 'other-b', name: '乙' });
+  const { estimate } = plan(line, { ...line, user_id: 'b', quantity: 2 });
+  assert.equal(estimate([], [0, 1]).examples[0].reason, '档案尚未确认');
+  assert.equal(estimate([], [0], [1]).examples[0].after, 0.3);
 });
