@@ -776,10 +776,8 @@ function getSession(request) {
 
 function getActiveReadUser(request) {
   const session = getSession(request);
-  if (!session) return { session: null, store: null, user: null };
-  const store = normalizeStore(storage.readView.readStore());
-  const user = store.users.find((candidate) => candidate.id === session.userId && candidate.active) ?? null;
-  return { session, store, user };
+  const user = session ? storage.readView.readActiveUser(session.userId) : null;
+  return { session, user };
 }
 
 function cleanupRestoreAuthorizations() {
@@ -2039,6 +2037,18 @@ async function handleApi(request, response, url) {
   const session = getSession(request);
   if (!session) return sendJson(response, 401, { error: '请先登录' });
 
+  if (url.pathname === '/api/admin/database-restore/authorize' && request.method === 'POST') {
+    const user = requestStorage.getStore().readActiveUser(session.userId);
+    if (!user) return sendJson(response, 401, { error: '账号已停用' });
+    if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以恢复数据库' });
+    const input = await readJsonBody(request);
+    if (!verifyPassword(String(input.currentPassword ?? ''), user)) return sendJson(response, 400, { error: '当前密码不正确' });
+    cleanupRestoreAuthorizations();
+    const token = randomBytes(32).toString('hex');
+    restoreAuthorizations.set(token, { userId: user.id, expiresAt: Date.now() + 5 * 60_000 });
+    return sendJson(response, 200, { token, expiresInSeconds: 300 });
+  }
+
   if (url.pathname === '/api/admin/maintenance-status' && request.method === 'GET') {
     const view = requestStorage.getStore() ?? storage.readView;
     const user = view.readActiveUser(session.userId);
@@ -2211,16 +2221,6 @@ async function handleApi(request, response, url) {
   }
   const user = store.users.find((candidate) => candidate.id === session.userId && candidate.active);
   if (!user) return sendJson(response, 401, { error: '账号已停用' });
-
-  if (url.pathname === '/api/admin/database-restore/authorize' && request.method === 'POST') {
-    if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以恢复数据库' });
-    const input = await readJsonBody(request);
-    if (!verifyPassword(String(input.currentPassword ?? ''), user)) return sendJson(response, 400, { error: '当前密码不正确' });
-    cleanupRestoreAuthorizations();
-    const token = randomBytes(32).toString('hex');
-    restoreAuthorizations.set(token, { userId: user.id, expiresAt: Date.now() + 5 * 60_000 });
-    return sendJson(response, 200, { token, expiresInSeconds: 300 });
-  }
 
   if (url.pathname === '/api/bootstrap' && request.method === 'GET') {
     const warehouseSettings = warehouseSettingsMode(request, user);
