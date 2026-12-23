@@ -23,6 +23,46 @@ function hasSelection(id) {
   return id != null && id !== '';
 }
 
+function matchesWarehouse(warehouseId, input) {
+  return typeof warehouseId === 'string' && warehouseId.trim().length > 0
+    && (input.warehouseId === undefined || input.warehouseId === warehouseId);
+}
+
+// Caller owns the write transaction and tenant scope. Lock the balance before
+// planning; append the movement and change that row in the same transaction.
+export async function executeWarehouseQuantityRegistration({ warehouseId, input = {}, repository, user, now, createId }) {
+  if (!matchesWarehouse(warehouseId, input)) {
+    return failure('conflict', '仓库与登记范围不符，请检查登记机绑定。');
+  }
+  if (typeof input.materialId !== 'string' || !input.materialId.trim()) return failure('invalid', '请选择已有耗材');
+  const material = await repository.readMaterial(input.materialId);
+  if (!material) return failure('not_found', '所选耗材已不存在，请重新选择');
+  const balance = await repository.readBalanceForUpdate(warehouseId, input.materialId);
+  const plan = planWarehouseQuantityRegistration({ warehouseId, balance, material, input, user,
+    group: await repository.readGroup(user.groupId), now, createId });
+  if (plan.ok) await repository.writeWarehouseMovement({ balance: plan.balance, transaction: plan.transaction });
+  return plan;
+}
+
+// The receiver supplies its authorized warehouse and a row read in the write
+// transaction. Never fall back to the catalog total, even for a missing row.
+export function planWarehouseQuantityRegistration({ warehouseId, balance, material, input = {}, user, group, now, createId }) {
+  if (!matchesWarehouse(warehouseId, input) || balance?.warehouseId !== warehouseId) {
+    return failure('conflict', '仓库与登记范围不符，请检查登记机绑定。');
+  }
+  if (typeof material?.id !== 'string' || !material.id.trim() || input.materialId !== material.id
+      || balance.materialId !== material.id || !Number.isFinite(balance.quantity) || balance.quantity < 0) {
+    return failure('conflict', '无法确认本仓耗材余额，请刷新库存后再登记。');
+  }
+  const plan = planQuantityRegistration({ input, materials: [{ ...material, quantity: balance.quantity }], user, group, now, createId });
+  if (!plan.ok) return plan;
+  return {
+    ok: true,
+    balance: { warehouseId, materialId: material.id, quantity: plan.material.quantity, updatedAt: plan.material.updatedAt },
+    transaction: { ...plan.transaction, warehouseId },
+  };
+}
+
 export function planQuantityRegistration({ input = {}, materials, user, group, now, createId }) {
   const { type, materialId } = input;
   const quantity = Number(input.quantity);
