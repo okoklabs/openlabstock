@@ -11,7 +11,8 @@ export function createUpgradeScenario(password) {
     assert.deepEqual(state.transactions.find(item => item.id === original.id), original);
   };
   return async (origin, action, requestOrigin = origin) => {
-    const headers = { Origin: requestOrigin, 'Content-Type': 'application/json' };
+    // A synchronous service switch can leave a pooled socket pointing to the previous process.
+    const headers = { Connection: 'close', Origin: requestOrigin, 'Content-Type': 'application/json' };
     const api = async (route, data) => {
       const response = await fetch(origin + '/api/' + route, {
         redirect: 'error', method: data ? 'POST' : 'GET', headers, body: JSON.stringify(data), signal: AbortSignal.timeout(5000),

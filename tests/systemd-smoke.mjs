@@ -41,12 +41,15 @@ const next = { tag: candidate.releaseTag, commit: env.GITHUB_SHA };
 const password = randomUUID();
 const origin = 'http://127.0.0.1:4388';
 const scenario = createUpgradeScenario(password);
+const probe = (route, timeout = 5000) => fetch(origin + '/api/' + route, {
+  headers: { Connection: 'close' }, redirect: 'error', signal: AbortSignal.timeout(timeout),
+});
 async function check(release, action) {
   control('is-active', '--quiet', service);
   assert.equal(control('show', '-p', 'User', '--value', service).trim(), service);
-  const health = await (await fetch(origin + '/api/health')).json();
+  const health = await (await probe('health')).json();
   verifyRuntime(health, { ...release, mode: 'self-hosted' });
-  if (release === next) await verifyPublicSettings(health, await fetch(origin + '/api/public-settings'));
+  if (release === next) await verifyPublicSettings(health, await probe('public-settings'));
   await scenario(origin, action, 'https://127.0.0.1:4388');
   console.log(action, release.tag, 'verified service, owner login, balance and original ledger entry');
 }
@@ -64,7 +67,7 @@ try {
   await check(next, 'withdraw');
   control('restart', service);
   for (let attempt = 0; attempt < 30; attempt++) {
-    if (await fetch(origin + '/api/health', { signal: AbortSignal.timeout(1000) }).then(r => r.ok, () => false)) break;
+    if (await probe('health', 1000).then(async r => { await r.body?.cancel(); return r.ok; }, () => false)) break;
     await delay(500);
   }
   update('check-health');
