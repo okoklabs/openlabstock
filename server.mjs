@@ -683,32 +683,6 @@ function isResponseClosedError(error) {
     || /socket hang up|socket is closed|response (?:closed|destroyed)/i.test(String(error?.message ?? ''));
 }
 
-function sendRevalidatedJson(request, response, body) {
-  if (!responseCanWrite(response)) return false;
-  const payload = Buffer.from(JSON.stringify(body));
-  const etag = `"${createHash('sha256').update(payload).digest('hex').slice(0, 16)}"`;
-  const headers = {
-    ...securityHeaders,
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'public, no-cache',
-    ETag: etag,
-  };
-  try {
-    if (request.headers['if-none-match'] === etag) {
-      response.writeHead(304, headers);
-      response.end();
-      return true;
-    }
-    response.writeHead(200, { ...headers, 'Content-Length': payload.length });
-    if (request.method === 'HEAD') { response.end(); return true; }
-    response.end(payload);
-    return true;
-  } catch (error) {
-    if (isResponseClosedError(error)) return false;
-    throw error;
-  }
-}
-
 function publicSettings(settings) {
   const icon = brandIconResource(settings?.brandIcon);
   return {
@@ -1995,7 +1969,7 @@ async function handleApi(request, response, url) {
 
   if (url.pathname === '/api/public-settings' && (request.method === 'GET' || request.method === 'HEAD')) {
     const view = requestStorage.getStore() ?? storage.readView;
-    return sendRevalidatedJson(request, response, {
+    return sendJson(response, 200, {
       settings: publicSettings(view.readSettings() ?? defaultSettings),
       version: appVersion,
       build: currentBuildInfo(),

@@ -91,6 +91,8 @@ curl -fsS --max-time 5 http://127.0.0.1:4388/api/health | node scripts/verify-ru
 
 需要同时锁定组件版本时，调用 `verifyRuntime(health, { tag, commit, mode, packages: { core, contracts } })`，将组件版本取自固定提交的包清单。核对的是运行实例自报的构建信息，不替代归档 SHA-256 核对、隔离环境业务验收或部署回退演练。
 
+部署脚本在 `verifyRuntime` 通过后，复用同一份健康响应，调用同模块的 `await verifyPublicSettings(health, response)`。传入匿名 GET `/api/public-settings` 的原始 Fetch 响应，禁用重定向并设置超时。检查要求 HTTP 200、`Cache-Control: no-store`、应用版本和完整构建信息一致。旧版升级前可记录旧策略；切换到采用此契约的新版后必须通过。不要将公开设置内容或登录信息写入发布记录。
+
 ## 4. 更新和回流规则
 
 1. 发现通用库存 bug：在 OpenLabStock 公共仓库修复，补回归测试，合并并发布。
