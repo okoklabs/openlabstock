@@ -49,6 +49,17 @@ function hashFiles(files, rootDir) {
   return { fingerprint: hash.digest('hex').toUpperCase(), files, entries };
 }
 
+// Only the build itself may replace dist. Never credit checks to a later edit.
+export function assertStableInputs(before, after, { allowBuild = false } = {}) {
+  if (before.fingerprint === after.fingerprint) return;
+  for (const file of new Set([...before.files, ...after.files])) {
+    if (allowBuild && file.startsWith('dist/')) continue;
+    if (before.entries[file] !== after.entries[file]) {
+      throw new Error('Verification input changed during checks: ' + file + '. Rerun verification.');
+    }
+  }
+}
+
 export function verificationState(rootDir) {
   const files = [...new Set(verificationRoots.flatMap((entry) => collect(entry, rootDir, {
     allowMissing: entry === 'dist',

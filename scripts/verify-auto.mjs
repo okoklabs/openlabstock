@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AUTO_VERIFICATION_RECEIPT, gitHead, readAutoVerificationReceipt, repositoryState } from './verification-state.mjs';
+import { AUTO_VERIFICATION_RECEIPT, assertStableInputs, gitHead, readAutoVerificationReceipt, repositoryState } from './verification-state.mjs';
 import { selectVerificationGate } from './verification-gates.mjs';
 import { runPackageScript } from './package-manager.mjs';
 
@@ -52,5 +52,6 @@ const verifyArgs = force ? ['--', '--force'] : refreshAudit ? ['--', '--refresh-
 run(gate, ['run', gate, ...verifyArgs]);
 if (paths.some((entry) => entry.endsWith('.md')) && !['check:docs', 'verify'].includes(gate)) run('check:docs', ['run', 'check:docs']);
 const after = repositoryState(rootDir);
+assertStableInputs(before, after, { allowBuild: gate === 'verify' || gate === 'verify:ui' });
 writeFileSync(path.join(rootDir, AUTO_VERIFICATION_RECEIPT), `${JSON.stringify({ format: 1, version: metadata.version, fingerprint: after.fingerprint, files: after.files.length, entries: after.entries, verifiedAt: new Date().toISOString(), node: process.version, gate, gitHead: gitHead(rootDir) }, null, 2)}\n`, 'utf8');
 console.log(`Automatic verification receipt: ${AUTO_VERIFICATION_RECEIPT}`);
