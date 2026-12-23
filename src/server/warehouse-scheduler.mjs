@@ -24,11 +24,15 @@ export function createWarehouseScheduler({ upload, pull, canRun = () => true, no
   async function run(view, config, epoch) {
     let result;
     let pending = false;
+    let pullInterval = 5_000;
     try {
       let head = view.warehouseSync.head();
       pending = head?.state === 'pending';
       if (!pending) {
         if (now() < pullAt) return;
+        // A blocked queue cannot apply a snapshot. Keep checking connectivity,
+        // but reviewed uploads bypass this pull-only cooldown.
+        if (head?.state === 'conflict') pullInterval = 60_000;
         result = await pull(view, config, () => epoch === generation);
       } else {
         // Only advance after the previous receipt is committed locally. Bound each burst
@@ -55,7 +59,7 @@ export function createWarehouseScheduler({ upload, pull, canRun = () => true, no
     connection = result?.connection ?? result ?? 'attention';
     if (result === 'online') {
       failures = retryAt = 0;
-      pullAt = pending ? 0 : now() + 5_000;
+      pullAt = pending ? 0 : now() + pullInterval;
     } else if (result === 'unauthorized') {
       retryAt = Infinity;
     } else if (connection === 'attention') {

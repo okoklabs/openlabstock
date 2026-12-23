@@ -298,11 +298,31 @@ export function authorizeWarehouseUpload(config, header) {
   }
 }
 
+// One successful, non-initializing revision per read connection. No member
+// names, credentials or inventory data are cached here.
+const idleRevisions = new WeakMap();
+
 export function getWarehouseBaseline(view, config, query) {
   const afterOperation = warehouseBaselineCursor(config, query);
-  return warehouseBaselineEnvelope(config, query, afterOperation,
-    view.warehouseSync.readBaseline(config.deviceId, afterOperation, query.get('initialize') === '1'),
-    { inventoryUnitSync: true });
+  const sync = view.warehouseSync;
+  const initialize = query.get('initialize') === '1';
+  // Sample before the snapshot: an intervening commit may cause one redundant
+  // read, but can never mark a stale snapshot as newer than it is.
+  const version = initialize ? undefined : sync.dataVersion?.();
+  const last = idleRevisions.get(sync);
+  if (Number.isInteger(version) && last?.version === version
+      && last.deviceId === config.deviceId && last.warehouseId === config.warehouseId
+      && last.afterOperation === afterOperation && last.revision === query.get('revision')) {
+    return { ...baselineHeader(config, query, afterOperation, last.revision, true), baseline: null };
+  }
+  const result = warehouseBaselineEnvelope(config, query, afterOperation,
+    sync.readBaseline(config.deviceId, afterOperation, initialize), { inventoryUnitSync: true });
+  if (Number.isInteger(version)) {
+    idleRevisions.set(sync, {
+      version, deviceId: config.deviceId, warehouseId: config.warehouseId, afterOperation, revision: result.revision,
+    });
+  }
+  return result;
 }
 
 export function warehouseBaselineCursor(config, query) {
@@ -324,13 +344,18 @@ function cacheBaseline(config, revision, baseline, bytes) {
   else baselineCache.delete(config);
 }
 
+function baselineHeader(config, query, afterOperation, revision, inventoryUnitSync) {
+  const reviewVersion = query.get('reviewVersion') === '2' ? 2 : 1;
+  const envelope = { version: 1, reviewVersion, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
+  if (typeof inventoryUnitSync === 'boolean') envelope.inventoryUnitSync = inventoryUnitSync;
+  return envelope;
+}
+
 export function warehouseBaselineEnvelope(config, query, afterOperation, baseline, { inventoryUnitSync } = {}) {
   if (!baseline) throw failure(409, '服务器找不到登记机最近一次的同步记录。');
   const encoded = JSON.stringify([1, afterOperation, baseline]);
   const revision = hash(encoded).toString('hex');
-  const reviewVersion = query.get('reviewVersion') === '2' ? 2 : 1;
-  const envelope = { version: 1, reviewVersion, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
-  if (typeof inventoryUnitSync === 'boolean') envelope.inventoryUnitSync = inventoryUnitSync;
+  const envelope = baselineHeader(config, query, afterOperation, revision, inventoryUnitSync);
   if (query.get('initialize') === '1') return { ...envelope, baseline };
   const requested = query.get('revision');
   if (revision === requested) return { ...envelope, baseline: null };
