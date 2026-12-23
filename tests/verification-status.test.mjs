@@ -33,6 +33,20 @@ test('verification status gives the next action for every release stage', () => 
   }), /已在公开 main 且有匹配标签/);
 });
 
+test('missing local tags never imply an unpublished release, even with a local package', () => {
+  for (const localReleaseReady of [false, true]) {
+    for (const evidenceReady of [false, true]) {
+      const summary = releaseStatusConclusion({ ...ready, publicVersion: ready.currentVersion, evidenceReady, localReleaseReady });
+      assert.match(summary, /本地缺少对应标签，不代表该版本未发布/);
+      assert.match(summary, /git fetch --tags.*GitHub Release.*确认远程也未打标签/);
+      assert.doesNotMatch(summary, /先运行 corepack pnpm run release/);
+    }
+    const conflict = releaseStatusConclusion({ ...ready, publicVersion: ready.currentVersion, publicTagExists: true, localReleaseReady });
+    assert.match(conflict, /不要重新打包或移动标签/);
+    assert.doesNotMatch(conflict, /release:tag/);
+  }
+});
+
 test('verification status never recommends release actions with stale evidence or baseline issues', () => {
   assert.match(releaseStatusConclusion({
     ...ready, evidenceReady: false, publicVersion: '2026.9.18-r5', localReleaseReady: true,
