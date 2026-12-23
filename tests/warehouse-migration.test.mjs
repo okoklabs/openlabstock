@@ -68,6 +68,40 @@ test('差异清单只允许原会话翻页，换清单和超时后不能继续�
   assert.throws(() => review.page({ ...request, reviewId: replacement.reviewId }, 'owner-a'), { statusCode: 409 });
 });
 
+test('试算复用原会话，重算后只保留最新结果，不接受过期或非本次的选择', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const review = createPairingReview();
+  const examples = Array.from({ length: 6 }, (_, i) => ({ id: String(i), name: '耗材' + i,
+    quantity: 1, active: 1, unit: '盒', tracking_mode: 'quantity' }));
+  const baseline = { groups: [{ id: 'g', name: '组' }], members: [{ id: 'm', name: '甲', active: 1, group_id: 'g' }],
+    inventory: { materials: examples } };
+  const local = { ...baseline, members: [{ ...baseline.members[0], id: 'local' }] };
+  const rows = table => table === 'transactions' ? examples.map(({ id, name }) => ({
+    id, material_id: id, material_name: name, user_id: 'local', group_id: 'g', group_name: '组',
+    type: 'in', quantity: 1, unit: '盒', occurred_at: '2026-01-01', source_type: 'manual', operation: 'stock',
+  })) : [];
+  const preview = (index = [], pending = false) => review.preview({ examples: [], history: 'different', pending }, 'owner', {
+    index, baseline, sync: { readBaseline: () => local, compareHistory: (ids, visit) => compareHistory(rows, ids, visit) },
+  });
+  const changed = historyEvidence(table => rows(table).slice(0, 1).map(row => ({ ...row, quantity: 4 })), true);
+  assert.equal(preview(changed.historyIndex).mapping, undefined);
+  assert.equal(preview([], true).mapping, undefined);
+  assert.equal(preview(null).mapping, undefined);
+  const request = { planId: preview().mapping.planId, confirmed: ['member:local'] };
+  assert.throws(() => review.estimate(request, 'another'), { statusCode: 409 });
+  assert.throws(() => review.estimate({ ...request, confirmed: ['member:unknown'] }, 'owner'), { statusCode: 400 });
+  const first = review.estimate(request, 'owner');
+  assert.equal(first.included, 6);
+  const page = { reviewId: first.reviewId, page: 2, query: '' };
+  assert.equal(review.page(page, 'owner').examples[0].after, 2);
+  assert.equal(review.estimate({ ...request, confirmed: [] }, 'owner').excluded, 6);
+  assert.throws(() => review.page(page, 'owner'), { statusCode: 409 });
+  const replacement = preview().mapping;
+  assert.throws(() => review.estimate(request, 'owner'), { statusCode: 409 });
+  t.mock.timers.tick(600001);
+  assert.throws(() => review.estimate({ ...request, planId: replacement.planId }, 'owner'), { statusCode: 409 });
+});
+
 test('迁入按 UTF-8 字节数预检，旧服务器只允许小请求', () => {
   const snapshot = { note: '试管' };
   const data = JSON.stringify(snapshot);

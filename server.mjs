@@ -1880,9 +1880,10 @@ async function handleWarehouseSettings(request, response) {
   const input = await readJsonBody(request);
   const { action, code, origin, next, confirmation } = input;
   const sessionToken = parseCookies(request.headers.cookie)[sessionCookieName];
-  if (mode === 'terminal' && action === 'review-page' && !warehouseSyncConfig) {
+  if (mode === 'terminal' && ['review-page', 'review-estimate'].includes(action) && !warehouseSyncConfig) {
     requireCurrentOwner(view);
-    return sendJson(response, 200, pairingReview.page(input, sessionToken), headers);
+    const read = action === 'review-page' ? pairingReview.page : pairingReview.estimate;
+    return sendJson(response, 200, read(input, sessionToken), headers);
   }
   if (action === 'workspace') {
     requireCurrentOwner(view);
@@ -1950,13 +1951,11 @@ async function handleWarehouseSettings(request, response) {
       }, warehouseScheduler.resume);
     }
     if (plan?.mode === 'review') {
-      if (reviewHistory && plan.differences.history === 'different') {
-        plan.differences.ledger = view.warehouseSync.compareHistory(historyIndex);
-      }
       if (migrationAvailable === true && !plan.differences.pending && !migrationReceipt) {
         plan.migrationHint = config.migrationTicket ? 'renew' : 'request';
       }
-      plan.differences = pairingReview.preview(plan.differences, sessionToken);
+      plan.differences = pairingReview.preview(plan.differences, sessionToken, reviewHistory
+        ? { index: historyIndex, baseline, sync: view.warehouseSync } : undefined);
     } else pairingReview.clear();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
       plan, ...(plan && plan.mode !== 'review' ? { confirmation: fingerprint } : {}),

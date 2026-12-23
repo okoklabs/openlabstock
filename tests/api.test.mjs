@@ -1112,6 +1112,12 @@ test('已有本机数据时可测试云端配对码，但初始化会安全拒�
       state: 'ready', same: 0, onlyLocal: 0, onlyRemote: 3, changed: 0, examples: [],
     });
     assert.doesNotMatch(JSON.stringify(reviewed.payload), /historyIndex|采购单|项目 CELL/);
+    assert.equal(reviewed.payload.plan.differences.mapping, undefined);
+    for (const [session, status] of [[operator, 403], [terminalOwner, 409]]) {
+      const estimate = await request(settings, { origin: terminalOrigin, session, method: 'POST',
+        body: { action: 'review-estimate', planId: 'no-plan', confirmed: [] } });
+      assert.equal(estimate.response.status, status);
+    }
     const after = (await request('/api/bootstrap', { origin: terminalOrigin, session: terminalOwner })).payload;
     assert.deepEqual(after.materials.map(({ id }) => id), before.materials.map(({ id }) => id));
     assert.equal(after.transactionTotal, before.transactionTotal);

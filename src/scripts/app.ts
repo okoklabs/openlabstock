@@ -5228,10 +5228,19 @@ type LedgerComparison = { state: 'limit' | 'unavailable' } | {
   state: 'ready'; same: number; changed: number; onlyLocal: number; onlyRemote: number;
   reviewId?: string; examples: LocalLedgerRow[];
 };
+type ReviewPage<T> = { total: number; reviewId?: string; examples: T[] };
+type MappingPreview = ReviewPage<{
+  kind: 'member' | 'material'; name: string; detail: string; remoteName?: string; remoteDetail?: string;
+  reason: string; key?: string;
+}> & { planId: string };
+type StockEstimate = ReviewPage<{
+  name: string; remoteName?: string; before?: number; after?: number; unit?: string; reason?: string; count: number;
+}> & { included: number; excluded: number };
 type PairingDifferences = {
   onlyLocal: number; onlyRemote: number; quantities: number; profiles: number;
   directory: boolean; units: boolean; pending: boolean; history: 'same' | 'different' | 'unverified';
   ledger?: LedgerComparison;
+  mapping?: MappingPreview;
   reviewId?: string;
   examples: { name: string; remoteName?: string; local: string | null; remote: string | null; kind: string }[];
 };
@@ -5279,6 +5288,7 @@ function renderPairingDifferences(container: HTMLElement, diff: PairingDifferenc
         : '未取得完整的服务器核对信息。请分别导出记录核对。';
     }
   }
+  if (diff.mapping) renderMappingPreview(container, diff.mapping);
   const total = diff.onlyLocal + diff.onlyRemote + diff.quantities + diff.profiles;
   renderReviewTable(container, diff, {
     title: `查看 ${total} 项耗材差异`, total, name: '本机和服务器的耗材差异',
@@ -5291,14 +5301,104 @@ function renderPairingDifferences(container: HTMLElement, diff: PairingDifferenc
   });
 }
 
+function renderMappingPreview(container: HTMLElement, plan: MappingPreview) {
+  const details = document.createElement('details');
+  const label = document.createElement('summary');
+  label.textContent = '核对档案并试算库存';
+  const help = document.createElement('p');
+  help.textContent = plan.total
+    ? '只勾选能确定是同一人或同一种耗材的档案。编号一致的档案已自动对应。'
+    : '两端档案编号一致，无需手动选择。';
+  help.textContent += '按核对时的服务器库存试算本机独有登记，不会写入或开启同步。';
+  const chosen = new Set<string>();
+  const run = document.createElement('button');
+  run.type = 'button';
+  run.className = 'button tonal';
+  run.textContent = '试算库存';
+  const icon = document.querySelector<HTMLTemplateElement>('[data-stocktake-count-icon-template]');
+  if (icon) run.prepend(icon.content.cloneNode(true));
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  const output = document.createElement('div');
+  let revision = 0;
+  const describe = (cell: HTMLElement, name: string, detail?: string) => {
+    cell.textContent = name;
+    if (!detail) return;
+    const note = document.createElement('small');
+    note.textContent = detail;
+    cell.append(note);
+  };
+  details.append(label, help);
+  renderReviewTable(details, plan, {
+    inline: true, title: '档案对应', total: plan.total, name: '档案对应', search: '搜索成员或耗材',
+    columns: ['本机', '服务器', '是否对应'],
+    render(row, item) {
+      const kind = item.kind === 'member' ? '成员' : '耗材';
+      describe(row.insertCell(), item.name, kind + ' · ' + item.detail);
+      describe(row.insertCell(), item.remoteName ?? '—', item.remoteDetail);
+      const cell = row.insertCell();
+      const key = item.key;
+      if (!key) { cell.textContent = item.reason; return; }
+      const choice = document.createElement('label');
+      choice.className = 'mapping-check';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = chosen.has(key);
+      input.setAttribute('aria-label', '确认对应' + kind + '：' + item.name);
+      input.onchange = () => {
+        if (input.checked) chosen.add(key);
+        else chosen.delete(key);
+        revision++;
+        output.replaceChildren();
+        status.textContent = `已确认 ${chosen.size} 项。`;
+      };
+      choice.append(input);
+      cell.append(choice);
+    },
+  });
+  run.onclick = async () => {
+    const version = ++revision;
+    run.disabled = true;
+    output.replaceChildren();
+    status.textContent = '正在试算…';
+    try {
+      const estimate = await api<StockEstimate>('/api/warehouse-sync/settings', {
+        method: 'POST', body: JSON.stringify({ action: 'review-estimate', planId: plan.planId, confirmed: [...chosen] }),
+      });
+      if (!details.isConnected || version !== revision) return;
+      status.textContent = `已试算 ${estimate.included} 笔，未计入 ${estimate.excluded} 笔。两端库存均未修改。`;
+      renderReviewTable(output, estimate, {
+        inline: true, title: '试算结果', total: estimate.total, name: '试算结果', search: '搜索试算耗材',
+        columns: ['耗材', '核对时库存', '预计库存'],
+        render(row, item) {
+          describe(row.insertCell(), item.remoteName ?? item.name, `本机 ${item.count} 笔`);
+          const amount = (n?: number) => n === undefined ? '—' : formatNumber(n) + ' ' + item.unit;
+          row.insertCell().textContent = amount(item.before);
+          row.insertCell().textContent = item.reason ?? amount(item.after);
+        },
+      });
+      output.scrollIntoView({ block: 'nearest' });
+    } catch (error) {
+      if (version === revision) status.textContent = (error as Error).message;
+    } finally { run.disabled = false; }
+  };
+  details.append(run, status, output);
+  container.append(details);
+}
+
 function renderReviewTable<T>(container: HTMLElement, diff: { reviewId?: string; examples: T[] }, options: {
   title: string; total: number; name: string; search: string; columns: string[];
+  inline?: boolean;
   render: (row: HTMLTableRowElement, example: T) => void;
 }) {
   if (!diff.examples.length) return;
-  const details = document.createElement('details');
-  const label = document.createElement('summary');
-  label.textContent = options.title;
+  const details = options.inline ? container : document.createElement('details');
+  if (!options.inline) {
+    const label = document.createElement('summary');
+    label.textContent = options.title;
+    details.append(label);
+    container.append(details);
+  }
   const table = document.createElement('table');
   table.setAttribute('aria-label', options.name);
   const head = table.createTHead().insertRow();
@@ -5315,8 +5415,7 @@ function renderReviewTable<T>(container: HTMLElement, diff: { reviewId?: string;
     for (const example of rows) options.render(body.insertRow(), example);
   }
   showRows(diff.examples);
-  details.append(label, table);
-  container.append(details);
+  details.append(table);
   if (!diff.reviewId) return;
   const search = document.createElement('input');
   search.type = 'search';
@@ -5355,7 +5454,10 @@ function renderReviewTable<T>(container: HTMLElement, diff: { reviewId?: string;
   function setRange(count: number) {
     prev.disabled = page === 1;
     next.disabled = page * size >= count;
-    range.textContent = count ? `第 ${page} / ${Math.ceil(count / size)} 页，共 ${count} 项` : '没有匹配的耗材';
+    nav.classList.toggle('single-page', count <= size);
+    range.textContent = count > size ? `第 ${page} / ${Math.ceil(count / size)} 页，共 ${count} 项`
+      : count ? `共 ${count} 项`
+      : options.inline ? '没有匹配的档案' : '没有匹配的耗材';
   }
   setRange(options.total);
   function loadPage(target: number, delay = 0) {

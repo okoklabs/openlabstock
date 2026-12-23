@@ -335,7 +335,7 @@ export function warehouseSyncReader(database) {
       AS ready`).get().ready),
     historyProof: () => historyProof(database),
     historyEvidence: () => historyEvidence(historyReader(database), true),
-    compareHistory: index => compareHistory(historyReader(database), index),
+    compareHistory: (index, onLocal) => compareHistory(historyReader(database), index, onLocal),
     migrationSnapshot: () => migrationSnapshot(database),
     migrationReceipt: () => JSON.parse(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_migration_receipt'").get()?.value ?? 'null'),
     ownerId: () => database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get()?.value,

@@ -25,7 +25,7 @@ export function historyEvidence(readRows, includeIndex = false) {
   return { historyProof: digest.digest('hex'), ...(includeIndex ? { historyIndex: index } : {}) };
 }
 
-export function compareHistory(readRows, index) {
+export function compareHistory(readRows, index, onLocal) {
   if (index === null) return { state: 'limit' };
   if (!Array.isArray(index) || index.length > historyReviewLimit) return { state: 'unavailable' };
   const remaining = new Map();
@@ -48,6 +48,7 @@ export function compareHistory(readRows, index) {
         continue;
       }
       if (remote) changed++;
+      else onLocal?.(table, row);
       examples.push({
         name: row.material_name, occurredAt: row.occurred_at, kind: remote ? 'changed' : 'onlyLocal',
         type: row.event_type ?? row.type, quantity: row.quantity, unit: row.unit ?? '',

@@ -10,6 +10,7 @@
   "exports": {
     "./application/inventory/stocktake": "./src/application/inventory/stocktake.mjs",
     "./application/inventory/quantity-import": "./src/application/inventory/quantity-import.mjs",
+    "./application/inventory/merge-preview": "./src/application/inventory/merge-preview.mjs",
     "./application/inventory/execute-quantity-import": "./src/application/inventory/execute-quantity-import.mjs",
     "./application/inventory/quantity-registration": "./src/application/inventory/quantity-registration.mjs",
     "./application/inventory/stock-correction": "./src/application/inventory/stock-correction.mjs",

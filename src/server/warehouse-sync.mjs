@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { prepareMergePreview } from '../../packages/core/src/application/inventory/merge-preview.mjs';
 import { normalizeInstanceId } from './instance-health.mjs';
 import { normalizeBatch } from './warehouse-terminal.mjs';
 import {
@@ -43,7 +44,7 @@ const failure = (statusCode, message) => Object.assign(new Error(message), { sta
 export const readInventoryUnitSync = (value) => typeof value === 'boolean' ? value : null;
 
 // One short-lived, owner-session-bound preview per local terminal. Retain only
-// the display rows; never keep the pairing code, account directory or ledger.
+// display rows and projected movements, never pairing codes or full records.
 export function createPairingReview() {
   const pageSize = 5;
   let current;
@@ -52,19 +53,36 @@ export function createPairingReview() {
     clearTimeout(expiry);
     current = undefined;
   }
-  function preview(diff, session) {
+  function firstPage(lists, list) {
+    if (list.examples.length <= pageSize) return list;
+    const reviewId = randomUUID();
+    lists.set(reviewId, list.examples);
+    return { ...list, reviewId, examples: list.examples.slice(0, pageSize) };
+  }
+  function preview(diff, session, history) {
     clear();
     const lists = new Map();
-    function firstPage(list) {
-      if (list.examples.length <= pageSize) return list;
-      const reviewId = randomUUID();
-      lists.set(reviewId, list.examples);
-      return { ...list, reviewId, examples: list.examples.slice(0, pageSize) };
+    const result = firstPage(lists, diff);
+    let plan;
+    if (history && diff.history === 'different') {
+      const lines = [];
+      const ledger = history.sync.compareHistory(history.index, (table, row) => {
+        const { material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at } = row;
+        lines.push({ material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at,
+          manual: table === 'transactions' && row.source_type === 'manual' && row.operation === 'stock'
+            && !row.inventory_unit_id && !row.correction_of_id });
+      });
+      result.ledger = ledger;
+      if (ledger.state === 'ready' && !ledger.changed && !diff.pending && lines.length) {
+        plan = prepareMergePreview(history.sync.readBaseline('', ''), history.baseline, lines);
+      }
     }
-    const result = firstPage(diff);
-    if (diff.ledger?.state === 'ready') result.ledger = firstPage(diff.ledger);
-    if (lists.size) {
-      current = { lists, session: hash(session) };
+    if (result.ledger?.state === 'ready') result.ledger = firstPage(lists, result.ledger);
+    if (plan) {
+      result.mapping = firstPage(lists, { examples: plan.examples, total: plan.examples.length, planId: randomUUID() });
+    }
+    if (lists.size || plan) {
+      current = { lists, session: hash(session), planId: result.mapping?.planId, estimate: plan?.estimate };
       expiry = setTimeout(clear, 600000);
       expiry.unref();
     }
@@ -84,7 +102,17 @@ export function createPairingReview() {
     if (page > Math.max(1, Math.ceil(rows.length / pageSize))) throw failure(400, '页码超出核对清单范围。');
     return { total: rows.length, examples: rows.slice((page - 1) * pageSize, page * pageSize) };
   }
-  return { preview, page, clear };
+  function estimate({ planId, confirmed }, session) {
+    if (!current?.estimate || current.planId !== planId || !current.session.equals(hash(session))) {
+      throw failure(409, '本次试算已失效，请重新测试连接并核对历史流水。');
+    }
+    const result = current.estimate(confirmed);
+    current.lists.delete(current.lastEstimate);
+    const preview = firstPage(current.lists, { ...result, total: result.examples.length });
+    current.lastEstimate = preview.reviewId;
+    return preview;
+  }
+  return { preview, page, estimate, clear };
 }
 
 export function readWarehouseSyncConfig(environment) {

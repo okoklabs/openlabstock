@@ -501,7 +501,11 @@ test('完整核对清单支持跨页搜索，服务器离线后仍能核对', { 
       const { material } = await post(page.request, terminal.url, 'materials', { name: '本机耗材' + i, category: '测试', unit: '盒' });
       await post(page.request, terminal.url, 'transactions', { materialId: material.id, type: 'in', quantity: i, counterparty: '本机测试' });
     }
-    const { material } = await post(request, center.url, 'materials', { name: '吸头 ABC', category: '测试', unit: '盒' });
+    for (const [client, url] of [[request, center.url], [page.request, terminal.url]]) {
+      expect((await client.patch(url + '/api/profile', { data: { name: '陈同学' } })).ok()).toBeTruthy();
+    }
+    await post(request, center.url, 'materials', { name: '吸头 ABC', category: '测试', unit: '盒' });
+    const { material } = await post(request, center.url, 'materials', { name: '本机耗材6', category: '测试', unit: '盒' });
     await post(request, center.url, 'transactions', { materialId: material.id, type: 'in', quantity: 7, counterparty: '服务端私有备注' });
     const { code } = await post(request, center.url, 'warehouse-sync/settings', { action: 'pairing-code', origin: center.url });
     await page.goto(terminal.url);
@@ -513,11 +517,43 @@ test('完整核对清单支持跨页搜索，服务器离线后仍能核对', { 
     await expect(panel).toContainText('仅本机 6 笔，仅服务器 1 笔');
     await expect(panel).not.toContainText('服务端私有备注');
     await expect(panel.getByRole('button', { name: '开启同步' })).toHaveCount(0);
-    for (const [client, url, total] of [[request, center.url, 1], [page.request, terminal.url, 6]]) {
-      expect((await (await client.get(url + '/api/bootstrap')).json()).transactionTotal).toBe(total);
-    }
+    const snapshot = async (client, url) => {
+      const { materials, transactionTotal } = await (await client.get(url + '/api/bootstrap')).json();
+      return [transactionTotal, materials.find(item => item.name === '本机耗材6').quantity];
+    };
+    const mapping = panel.getByText('核对档案并试算库存');
+    await mapping.click();
+    const person = panel.getByRole('checkbox', { name: '确认对应成员：陈同学' });
+    await person.press('Space');
+    await expect(person).toBeChecked();
+    const navigation = panel.getByRole('navigation', { name: '档案对应分页' });
+    await navigation.getByRole('button', { name: '下一页' }).click();
+    await expect(navigation).toContainText('第 2 / 2 页');
+    const find = panel.getByRole('searchbox', { name: '搜索成员或耗材' });
+    await find.fill('耗材6');
+    await expect(navigation).toContainText('共 1 项');
+    const match = panel.getByRole('checkbox', { name: '确认对应耗材：本机耗材6' });
+    await match.check();
+    const run = panel.getByRole('button', { name: '试算库存' });
+    await run.click();
+    const result = panel.getByRole('table', { name: '试算结果' });
+    await expect(panel).toContainText('已试算 1 笔，未计入 5 笔');
+    await panel.getByRole('searchbox', { name: '搜索试算耗材' }).fill('耗材6');
+    await expect(result.locator('tbody td')).toHaveText(['本机耗材6本机 1 笔', '7 盒', '13 盒']);
+    await result.scrollIntoViewIfNeeded();
+    await panel.locator('.warehouse-sync-modal').screenshot({ path: testInfo.outputPath('estimate.png') });
+    expect(await snapshot(request, center.url)).toEqual([1, 7]);
+    expect(await snapshot(page.request, terminal.url)).toEqual([6, 6]);
     await center.stop();
     stopped = true;
+    await find.clear();
+    await expect(person).toBeChecked();
+    await person.uncheck();
+    await expect(result).toHaveCount(0);
+    await run.click();
+    await expect(panel).toContainText('已试算 0 笔，未计入 6 笔');
+    expect(await snapshot(page.request, terminal.url)).toEqual([6, 6]);
+    await mapping.click();
     const toggle = panel.getByText('查看本机 6 笔差异记录');
     await toggle.click();
     const localRows = panel.getByRole('table', { name: '本机差异记录' }).locator('tbody tr');
@@ -532,12 +568,12 @@ test('完整核对清单支持跨页搜索，服务器离线后仍能核对', { 
     expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
     await panel.locator('.warehouse-sync-modal').screenshot({ path: testInfo.outputPath('ledger-review.png') });
     await toggle.click();
-    await panel.getByText('查看 7 项耗材差异').click();
+    await panel.getByText('查看 8 项耗材差异').click();
     const rows = panel.locator('[data-sync-review] details[open] tbody tr');
     await expect(rows).toHaveCount(5);
     await panel.getByRole('button', { name: '下一页' }).click();
-    await expect(rows).toHaveCount(2);
-    await expect(rows.last()).toContainText('吸头 ABC');
+    await expect(rows).toHaveCount(3);
+    await expect(rows.filter({ hasText: '吸头 ABC' })).toHaveCount(1);
     await panel.locator('.warehouse-sync-modal').screenshot({ path: testInfo.outputPath('review.png') });
     const search = panel.getByRole('searchbox', { name: '搜索差异耗材' });
     await search.fill('abc');
