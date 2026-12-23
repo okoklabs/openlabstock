@@ -8,9 +8,13 @@ import { freePort } from './test-http-port.mjs';
 import { compareReleaseVersions, releaseArtifactNames } from './release-version.mjs';
 import { startPackagedServer, stopChild, waitForHealth } from './packaged-server.mjs';
 import { verifyRuntime } from './verify-runtime.mjs';
+import { readReleasePin } from './release-manifest.mjs';
 
 const args = process.argv.slice(2);
-if (args.length !== 6) throw new Error('Expected OLD_TAG OLD_COMMIT OLD_SHA256 NEW_TAG NEW_COMMIT NEW_SHA256');
+const manifests = args[0] === '--manifests';
+if (args.length !== (manifests ? 3 : 6)) {
+  throw new Error('Expected --manifests OLD_FILE NEW_FILE or OLD_TAG OLD_COMMIT OLD_SHA256 NEW_TAG NEW_COMMIT NEW_SHA256');
+}
 function pin(tag, commit, digest) {
   const names = releaseArtifactNames(tag);
   if (!names || names.releaseTag !== tag || !/^[a-f0-9]{40}$/.test(commit) || !/^[a-f0-9]{64}$/i.test(digest)) {
@@ -18,8 +22,9 @@ function pin(tag, commit, digest) {
   }
   return { tag, commit, digest: digest.toLowerCase(), name: names.archiveName, mode: 'self-hosted' };
 }
-const previous = pin(...args.slice(0, 3));
-const next = pin(...args.slice(3));
+const [previous, next] = manifests
+  ? args.slice(1).map(file => ({ ...readReleasePin(file), mode: 'self-hosted' }))
+  : [pin(...args.slice(0, 3)), pin(...args.slice(3))];
 assert.equal(compareReleaseVersions(previous.tag, next.tag), -1, 'Expected an older release first');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 

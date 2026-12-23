@@ -89,6 +89,8 @@ curl -fsS --max-time 5 http://127.0.0.1:4388/api/health | node scripts/verify-ru
 
 脚本从标准输入读取 JSON，不自行连接实例。通过时只打印标签、提交和模式；响应无效、已过期、版本或完整提交不匹配、组件版本缺失、身份与存储组合错误时退出码非零。没有嵌入提交号的本地构建不能通过精确核验。托管组合传入 `hosted`，不能声明本机登记终端或本地备份恢复能力。
 
+若维护端有对应的本地 Git 标签及可信发行清单，可将上例的标签和提交替换成 `--manifest OpenLabStock-production-20261223-r10.manifest.txt`，模式仍须独立指定。该方式和[升级演练](./ENGINEERING_WORKFLOW.md)共用清单校验；健康响应只能证明实例自报的版本与提交，不能替代归档文件校验。
+
 需要同时锁定组件版本时，调用 `verifyRuntime(health, { tag, commit, mode, packages: { core, contracts } })`，将组件版本取自固定提交的包清单。核对的是运行实例自报的构建信息，不替代归档 SHA-256 核对、隔离环境业务验收或部署回退演练。
 
 部署脚本在 `verifyRuntime` 通过后，复用同一份健康响应，调用同模块的 `await verifyPublicSettings(health, response)`。传入匿名 GET `/api/public-settings` 的原始 Fetch 响应，禁用重定向并设置超时。检查要求 HTTP 200、`Cache-Control: no-store`、应用版本和完整构建信息一致。旧版升级前可记录旧策略；切换到采用此契约的新版后必须通过。不要将公开设置内容或登录信息写入发布记录。

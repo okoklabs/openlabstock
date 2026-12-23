@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { verifyDownloads } from '../scripts/verify-release-downloads.mjs';
+import { readReleasePin } from '../scripts/release-manifest.mjs';
 
 const build = { version: '2026.1.1-r1', commit: 'a'.repeat(40), source: 'B'.repeat(64) };
 const hash = text => createHash('sha256').update(text).digest('hex');
@@ -23,6 +28,31 @@ function assets() {
     [installer + '.sha256']: hash('setup') + '  ' + installer + '\n',
   };
 }
+
+test('deployment pins require a matching local tag, package version, manifest name and commit', t => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'ols-manifest-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ version: build.version }));
+  git('add', 'package.json');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+  const commit = git('rev-parse', 'HEAD');
+  const read = (contents, name = manifest) => {
+    const file = path.join(cwd, name);
+    writeFileSync(file, contents);
+    return readReleasePin(file, cwd);
+  };
+  const valid = assets()[manifest].replace(build.commit, commit);
+  assert.throws(() => read(valid), /rev-parse|tag/);
+  git('tag', tag);
+  assert.deepEqual(read(valid), { tag, commit, digest: hash('server'), name: archive });
+  assert.throws(() => read(valid, 'another.manifest.txt'), /matching versioned/);
+  assert.throws(() => read(assets()[manifest]), /Manifest/);
+  assert.throws(() => read(valid.replace(build.source, 'invalid')), /fingerprint/);
+  assert.throws(() => read(valid.replace('entries:', 'entries: 1\nentries:')), /Manifest/);
+  assert.throws(() => read(valid.replace(build.version, '2026.01.01-r1')), /package version/);
+});
 
 function check(files, expected = build) {
   return verifyDownloads(expected, async url => {
