@@ -534,7 +534,9 @@ test('已有库存原地迁入空服务器，确认前不写入', { tag: '@flow-
     const panel = await openWarehouseSync(page, testInfo);
     await panel.getByRole('button', { name: '生成迁入码' }).click();
     await page.locator('[data-confirm-submit]').click();
-    const field = panel.getByLabel('配对码');
+    const field = panel.getByLabel('迁入码');
+    await expect(panel.getByRole('button', { name: '复制迁入码' })).toBeVisible();
+    await expect(panel.getByRole('button', { name: '复制配对码' })).toHaveCount(0);
     await expect(field).toHaveValue(/^OLS1\./);
     const code = await field.inputValue();
     await login(page.request, terminal.url, 'warehouse-admin');

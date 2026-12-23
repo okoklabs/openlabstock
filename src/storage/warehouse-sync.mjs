@@ -1,22 +1,17 @@
 // The wire schema carries current inventory and directory data only.
 import { createHash, randomBytes } from 'node:crypto';
 import { hashPassword } from '../../password.mjs';
-import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { checkMigrationBalances } from '../../packages/core/src/domain/inventory/migration.mjs';
+import { inventoryTables, ledgerColumns } from '../../packages/contracts/src/warehouse/migration.mjs';
 import { diffBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
 import { operationLines } from '../../packages/contracts/src/warehouse/sync.mjs';
-const inventoryTables = [
-  ['materials', 'id,name,category,quantity,safety_stock,expiry_warning_days,unit,spec,tracking_mode,position_code_help,usage_context_help,active,updated_at', 'id'],
-  ['inventory_statuses', 'id,material_id,code,name,usable,terminal,active,sort_order', 'id'],
-  ['inventory_units', 'id,material_id,unit_type,label,position_code,capacity,expiry_date,note,active,created_at,updated_at', 'id'],
-  ['inventory_unit_balances', 'inventory_unit_id,status_id,access_scope,owner_user_id,position_code,quantity', 'inventory_unit_id,status_id,access_scope,owner_user_id,position_code'],
-];
 
 // Proof of a common backup, not a substitute for matching the live inventory.
 function historyProof(database) {
   const digest = createHash('sha256');
   for (const table of ['transactions', 'inventory_events']) {
     digest.update(table);
-    for (const row of database.prepare(`SELECT * FROM ${table} ORDER BY id`).iterate()) {
+    for (const row of database.prepare(`SELECT ${ledgerColumns[table]} FROM ${table} ORDER BY id`).iterate()) {
       digest.update(JSON.stringify(row));
     }
   }
@@ -241,37 +236,15 @@ export function pairingDifferences(local, remote, history) {
   return result;
 }
 
-const ledgerTables = ['transactions', 'inventory_events'];
+const ledgerTables = Object.keys(ledgerColumns);
 const migrationError = message => Object.assign(new Error(message), { statusCode: 409 });
 
 function migrationSnapshot(database) {
   const baseline = readWarehouseBaseline(database, '', '', true);
   const history = Object.fromEntries(ledgerTables.map(table =>
-    [table, database.prepare(`SELECT * FROM ${table} ORDER BY id`).all()]));
+    [table, database.prepare(`SELECT ${ledgerColumns[table]} FROM ${table} ORDER BY id`).all()]));
   const digest = createHash('sha256').update(JSON.stringify([baseline, history])).digest('hex');
   return { baseline, history, digest };
-}
-
-function checkMigrationBalances({ inventory }, history) {
-  const totals = new Map();
-  const units = new Map(inventory.inventory_units.map(unit => [unit.id, unit.material_id]));
-  const statuses = new Map(inventory.inventory_statuses.map(status => [status.id, status.material_id]));
-  const unitTotals = new Map();
-  const add = (map, id, delta) => {
-    const sum = addQuantity(map.get(id) ?? 0, delta);
-    if (sum === null) throw migrationError('迁入数量无法精确核对。');
-    map.set(id, sum);
-  };
-  for (const row of history.transactions) add(totals, row.material_id, row.type === 'in' ? row.quantity : -row.quantity);
-  for (const row of inventory.inventory_unit_balances) {
-    const id = units.get(row.inventory_unit_id);
-    if (!id || statuses.get(row.status_id) !== id) throw migrationError('库存单元和状态不匹配。');
-    add(unitTotals, id, row.quantity);
-  }
-  for (const item of inventory.materials) {
-    const balance = item.tracking_mode === 'quantity' ? totals : unitTotals;
-    if (item.quantity !== (balance.get(item.id) ?? 0)) throw migrationError('库存与流水或库存单元余额不一致，未迁入。');
-  }
 }
 
 function installMigration(database, snapshot, ownerId) {
@@ -284,7 +257,7 @@ function installMigration(database, snapshot, ownerId) {
   }
   applyWarehouseBaseline(database, baseline, { initializingOwner: ownerId });
   for (const table of ledgerTables) {
-    const fields = database.prepare(`PRAGMA table_info(${table})`).all().map(field => field.name);
+    const fields = ledgerColumns[table].split(',');
     const insert = database.prepare(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`);
     for (const row of history[table]) insert.run(...fields.map(field => row[field]));
   }

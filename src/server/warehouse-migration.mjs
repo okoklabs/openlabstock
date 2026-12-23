@@ -1,12 +1,25 @@
 import { promisify } from 'node:util';
 import { gzip, gunzip } from 'node:zlib';
-import { warehouseMigrationPath } from './warehouse-sync.mjs';
+import { createHash } from 'node:crypto';
+import { warehouseMigrationPath, validSetupBaseline } from './warehouse-sync.mjs';
+import { hasMigrationFields } from '../../packages/contracts/src/warehouse/migration.mjs';
+import { checkMigrationBalances } from '../../packages/core/src/domain/inventory/migration.mjs';
 
 const compress = promisify(gzip);
 const decompress = promisify(gunzip);
 const error = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 export const migrationMaxBytes = 32 * 1024 * 1024;
 export const migrationEncoding = 'gzip';
+
+export function validateMigration(snapshot) {
+  if (!hasMigrationFields(snapshot) || !validSetupBaseline(snapshot.baseline)
+    || !snapshot.baseline.members.length || snapshot.baseline.groups.filter(row => row.is_default === 1).length !== 1
+    || createHash('sha256').update(JSON.stringify([snapshot.baseline, snapshot.history])).digest('hex') !== snapshot.digest) {
+    throw error(400, '迁入数据不完整或含有不支持的字段。');
+  }
+  checkMigrationBalances(snapshot.baseline, snapshot.history);
+  return snapshot;
+}
 
 export function serializeMigration(snapshot, encoding, legacyLimit) {
   const data = JSON.stringify(snapshot);
@@ -46,6 +59,8 @@ export async function sendMigration(config, data, encoding, digest) {
   }).catch(() => null);
   if (response && !response.ok) {
     await response.body?.cancel();
+    if (response.status === 404) throw error(409, '服务器未启用首次迁入。请联系服务器管理员，本机库存已保留。');
+    if ([401, 403].includes(response.status)) throw error(409, '迁入授权无效，请在服务器重新生成迁入码。');
     if (response.status === 413) throw error(413, '迁入数据超出服务器接收限制，请检查服务器和反向代理的上传限制。');
     if (response.status === 409) throw error(409, '迁入授权或库存校验未通过，请重新核对两端数据与迁入码。');
   }

@@ -169,6 +169,7 @@ const required = [
   'src/server/portable-workspace.mjs', 'src/server/portable-backup.mjs', 'src/components/FirstLedger.astro',
   'src/server/windows-update.mjs', 'scripts/release-version.mjs', 'src/server/backup-copy.mjs',
   'src/server/warehouse-sync.mjs', 'src/server/warehouse-migration.mjs',
+  'packages/contracts/src/warehouse/migration.mjs', 'packages/core/src/domain/inventory/migration.mjs',
   'src/storage/warehouse-sync.mjs', 'src/storage/warehouse-catalog.mjs',
   'scripts/instance-agent.mjs', 'scripts/instance-registry.mjs', 'scripts/reset-owner-password.mjs', 'package.json', 'packages/contracts/package.json', 'packages/core/package.json', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
   'README.md', 'DEPLOYMENT.md', 'AGENTS.md',

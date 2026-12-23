@@ -12,8 +12,8 @@ import { openStorage, validateBackupDatabase } from './storage.mjs';
 import { createSqliteMutations, quantityRepository } from './src/server/sqlite-mutations.mjs';
 import { fineAuthConfiguration, loadSupabaseContext, openHostedRuntime } from './src/server/composition/runtime.mjs';
 import { hashPassword, verifyPassword } from './password.mjs';
-import { warehouseMigrationPath, validSetupBaseline, createPairingReview } from './src/server/warehouse-sync.mjs';
-import { serializeMigration, decodeMigration, sendMigration, migrationMaxBytes, migrationEncoding } from './src/server/warehouse-migration.mjs';
+import { warehouseMigrationPath, createPairingReview } from './src/server/warehouse-sync.mjs';
+import { serializeMigration, decodeMigration, validateMigration, sendMigration, migrationMaxBytes, migrationEncoding } from './src/server/warehouse-migration.mjs';
 import { brandIconResource, brandIconUrl, isBrandIconUrl, normalizeBrandIcon } from './src/server/brand-icon.mjs';
 import { createLoginProtection, loginAccountAttemptKey } from './src/server/login-attempts.mjs';
 import { executeQuantityImport } from './packages/core/src/application/inventory/execute-quantity-import.mjs';
@@ -1807,23 +1807,22 @@ async function backupForSync() {
   validateBackupDatabase(file);
 }
 
+async function readMigration(request) {
+  const encoding = request.headers['content-encoding'];
+  if (encoding && encoding !== migrationEncoding && encoding !== 'identity') {
+    throw Object.assign(new Error('不支持此迁入格式。'), { statusCode: 415 });
+  }
+  return validateMigration(encoding === migrationEncoding
+    ? await decodeMigration(await readBinaryBody(request, migrationMaxBytes))
+    : await readJsonBody(request));
+}
+
 async function receiveMigration(request, response) {
   authorizeWarehouseUpload(warehouseSyncConfig, request.headers.authorization);
   if (!acceptsMigration(request, storage.readView.warehouseSync)) {
     return sendJson(response, 409, { error: '迁入授权已失效或服务器已有数据。' });
   }
-  const encoding = request.headers['content-encoding'];
-  if (encoding && encoding !== migrationEncoding && encoding !== 'identity') {
-    return sendJson(response, 415, { error: '不支持此迁入格式。' });
-  }
-  const snapshot = encoding === migrationEncoding
-    ? await decodeMigration(await readBinaryBody(request, migrationMaxBytes))
-    : await readJsonBody(request);
-  if (!snapshot?.baseline?.inventory || !validSetupBaseline(snapshot.baseline)
-    || !Array.isArray(snapshot.history?.transactions) || !Array.isArray(snapshot.history?.inventory_events)
-    || createHash('sha256').update(JSON.stringify([snapshot.baseline, snapshot.history])).digest('hex') !== snapshot.digest) {
-    return sendJson(response, 400, { error: '迁入数据不完整。' });
-  }
+  const snapshot = await readMigration(request);
   const check = sync => {
     if (!acceptsMigration(request, sync)) throw Object.assign(new Error('请重新核对迁入授权。'), { statusCode: 409 });
   };
@@ -3364,6 +3363,25 @@ const server = createServer(async (request, response) => {
       // Do not read SQLite settings or tenant details before sign-in.
       return sendJson(response, 200, { version: appVersion, settings: publicSettings(defaultSettings), build: hostedBuild });
     }
+    const supportsHostedMigration = Boolean(hostTeamSlug) && typeof sharedPostgresRuntime?.authorizeWarehouseMigration === 'function';
+    if (sharedPostgresRuntime && url.pathname === warehouseMigrationPath) {
+      if (!supportsHostedMigration) {
+        return sendJson(response, 404, { error: '当前服务器未启用首次迁入。' });
+      }
+      if (request.method !== 'POST') return sendJson(response, 405, { error: '请求方式不支持。' }, { Allow: 'POST' });
+      if (url.search || hasSharedSelector(request, url, 'slug') || hasSharedSelector(request, url, 'id')) {
+        return sendJson(response, 400, { error: '迁入请求不能指定团队。' });
+      }
+      const authorization = request.headers.authorization;
+      const ticket = request.headers['x-migration-ticket'];
+      if (!authorization || !ticket) return sendJson(response, 401, { error: '请提供登记机凭证和迁入授权。' });
+      const grant = await sharedPostgresRuntime.authorizeWarehouseMigration({ teamSlug: hostTeamSlug, authorization, ticket });
+      if (typeof grant?.commit !== 'function') return sendJson(response, 403, { error: '迁入授权无效。' });
+      const snapshot = await readMigration(request);
+      const receipt = await grant.commit(snapshot);
+      if (receipt?.digest !== snapshot.digest) return sendJson(response, 409, { error: '未确认迁入结果，请重新核对。' });
+      return sendJson(response, 200, { digest: receipt.digest }, { 'Cache-Control': 'no-store' });
+    }
     if (hostTeamSlug && [warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath].includes(url.pathname)) {
       if (!sharedPostgresRuntime?.handleWarehouseDevice) return sendJson(response, 404, { error: '仓库补传未启用。' });
       const method = url.pathname === warehouseSyncBaselinePath ? 'GET' : 'POST';
@@ -3380,6 +3398,10 @@ const server = createServer(async (request, response) => {
       if (mutatesSharedState && !allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
       const body = mutatesSharedState ? await readJsonBody(request) : {};
       const sharedUrl = mappedSharedPath ? new URL(`${mappedSharedPath}${url.search}`, url) : url;
+      const migrationUnavailable = sharedUrl.pathname === '/api/shared/warehouse-sync/settings' && !supportsHostedMigration;
+      if (migrationUnavailable && body?.action === 'migration-code') {
+        return sendJson(response, 404, { error: '当前服务器未启用首次迁入。' });
+      }
       const hasTeamId = hasSharedSelector(authRequest, sharedUrl, 'id');
       const hasTeamSlug = hasSharedSelector(authRequest, sharedUrl, 'slug');
       if (hasTeamId && hasTeamSlug) return sendJson(response, 400, { error: '团队标识只能使用一种格式' });
@@ -3399,6 +3421,9 @@ const server = createServer(async (request, response) => {
         result = await sharedPostgresRuntime.handle(routedRequest, {
           teamId: sharedPostgresRuntime.resolveTeamId(routedRequest, sharedUrl), body, trustProxy, authMode: bootstrapAuthMode,
         });
+      }
+      if (migrationUnavailable && result.body?.canMigrate) {
+        return sendJson(response, result.status, { ...result.body, canMigrate: false }, result.headers);
       }
       if (sharedUrl.pathname === '/api/shared/bootstrap' && result.status === 200 && request.method === 'GET') {
         const build = withBuildCapabilities(hostedBuild, { warehouseSync: result.body.warehouseSettings === 'receiver' });

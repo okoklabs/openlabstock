@@ -5350,8 +5350,8 @@ function ensureWarehouseSyncModal() {
         <span class="field-hint" data-last-contact></span>
       </div>
       <div class="field" data-sync-code-field hidden>
-        <label for="warehouse-pairing-code">配对码</label>
-        <input id="warehouse-pairing-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴服务器生成的配对码" />
+        <label for="warehouse-pairing-code">配对码或迁入码</label>
+        <input id="warehouse-pairing-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="粘贴服务器生成的代码" />
         <span class="field-hint" data-sync-code-hint></span>
       </div>
       <p class="field-hint warehouse-settings-status" role="status" data-sync-status></p>
@@ -5478,7 +5478,7 @@ function ensureWarehouseSyncModal() {
       if (config.mode === 'receiver') {
         code.type = 'text';
         heading.textContent = '连接仓库登记机';
-        intro.textContent = config.canMigrate ? '服务器暂无库存。已有本机库存可使用迁入码。' : '配对码仅供对应的仓库电脑使用。';
+        intro.textContent = config.canMigrate ? '仓库电脑已有库存？用迁入码把库存和流水转到这台空服务器。新电脑用配对码。' : '配对码仅供对应的仓库电脑使用。';
         status.textContent = config.configured ? '配对码已生成。请在仓库电脑确认连接结果。' : '尚未生成配对码。';
         showScope(config.inventoryUnitSync);
         const device = config.device;
@@ -5514,25 +5514,26 @@ function ensureWarehouseSyncModal() {
           code.readOnly = true;
           code.value = result.code;
           codeField.hidden = false;
-          hint.textContent = migration ? '迁入授权 10 分钟内有效。此码也含长期配对凭证，请勿转发。' : '配对码仅供这一台仓库登记机使用，请勿转发。';
-          if (!$('[data-copy-pairing-code]', actions)) {
-            const copy = addAction('复制配对码', false, async () => {
-              if (navigator.clipboard) {
-                try {
-                  await navigator.clipboard.writeText(code.value);
-                  if (request !== generation) return;
-                  status.textContent = '配对码已复制。';
-                  return;
-                } catch { /* Selection is available when clipboard access is blocked. */ }
-              }
-              if (request !== generation) return;
-              code.focus();
-              code.select();
-              status.textContent = '已选中配对码，按 Ctrl+C 复制。';
-            });
-            copy.dataset.copyPairingCode = '';
-          }
-          status.textContent = migration ? '迁入码已生成，等待本机确认。' : '配对码已生成，等待仓库电脑连接。';
+          const kind = migration ? '迁入码' : '配对码';
+          $('label', codeField)!.textContent = kind;
+          hint.textContent = migration ? '10 分钟内在仓库电脑粘贴并确认。重新生成任一种码会取消本次迁入授权。此码含长期配对凭证，请勿转发。' : '配对码仅供这一台仓库登记机使用，请勿转发。';
+          $('[data-copy-pairing-code]', actions)?.remove();
+          const copy = addAction('复制' + kind, false, async () => {
+            if (navigator.clipboard) {
+              try {
+                await navigator.clipboard.writeText(code.value);
+                if (request !== generation) return;
+                status.textContent = kind + '已复制。';
+                return;
+              } catch { /* Selection is available when clipboard access is blocked. */ }
+            }
+            if (request !== generation) return;
+            code.focus();
+            code.select();
+            status.textContent = '已选中' + kind + '，按 Ctrl+C 复制。';
+          });
+          copy.dataset.copyPairingCode = '';
+          status.textContent = migration ? '迁入码已生成，等待仓库电脑确认。' : '配对码已生成，等待仓库电脑连接。';
           code.focus();
           code.select();
         };
@@ -5631,8 +5632,9 @@ function ensureWarehouseSyncModal() {
         } else if (config.workspace?.active === 'connected' && !config.canInitialize) {
           explanation.textContent = '此处已有登记数据，不能直接用服务器数据覆盖。请先备份，也可以切回本机数据。';
         } else {
-          explanation.textContent = (config.canInitialize ? '' : '这台电脑已有本机数据。') +
-            '先核对服务器地址和库存。测试连接不会修改数据。';
+          explanation.textContent = (config.canInitialize ? '用配对码从服务器获取库存和成员。' :
+            '这台电脑已有本机数据。转到空服务器用迁入码，两端是同一份库存用配对码。') +
+            '测试连接不会修改数据。';
         }
         code.type = 'password';
         code.readOnly = false;
@@ -5642,7 +5644,7 @@ function ensureWarehouseSyncModal() {
         const pairingCode = code.value.trim();
         clearPreview();
         const version = previewVersion;
-        if (!pairingCode) { code.focus(); throw new Error('请先粘贴配对码。'); }
+        if (!pairingCode) { code.focus(); throw new Error('请先粘贴配对码或迁入码。'); }
         status.textContent = '正在核对库存…';
         const result = await api<{ origin: string; materials: number; members: number; inventoryUnitSync?: boolean | null;
           plan?: { mode: 'download' | 'resume' | 'review' | 'adopt' | 'migrate'; localMaterials: number;

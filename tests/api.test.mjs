@@ -179,6 +179,14 @@ test('团队工作台在登录前后使用同一托管配置，只为授权接�
   });
   const origin = `http://127.0.0.1:${await freePort()}`;
   instance = await startServer(origin, dir, {}, ['--import', './tests/fixtures/profile-runtime.mjs']);
+  assert.equal((await request('/api/warehouse-sync/migrate', { origin, method: 'POST', body: {} })).response.status, 404);
+  for (const path of ['/api/warehouse-sync/settings', '/api/shared/warehouse-sync/settings']) {
+    const options = { origin, requestHeaders: { 'x-test-role': 'receiver' } };
+    assert.equal((await request(path, options)).payload.canMigrate, false);
+    const issue = action => request(path, { ...options, method: 'POST', body: { action } });
+    assert.equal((await issue('migration-code')).response.status, 404);
+    assert.equal((await issue('pairing-code')).payload.code, 'pairing-code');
+  }
   const health = await request('/api/health', { origin });
   const settings = await request('/api/public-settings', { origin });
   assert.equal(settings.response.status, 200);
@@ -197,6 +205,53 @@ test('团队工作台在登录前后使用同一托管配置，只为授权接�
     assert.equal(payload.build.capabilities.warehouseSync, role === 'receiver');
     assert.equal(payload.warehouseSettings, role === 'receiver' ? 'receiver' : undefined);
   }
+});
+
+test('托管迁入先授权后读包，拒绝指定团队、非业务字段和错误回执', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-profile-migration-'));
+  const origin = 'http://127.0.0.1:' + await freePort();
+  const instance = await startServer(origin, dir, { TEST_HOSTED_MIGRATION: '1' }, ['--import', './tests/fixtures/profile-runtime.mjs']);
+  t.after(async () => {
+    await stopServer(instance);
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const settings = '/api/warehouse-sync/settings';
+  const options = { origin, requestHeaders: { 'x-test-role': 'receiver' } };
+  assert.equal((await request(settings, options)).payload.canMigrate, true);
+  const issue = role => request(settings, { origin, requestHeaders: { 'x-test-role': role },
+    method: 'POST', body: { action: 'migration-code' } });
+  assert.equal((await issue('member')).response.status, 403);
+  assert.equal((await issue('receiver')).payload.code, 'migration-code');
+  const group = randomUUID();
+  const baseline = {
+    groups: [{ id: group, name: 'group', is_default: 1 }],
+    members: [{ id: randomUUID(), name: 'user', group_id: group, active: 1, username: 'operator' }],
+    inventory: { materials: [], inventory_units: [], inventory_statuses: [], inventory_unit_balances: [] },
+  };
+  const history = { transactions: [], inventory_events: [] };
+  const pack = () => ({ baseline, history,
+    digest: createHash('sha256').update(JSON.stringify([baseline, history])).digest('hex') });
+  const pathName = '/api/warehouse-sync/migrate';
+  const headers = { Authorization: 'Bearer fixture', 'X-Migration-Ticket': 'fixture' };
+  const post = (body, extra = {}, suffix = '') => request(pathName + suffix, {
+    origin, method: 'POST', requestHeaders: { ...headers, ...extra }, body,
+  });
+  assert.equal((await request(pathName, { origin, method: 'POST', body: {} })).response.status, 401);
+  assert.equal((await post({}, { 'X-Migration-Ticket': 'other' })).response.status, 403);
+  assert.equal((await post(pack(), { 'X-OKK-Team-Id': 'elsewhere' })).response.status, 400);
+  assert.equal((await post(pack(), {}, '?teamSlug=elsewhere')).response.status, 400);
+  baseline.members[0].role = 'admin';
+  assert.equal((await post(pack())).response.status, 400);
+  delete baseline.members[0].role;
+  assert.equal((await post(pack(), { 'X-Migration-Ticket': 'mismatch' })).response.status, 409);
+  const { gzipSync } = await import('node:zlib');
+  const result = await fetchForTest(origin + pathName, {
+    method: 'POST', headers: { ...headers, 'Content-Encoding': 'gzip', 'Content-Type': 'application/json' },
+    body: gzipSync(JSON.stringify(pack())),
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await result.json(), { digest: pack().digest });
 });
 
 async function runNodeScript(script, env = {}, args = []) {
@@ -1137,6 +1192,10 @@ test('空服务器首次迁入保留流水与双方所有者，不传登录密�
     };
     const { material } = await call(local, { name: '移液管', category: '测试', unit: '支' }, 201, '/api/materials');
     await call(local, { materialId: material.id, type: 'in', quantity: 7, counterparty: '测试' }, 201, '/api/transactions');
+    const { material: tracked } = await call(local, { name: '批次试管', category: '测试', unit: '盒', trackingMode: 'tracked' }, 201, '/api/materials');
+    const { statuses } = await call(local, null, 200, '/api/inventory-units?materialId=' + tracked.id);
+    const { unit } = await call(local, { materialId: tracked.id, unitType: 'lot', label: 'A1',
+      balances: [{ statusId: statuses.find(s => s.code === 'new').id, accessScope: 'shared', quantity: 3 }] }, 201, '/api/inventory-units');
     const ordinary = await call(remote, { action: 'pairing-code', origin: remote });
     assert.equal((await call(local, { action: 'test', code: ordinary.code })).plan.mode, 'review');
     const stale = await call(remote, { action: 'migration-code', origin: remote });
@@ -1144,7 +1203,7 @@ test('空服务器首次迁入保留流水与双方所有者，不传登录密�
     assert.equal((await call(local, { action: 'test', code: stale.code })).plan.mode, 'review');
     const preview = await call(local, { action: 'test', code });
     assert.equal(preview.plan.mode, 'migrate');
-    assert.equal(preview.plan.transactions, 1);
+    assert.equal(preview.plan.transactions, 2);
     const confirmation = preview.confirmation;
     await call(local, { action: 'pair', code, confirmation }, 409);
     // Commit on the receiver without delivering the response to the terminal.
@@ -1159,9 +1218,23 @@ test('空服务器首次迁入保留流水与双方所有者，不传登录密�
     });
     assert.equal((await submit('expired')).response.status, 409);
     const original = structuredClone(snapshot);
-    snapshot.baseline.inventory.materials[0].quantity++;
-    snapshot.digest = createHash('sha256').update(JSON.stringify([snapshot.baseline, snapshot.history])).digest('hex');
-    assert.equal((await submit(migrationTicket)).response.status, 409);
+    for (const [expected, mutate] of [
+      [409, ({ inventory }) => inventory.materials[0].quantity++],
+      [409, ({ members }) => members[0].group_id = randomUUID()],
+      [409, ({ members }) => members.push({ ...members[0], id: randomUUID(), username: members[0].username.toUpperCase() })],
+      [409, ({ inventory }) => inventory.inventory_units[0].material_id = material.id],
+      [409, ({ inventory }) => inventory.inventory_unit_balances[0].owner_user_id = randomUUID()],
+      [409, (_, history) => history.transactions.push(history.transactions[0])],
+      [409, (_, history) => history.transactions[0].type = 'invalid'],
+      [400, (_, history) => history.transactions[0].quantity = '7'],
+      [400, ({ inventory }) => inventory.materials[0].active = 2],
+      [400, ({ members }) => members[0].password = 'not-allowed'],
+    ]) {
+      snapshot = structuredClone(original);
+      mutate(snapshot.baseline, snapshot.history);
+      snapshot.digest = createHash('sha256').update(JSON.stringify([snapshot.baseline, snapshot.history])).digest('hex');
+      assert.equal((await submit(migrationTicket)).response.status, expected, String(mutate));
+    }
     assert.equal((await call(remote, null, 200, '/api/bootstrap')).materials.length, 0);
     snapshot = original;
     assert.equal((await submit(migrationTicket)).response.status, 200);
@@ -1172,9 +1245,11 @@ test('空服务器首次迁入保留流水与双方所有者，不传登录密�
     await call(remote, { action: 'migration-code', origin: remote }, 409);
     for (const origin of [local, remote]) {
       const stock = await call(origin, null, 200, '/api/bootstrap');
-      assert.equal(stock.materials[0].quantity, 7);
-      assert.equal(stock.materials[0].id, material.id);
-      assert.equal(stock.transactionTotal, 1);
+      assert.equal(stock.materials.find(row => row.id === material.id).quantity, 7);
+      assert.equal(stock.materials.find(row => row.id === tracked.id).quantity, 3);
+      const units = await call(origin, null, 200, '/api/inventory-units?materialId=' + tracked.id);
+      assert.equal(units.units[0].id, unit.id);
+      assert.equal(stock.transactionTotal, 2);
       assert.equal(stock.user.isOwner, true);
       assert.equal(stock.user.username, origin === local ? 'warehouse-admin' : 'admin');
     }
