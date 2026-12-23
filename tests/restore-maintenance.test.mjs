@@ -27,13 +27,18 @@ test('数据库恢复跨过同步定时器时保持服务存活，换库期间�
     const timeout = setTimeout(() => reject(new Error('未进入换库窗口')), 5000);
     t.after(() => clearTimeout(timeout));
     let output = '';
-    child.stdout.on('data', chunk => {
+    function onOutput(chunk) {
       output += chunk;
       if (output.includes('restore: storage closed')) {
+        // SIGTERM also writes to stdout on Linux. Do not launch a second
+        // unobserved health request while the test is shutting down.
+        child.stdout.off('data', onOutput);
         clearTimeout(timeout);
         resolve(request('/api/health', { origin }));
       }
-    });
+    }
+    child.stdout.on('data', onOutput);
+    t.after(() => child.stdout.off('data', onOutput));
   });
   const restore = fetchForTest(origin + '/api/admin/database-restore', {
     method: 'POST', body, headers: { Cookie: session.cookie, 'Content-Type': 'application/vnd.sqlite3',

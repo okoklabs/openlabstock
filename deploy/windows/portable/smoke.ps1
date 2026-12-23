@@ -1,12 +1,17 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Archive, [switch]$CheckBrowserCamera)
+param([Parameter(Mandatory)][string]$Archive, [switch]$CheckBrowserCamera, [string]$PreviousArchive)
 
 $ErrorActionPreference = 'Stop'
-$zip = Get-Item -LiteralPath $Archive
-$expectedHash = ((Get-Content -LiteralPath "$($zip.FullName).sha256" -Raw).Trim() -split '\s+')[0]
-if ($expectedHash -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expectedHash) {
-    throw 'Portable ZIP SHA-256 mismatch.'
+function Get-VerifiedZip([string]$Path) {
+    $zip = Get-Item -LiteralPath $Path
+    $expectedHash = ((Get-Content -LiteralPath "$($zip.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+    if ($expectedHash -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expectedHash) {
+        throw "Portable ZIP SHA-256 mismatch: $($zip.Name)"
+    }
+    return $zip
 }
+$candidate = Get-VerifiedZip $Archive
+$previous = if ($PreviousArchive) { Get-VerifiedZip $PreviousArchive }
 
 $scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('OpenLabStock ' + [char]0x5e93 + ' ' + [guid]::NewGuid().ToString('N')))
 $previousProfile = $env:LOCALAPPDATA
@@ -80,13 +85,28 @@ function Send-InventoryCommand($route, $body, $session) {
         -Headers @{ Origin = $baseUrl } -Body ($body | ConvertTo-Json) -WebSession $session
 }
 
-try {
-    Expand-Archive -LiteralPath $zip.FullName -DestinationPath $scratch.FullName
-    $root = Get-Item -LiteralPath (Join-Path $scratch.FullName $zip.BaseName)
-    $releaseProvenance = Get-Content -LiteralPath (Join-Path $root.FullName 'app\src\server\release-provenance.json') -Raw | ConvertFrom-Json
-    $runtime = Join-Path $root.FullName 'runtime/node.exe'
-    $resetCommand = Join-Path $root.FullName 'Reset Password.cmd'
+function Select-Portable($zip, [string]$slot) {
+    $directory = Join-Path $scratch.FullName $slot
+    if (!(Test-Path -LiteralPath $directory)) {
+        Expand-Archive -LiteralPath $zip.FullName -DestinationPath $directory
+    }
+    $script:root = Get-Item -LiteralPath (Join-Path $directory $zip.BaseName)
+    $script:releaseProvenance = Get-Content -LiteralPath (Join-Path $root.FullName 'app\src\server\release-provenance.json') -Raw | ConvertFrom-Json
+    $script:runtime = Join-Path $root.FullName 'runtime/node.exe'
+    $script:resetCommand = Join-Path $root.FullName 'Reset Password.cmd'
     if (!(Test-Path -LiteralPath $resetCommand -PathType Leaf)) { throw 'Missing Windows password recovery command.' }
+}
+
+try {
+    Select-Portable $candidate 'candidate'
+    if ($previous) {
+        $candidateVersion = $releaseProvenance.appVersion
+        Select-Portable $previous 'previous'
+        $previousVersion = $releaseProvenance.appVersion
+        $versions = Join-Path $PSScriptRoot '../../../scripts/release-version.mjs'
+        & node --input-type=module -e "import {pathToFileURL} from 'node:url'; const {compareReleaseVersions} = await import(pathToFileURL(process.argv[1])); if (compareReleaseVersions(process.argv[2], process.argv[3]) !== -1) process.exit(1)" $versions $previousVersion $candidateVersion
+        if ($LASTEXITCODE -ne 0) { throw 'Expected a strictly older portable baseline.' }
+    }
     $env:LOCALAPPDATA = Join-Path $scratch.FullName 'profile'
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $password
     $env:OPENLABSTOCK_PORTABLE_PORT = [string]$testPort
@@ -106,9 +126,6 @@ try {
     Assert-StartupPage '/'
     Send-InventoryCommand -route 'admin/startup' -session $session -body @{ page = 'warehouse' } | Out-Null
     Assert-StartupPage '/warehouse/?handoff=1'
-    $selection = Invoke-RestMethod -Uri "$baseUrl/api/warehouse-sync/settings" -NoProxy -WebSession $session
-    if ($selection.workspace -or $selection.canInitialize) { throw 'Expected an existing inventory without a switch.' }
-    if (Test-Path (Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/connected')) { throw 'Unexpected secondary inventory.' }
     Stop-Portable
     Start-Portable -Warehouse
     $session = Open-AdminSession
@@ -139,14 +156,27 @@ try {
     if ($receipt.count -ne 1 -or $retry.transactionIds[0] -ne $receipt.transactionIds[0]) { throw 'Portable terminal retry did not return the same receipt.' }
     Stop-Portable
     $env:OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD = $null
+    if ($previous) {
+        Select-Portable $candidate 'candidate'
+    }
     Start-Portable
     $session = Open-AdminSession
     $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session
+    $selection = Invoke-RestMethod -Uri "$baseUrl/api/warehouse-sync/settings" -NoProxy -WebSession $session
+    if ($selection.workspace -or $selection.canInitialize) { throw 'Expected an existing inventory without a switch.' }
+    if (Test-Path (Join-Path $env:LOCALAPPDATA 'OpenLabStock/Warehouse/connected')) { throw 'Unexpected secondary inventory.' }
     Assert-StartupPage '/warehouse/?handoff=1'
     Send-InventoryCommand -route 'admin/startup' -session $session -body @{ page = 'workbench' } | Out-Null
     Assert-StartupPage '/'
     if ($snapshot.transactionTotal -ne 2 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 5) {
         throw 'Portable database failed the restart check.'
+    }
+    if ($previousVersion) {
+        $currentBadge = Send-InventoryCommand -route 'warehouse/badge' -session $session -body @{ action = 'view' }
+        if ($currentBadge.code -cne $badge.code -or $receipt.transactionIds[0] -notin $snapshot.transactions.id) {
+            throw 'Portable upgrade lost the badge or replaced the original transaction.'
+        }
+        Write-Output "Verified portable upgrade $previousVersion -> $candidateVersion, retained original badge, two transactions and quantity 5."
     }
 
     & $runtime (Join-Path $root.FullName 'launcher.mjs') --backup
