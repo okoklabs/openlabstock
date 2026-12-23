@@ -38,11 +38,17 @@ import '../styles/warehouse.css';
         <p id="badge-help" class="hint">请用读卡器刷已绑定的卡，或用扫码枪扫个人码。没有外设也可以用账号密码。</p>
         <details id="manual-login">
           <summary>使用账号密码</summary>
+          <p class="hint" id="local-login-help" hidden>这里使用登记机的本机密码，不是服务器登录密码。未设置？请联系管理员，或刷已绑定的卡、扫本机个人码。</p>
           <form id="login-form" class="login-form">
             <label class="input-label">账号<input name="username" maxlength="120" autocomplete="username" required /></label>
-            <label class="input-label">密码<input name="password" type="password" maxlength="128" autocomplete="current-password" required /></label>
+            <label class="input-label">密码<input name="password" type="password" maxlength="128" autocomplete="off" required /></label>
             <button type="submit" class="primary">开始登记</button>
           </form>
+        </details>
+        <details id="warehouse-recovery">
+          <summary>忘记密码？</summary>
+          <p class="hint">成员请联系实验室管理员重置。服务器所有者请联系服务器维护人员。</p>
+          <p class="hint">Windows 本机所有者请先保存登记，用启动软件的 Windows 账号在开始菜单打开「重置本机管理员密码」，便携版双击 Reset Password.cmd。按提示确认停服和备份，重启后用临时密码登录工作台。</p>
         </details>
         <a id="badge-settings" class="low-link" href="/warehouse/?setup=1" hidden>管理个人码与卡片</a>
       </section>
@@ -132,7 +138,7 @@ import '../styles/warehouse.css';
           <p>这笔登记未同步，没有改动服务器库存。</p>
           <p id="sync-conflict-reason"></p>
           <dl id="sync-conflict-details"></dl>
-          <p class="hint">原单保存在这台电脑，后续登记会等这笔处理后再同步。请在这里处理，不要重复登记。</p>
+          <p class="hint">原单已保存在本机。关联的登记会等待核对，其他耗材可继续同步。请在这里处理，不要重复登记。</p>
           <form id="sync-retry-form">
             <div class="sync-review-fields">
               <label class="input-label">处理方式<select id="sync-review-action" aria-describedby="sync-retry-help"><option value="retry">重试原单</option><option value="reduce">减少登记数量</option><option value="void">作废整笔登记</option></select></label>

@@ -46,7 +46,7 @@ import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
 import { createWarehouseRegistration } from './src/server/warehouse-registration.mjs';
 import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import {
-  authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, createWarehousePull, getWarehouseBaseline, newWarehouseReceiver,
+  authorizeWarehouseUpload, bindWarehouseSync, checkWarehouseConnection, createWarehousePull, serveWarehouseBaseline, newWarehouseReceiver,
   normalizeWarehouseRegistration, queueWarehouseOperation, readWarehousePairingCode,
   queueWarehouseRegistration, readWarehouseSyncConfig, receiveWarehouseOperation, retryWarehouseConflict, uploadWarehouseHead, warehouseSyncOverview,
   readInventoryUnitSync, warehousePairingCode, warehouseRegistrationRequestId, warehouseSyncBaselinePath, warehouseSyncReceivePath, warehouseSyncResolvePath, warehouseSyncSettingsPath, warehouseSyncStatus,
@@ -690,7 +690,7 @@ function publicSettings(settings) {
     labName: String(settings?.labName ?? defaultSettings.labName),
     brandIcon: icon ? brandIconUrl(icon.version) : '',
     ...(portableMode ? { loginUsername: 'warehouse-admin' } : {}),
-    ...(workspace ? { workspaceLabel: workspaceSlot === 'connected' || warehouseSyncConfig ? '联网账本' : '本机账本' } : {}),
+    ...(workspace ? { workspaceLabel: warehouseSyncConfig ? '已配对' : workspaceSlot === 'connected' ? '等待配对' : '本机数据' } : {}),
   };
 }
 
@@ -1891,7 +1891,7 @@ async function handleWarehouseSettings(request, response) {
 async function handleApi(request, response, url) {
   if (url.pathname === warehouseSyncBaselinePath && request.method === 'GET') {
     authorizeWarehouseUpload(warehouseSyncConfig, request.headers.authorization);
-    return sendJson(response, 200, getWarehouseBaseline(requestStorage.getStore(), warehouseSyncConfig, url.searchParams));
+    return sendJson(response, 200, await serveWarehouseBaseline(requestStorage.getStore(), warehouseSyncConfig, url.searchParams, withStorageMutation));
   }
   if ([warehouseSyncReceivePath, warehouseSyncResolvePath].includes(url.pathname) && request.method === 'POST') {
     const receipt = await receiveWarehouseOperation(
@@ -2205,6 +2205,7 @@ async function handleApi(request, response, url) {
       && !(workspaceSlot === 'local' && selection.hasSecondary) ? workspaceSlot : null;
     return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs, bootstrapHistory), warehouseSettings,
       ...(firstLedger ? { firstLedger } : {}),
+      ...(workspace && warehouseEnabled && warehouseSettings === 'terminal' ? { startupPage: workspace.startupPage() } : {}),
       warehouseCredentials: warehouseEnabled && warehouseLocalRequest(request) });
   }
 
@@ -3315,6 +3316,27 @@ const server = createServer(async (request, response) => {
     if (instanceEntitlementExpired() && url.pathname !== '/api/health') {
       return sendJson(response, 402, { error: '该库存实例已到期，请联系管理员续期' }, { 'Cache-Control': 'no-store' });
     }
+    if (url.pathname === '/launch' && request.method === 'GET' && workspace && warehouseLocalRequest(request)) {
+      const setupRequired = (workspaceSlot === 'connected' && !warehouseSyncConfig)
+        || process.env.OPENLABSTOCK_SWITCH_BLOCKED === '1';
+      const register = warehouseEnabled && !setupRequired
+        && (url.searchParams.get('warehouse') === '1' || workspace.startupPage() === 'warehouse');
+      response.writeHead(303, { ...securityHeaders, 'Cache-Control': 'no-store',
+        Location: register ? '/warehouse/?handoff=1' : '/' });
+      return response.end();
+    }
+    if (url.pathname === '/api/admin/startup' && request.method === 'POST') {
+      if (!workspace || !warehouseEnabled || !warehouseLocalRequest(request)) {
+        return sendJson(response, 404, { error: '仅限 Windows 本机设置。' });
+      }
+      if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
+      const { page } = await readJsonBody(request);
+      if (warehouseSettingsMode(request, getActiveReadUser(request).user) !== 'terminal') {
+        return sendJson(response, 403, { error: '仅本机系统所有者可以设置启动页面。' });
+      }
+      workspace.setStartupPage(page);
+      return sendJson(response, 200, { startupPage: page }, { 'Cache-Control': 'no-store' });
+    }
     if (url.pathname === '/api/admin/backup-copy' && request.method === 'POST') {
       if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
       const { user } = getActiveReadUser(request);
@@ -3507,8 +3529,8 @@ server.listen(port, host, () => {
 
 const warehouseScheduler = createWarehouseScheduler({
   canRun: () => !maintenanceMode,
-  upload: (view, config) => uploadWarehouseHead(view, config,
-    (...args) => withStorageMutation((write) => acknowledgeWarehouse(write, ...args))),
+  upload: (view, config, head) => uploadWarehouseHead(view, config,
+    (...args) => withStorageMutation((write) => acknowledgeWarehouse(write, ...args)), head),
   pull: createWarehousePull(withStorageMutation),
 });
 const warehouseSyncTimer = setInterval(() => {

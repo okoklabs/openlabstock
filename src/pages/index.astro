@@ -869,7 +869,8 @@ import '../styles/team-workspace.css';
       .login-error { min-height: 18px; margin: 0; color: var(--danger); font-size: 11px; }
       .login-notice { margin: 0; color: var(--primary); font-size: 13px; }
       .login-notice:empty { position: absolute; }
-      .login-recovery { margin-top: 8px; font-size: 14px; }
+      .login-recovery { margin-top: -10px; font-size: 14px; }
+      .login-recovery summary { margin-left: auto; font-weight: 600; }
       .login-recovery summary { width: fit-content; padding: 8px 0; color: var(--primary); cursor: pointer; }
       .login-recovery summary:hover { text-decoration: underline; text-underline-offset: 3px; }
       .login-recovery p, .login-recovery ol { margin: 4px 0 8px; color: var(--muted); line-height: 1.55; }
@@ -1344,23 +1345,23 @@ import '../styles/team-workspace.css';
           <h2 class="login-form-title">组内账号登录</h2>
           <div class="field"><label for="login-username">账号</label><input id="login-username" name="username" autocomplete="username" required /><span class="field-hint" data-login-username-hint hidden>本机管理员账号：<strong data-login-username></strong></span></div>
           <div class="field"><label for="login-password">密码</label><input id="login-password" name="password" type="password" autocomplete="current-password" required /></div>
-          <p class="login-notice" role="status" data-login-notice></p>
-          <p class="login-error" aria-live="polite" data-login-error></p>
-          <button class="button primary" type="submit">登录</button>
-        </form>
-        <details class="login-recovery">
+          <details class="login-recovery">
           <summary>忘记密码？</summary>
           <p>组内账号忘记密码，请联系实验室管理员重置。</p>
           <div data-local-password-recovery hidden>
             <p><strong>忘记本机系统所有者密码？</strong> 请由维护这台电脑的人操作：</p>
             <ol>
-              <li>用平时启动软件的 Windows 账号停止 OpenLabStock。</li>
+              <li>先保存登记，使用平时启动软件的 Windows 账号。</li>
               <li>安装版在开始菜单打开「重置本机管理员密码」；便携版在解压目录双击 <strong>Reset Password.cmd</strong>。</li>
-              <li>确认后工具会先备份，再显示登录账号和临时密码。重新启动并登录后，在「我的资料与账号安全」更新密码。</li>
+              <li>输入 Y 并回车。工具会安全停服、备份，再显示登录账号和临时密码。重新启动并登录后，在「我的资料与账号安全」更新密码。</li>
             </ol>
             <p>库存、流水和成员资料会保留，不必重装。</p>
           </div>
-        </details>
+          </details>
+          <p class="login-notice" role="status" data-login-notice></p>
+          <p class="login-error" aria-live="polite" data-login-error></p>
+          <button class="button primary" type="submit">登录</button>
+        </form>
         <div class="fine-login" data-fine-login hidden>
           <p>团队所有者可使用 OKK 账号。</p>
           <a class="button secondary" data-fine-login-link href="/auth/fine/start">使用 OKK 账号登录</a>

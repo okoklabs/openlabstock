@@ -146,7 +146,7 @@ test('Windows installer delegates first-start browser opening to the launcher on
   const newProcessPath = start.slice(start.indexOf('$appProcess = Start-Process'), start.indexOf('} catch {'));
 
   assert.match(start, /Test-InstalledServiceReady/);
-  assert.match(start, /if \(\$healthy\) \{ Start-Process -FilePath \$url \}/);
+  assert.match(start, /if \(\$healthy\) \{ Start-Process -FilePath \(\$url \+ 'launch'\) \}/);
   assert.doesNotMatch(newProcessPath, /Start-Process -FilePath \$url/);
   assert.match(start, /param\(\[switch\]\$NoBrowser\)/);
   assert.match(start, /\$suppressBrowser = \$NoBrowser -or \$env:OPENLABSTOCK_NO_BROWSER -eq '1'/);

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { isRegularBaseline, restoreBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
+import { withTerminal } from './warehouse-terminal.mjs';
 
 const receivePath = '/api/warehouse-sync/receive';
 const baselinePath = '/api/warehouse-sync/baseline';
@@ -15,9 +17,9 @@ function send(fixture, body, token) {
   return fixture.deviceRequest(path, { method: 'POST', body, token });
 }
 
-function baseline(fixture, afterOperation = '', token) {
+function baseline(fixture, afterOperation = '', token, options = {}) {
   const { warehouseId, deviceId } = fixture.pairing;
-  const query = new URLSearchParams({ warehouseId, deviceId, afterOperation });
+  const query = new URLSearchParams({ ...options, warehouseId, deviceId, afterOperation });
   return fixture.deviceRequest(`${baselinePath}?${query}`, { token });
 }
 
@@ -26,6 +28,101 @@ function withdrawal(materialId, quantity = 1) {
 }
 
 export function warehouseReceiverContract(test, openFixture) {
+  test('warehouse receiver contract: paired SQLite terminal resumes a lost receipt behind a conflict after restart', { timeout: 60000 }, async t => {
+    const warehouse = await openFixture(t);
+    const blocked = await warehouse.seedMaterial(1);
+    const free = await warehouse.seedMaterial(3);
+    const before = await warehouse.readLedger(free);
+    await withTerminal(warehouse, async ({ request, link, status, until, restart }) => {
+      const bootstrap = () => request('/api/bootstrap');
+      const member = async () => (await bootstrap()).members.find(row => row.id === warehouse.member.id);
+      const stock = async id => (await bootstrap()).materials.find(row => row.id === id)?.quantity;
+      const user = await member();
+      assert.equal(user.role, 'member');
+      assert.equal(user.groupId, warehouse.member.groupId);
+      const password = randomUUID();
+      await request('/api/users/' + user.id + '/reset-password', { newPassword: password });
+      const session = await request('/api/login', { username: user.username, password }, '');
+      link.offline = true;
+      for (const materialId of [blocked, free]) {
+        await request('/api/transactions', { type: 'out', materialId, quantity: 1, counterparty: '离线登记' }, session, 201);
+      }
+      assert.equal((await status()).pending, 2);
+      assert.equal(await stock(free), 2);
+      assert.equal(await warehouse.readBalance(free), 3);
+      assert.equal((await warehouse.moveStock(blocked, 'out', 1)).status, 201);
+      const blockedLedger = await warehouse.readLedger(blocked);
+      // The unrelated item commits, but the terminal never receives its receipt.
+      link.dropNextApplied = true;
+      link.offline = false;
+      await until('receiver committed before disconnect', () => !link.dropNextApplied);
+      assert.deepEqual(link.receipts.map(row => row.state), ['conflict', 'applied']);
+      assert.equal(await warehouse.readBalance(free), 2);
+      assert.equal((await status()).pending, 1);
+      await warehouse.updateMember({ active: false });
+      assert.equal((await warehouse.moveStock(blocked, 'in', 2)).status, 201);
+      await restart();
+      assert.equal((await status()).pending, 1);
+      assert.equal((await status()).blocked.operationId, link.receipts[0].operationId);
+      link.offline = false;
+      await until('same committed receipt replayed', async () => (await status()).applied === 1);
+      assert.equal(link.receipts.length, 3);
+      assert.deepEqual(link.receipts[2], link.receipts[1]);
+      const ledger = await warehouse.readLedger(free);
+      assert.equal(ledger.length, before.length + 1);
+      assert.equal(ledger.find(row => row.id === link.receipts[1].recordIds[0])?.userId, user.id);
+      assert.equal(await warehouse.readBalance(free), 2);
+      await until('disabled member while stock is held', async () => (await member())?.active === false);
+      assert.equal(await stock(blocked), 0);
+      assert.equal(await warehouse.readBalance(blocked), 2);
+      const { operationId, attempt } = (await status()).blocked;
+      await request('/api/warehouse/sync-retry', { operationId, attempt, action: 'void', note: '实物未发出' });
+      await until('reconciled inventory after review', async () => (await status()).voided === 1 && await stock(blocked) === 2);
+      assert.equal((await warehouse.readLedger(blocked)).length, blockedLedger.length + 1);
+      assert.equal(await stock(free), 2);
+      const final = await status();
+      assert.deepEqual([final.pending, final.conflict, final.applied, final.voided], [0, 0, 1, 1]);
+    });
+  });
+
+  test('warehouse receiver contract: directory follows renames, deactivation and reactivation without changing the ledger', async t => {
+    const warehouse = await openFixture(t);
+    const id = await warehouse.seedMaterial(2);
+    const before = await warehouse.readLedger(id);
+    let current, revision;
+    async function refresh() {
+      const options = { accounts: '1' };
+      if (revision) Object.assign(options, { revision, delta: '1', sparseMembers: '1' });
+      const { status, body } = await baseline(warehouse, '', undefined, options);
+      assert.equal(status, 200);
+      assert.ok(body.revision && body.revision !== revision);
+      if (body.delta) {
+        assert.equal(body.delta.baseRevision, revision);
+        current = restoreBaseline(current, body.delta.changes);
+      } else current = body.baseline;
+      assert.ok(isRegularBaseline(current));
+      revision = body.revision;
+      const members = current.members.filter(row => row.id === warehouse.member.id);
+      assert.equal(members.length, 1);
+      assert.equal(members[0].group_id, warehouse.member.groupId);
+      return members[0];
+    }
+    assert.equal((await refresh()).active, 1);
+    const name = '目录联验成员';
+    await warehouse.updateMember({ name });
+    assert.equal((await refresh()).name, name);
+    await warehouse.updateMember({ active: false });
+    assert.equal((await refresh()).active, 0);
+    const refused = await send(warehouse, upload(warehouse, { registration: withdrawal(id) }));
+    assert.equal(refused.body.state, 'conflict');
+    await warehouse.updateMember({ active: true });
+    const active = await refresh();
+    assert.equal(active.active, 1);
+    assert.equal(active.name, name);
+    assert.equal(await warehouse.readBalance(id), 2);
+    assert.deepEqual(await warehouse.readLedger(id), before);
+  });
+
   test('warehouse receiver contract: concurrent retries return the same durable receipt', async (t) => {
     const warehouse = await openFixture(t);
     const id = await warehouse.seedMaterial(2);
@@ -210,6 +307,26 @@ export function warehouseReceiverContract(test, openFixture) {
         'routine sync sends member identity for warehouse registration, not account or credential fields');
       assert.equal(inventory.materials.some((item) => item.id === foreignMaterialId), false);
       assert.equal(inventory.materials.find((item) => item.id === materialId)?.quantity, quantity);
+      // Verify both the setup directory and the optional username projection.
+      for (const options of [{ initialize: '1' }, { accounts: '1', revision: result.body.revision, delta: '1', sparseMembers: '1' }]) {
+        const scoped = await baseline(own, options.initialize ? '' : operation.operationId, undefined, options);
+        assert.equal(scoped.status, 200);
+        let snapshot = scoped.body.baseline;
+        if (scoped.body.delta) {
+          assert.equal(scoped.body.delta.baseRevision, options.revision);
+          snapshot = restoreBaseline(result.body.baseline, scoped.body.delta.changes);
+        } else if (snapshot === null && !options.initialize) {
+          assert.equal(scoped.body.revision, options.revision);
+          snapshot = result.body.baseline;
+        }
+        assert.ok(isRegularBaseline(snapshot));
+        assert.equal(snapshot.members.some(row => row.id === other.member.id), false);
+        assert.equal(snapshot.groups.some(row => row.id === other.member.groupId), false);
+        assert.equal(snapshot.inventory.materials.some(row => row.id === foreignMaterialId), false);
+        const member = snapshot.members.find(row => row.id === own.member.id);
+        assert.equal(member?.group_id, own.member.groupId);
+        if (options.initialize) assert.ok(member.username);
+      }
     }
     assert.equal(await first.readBalance(id), 1);
     assert.equal(await second.readBalance(otherId), 2);

@@ -6,8 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import fc from 'fast-check';
 import { openStorage } from '../storage.mjs';
+import { makeStore } from './contracts/warehouse-store.mjs';
 import { diffBaseline, restoreBaseline } from '../packages/contracts/src/warehouse/baseline.mjs';
-import { getWarehouseBaseline, commitWarehouseBaseline, createWarehousePull, pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
+import { getWarehouseBaseline, serveWarehouseBaseline, commitWarehouseBaseline, createWarehousePull, pullWarehouseBaseline, warehouseBaselineEnvelope } from '../src/server/warehouse-sync.mjs';
+import { createSqliteMutations } from '../src/server/sqlite-mutations.mjs';
 import { createWarehouseScheduler } from '../src/server/warehouse-scheduler.mjs';
 
 const pairing = () => ({ warehouseId: 'a', deviceId: 'desk' });
@@ -40,6 +42,56 @@ test('changed ranges preserve ordering, deletions and composite balances without
     assert.equal(restoreBaseline(base, { materials: edit }), null);
   }
   assert.equal(restoreBaseline(base, { transactions: {} }), null);
+});
+
+test('sparse directory changes require negotiation, retain order and recover after a rejected update', async t => {
+  const base = sample();
+  base.members = Array.from({ length: 100 }, (_, i) => ({
+    id: 'member-' + i, name: '成员' + i, group_id: 'group', active: 1, username: 'user' + i,
+  }));
+  const next = structuredClone(base);
+  next.members[0].name = '新名字';
+  next.members[99].active = 0;
+  const sparse = diffBaseline(base, next, { sparseMembers: true });
+  assert.deepEqual(sparse.members.byId, [next.members[0], next.members[99]]);
+  assert.deepEqual(restoreBaseline(base, sparse), next);
+  assert.equal(base.members[99].active, 1);
+  const changed = next.members[0];
+  for (const edit of [{ byId: [] }, { byId: [null] }, { byId: [changed, changed] },
+    { byId: [{ ...changed, id: 'unknown' }] }, { byId: [changed], rows: [] }]) {
+    assert.equal(restoreBaseline(base, { members: edit }), null);
+  }
+  const inserted = structuredClone(next);
+  inserted.members.splice(5, 0, { ...changed, id: 'new', username: 'new' });
+  assert.deepEqual(restoreBaseline(base, diffBaseline(base, inserted, { sparseMembers: true })), inserted);
+  const legacy = pairing();
+  const { revision: old } = warehouseBaselineEnvelope(legacy, new URLSearchParams(), '', base);
+  const query = new URLSearchParams({ revision: old, delta: '1' });
+  assert.deepEqual(warehouseBaselineEnvelope(legacy, query, '', next).delta.changes.members.rows, next.members);
+
+  const server = pairing();
+  const client = { ...pairing(), destination: 'http://127.0.0.1/' };
+  let revision = '', incoming = base, sent;
+  const view = { warehouseSync: {
+    lastOperation: () => '', baselineRevision: () => revision, needsMemberDirectoryRefresh: () => false,
+  } };
+  t.mock.method(globalThis, 'fetch', async url => {
+    sent = structuredClone(warehouseBaselineEnvelope(server, url.searchParams, '', incoming));
+    if (sent.delta) sent.delta.changes.members.byId[0].name = '不匹配';
+    return Response.json(sent);
+  });
+  const apply = update => {
+    assert.deepEqual(update.baseline, incoming);
+    revision = update.revision;
+    return true;
+  };
+  assert.equal(await pullWarehouseBaseline(view, client, apply), 'online');
+  incoming = next;
+  assert.equal(await pullWarehouseBaseline(view, client, assert.fail), 'attention');
+  assert.equal(sent.delta.changes.members.byId.length, 2);
+  assert.equal(revision, old);
+  assert.equal(await pullWarehouseBaseline(view, client, apply), 'online');
+  assert.deepEqual(sent.baseline, next);
 });
 
 test('negotiation excludes initialization and falls back after restart, missed responses or large changes', (t) => {
@@ -236,13 +288,79 @@ test('inventory-unit support is explicit even when the snapshot has not changed'
   }
 });
 
-const makeStore = (paired) => ({
-  settings: { appName: 'OpenLabStock', labName: 'Test lab', brandIcon: '', alertPreferences: { showOutOfStock: true, showLowStock: true, showExpiry: true } },
-  groups: [{ id: 'group-1', name: 'Group', isDefault: true }], tags: [],
-  users: [
-    { id: 'owner-1', username: 'owner', name: 'Owner', note: '', role: 'admin', groupId: 'group-1', tagIds: [], active: true, salt: 'salt', passwordHash: 'hash', lastLoginAt: null },
-    ...(paired ? [] : [{ id: 'member-1', username: 'member', name: 'Member', note: '', role: 'member', groupId: 'group-1', tagIds: [], active: true, salt: 'salt', passwordHash: 'hash', lastLoginAt: null }]),
-  ], materials: [], transactions: [], inventoryStatuses: [], inventoryUnits: [], inventoryUnitBalances: [], inventoryEvents: [],
+test('a blocked terminal applies member revocation without overwriting stock, then reconciles after review', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'ols-directory-pending-'));
+  const storage = await openStorage({ dataDir, createDefaultStore: () => makeStore(false), normalizeStore: s => s });
+  const db = new DatabaseSync(path.join(dataDir, 'labstock.sqlite'));
+  t.after(async () => {
+    db.close();
+    storage.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const { withStorageMutation } = createSqliteMutations(() => storage);
+  const server = pairing();
+  const client = { ...server, destination: 'http://127.0.0.1/' };
+  db.exec(`INSERT INTO materials(id,name,category,quantity,safety_stock,unit,updated_at)
+    VALUES ('m','Item','Test',7,0,'pcs','2026-01-01T00:00:00.000Z');
+    INSERT INTO sessions(token_hash,user_id,expires_at) VALUES ('active','member-1',9999999999)`);
+  const view = storage.readView;
+  const remote = view.warehouseSync.readBaseline('desk', '', true);
+  const quantity = () => db.prepare("SELECT quantity FROM materials WHERE id='m'").get().quantity;
+  t.mock.method(globalThis, 'fetch', async url => Response.json(warehouseBaselineEnvelope(server,
+    url.searchParams, url.searchParams.get('afterOperation'), structuredClone(remote))));
+  const run = createWarehousePull(withStorageMutation);
+  const pull = () => run(view, client, () => true);
+  assert.equal(await pull(), 'online');
+  const op = crypto.randomUUID();
+  await withStorageMutation(({ warehouseSync: sync }) => {
+    sync.enqueue({ operationId: op }, []);
+    sync.acknowledge(op, { state: 'conflict' });
+  });
+  const head = view.warehouseSync.head();
+  const lastSuccess = view.warehouseSync.lastSyncAt();
+  remote.members.find(member => member.id === 'member-1').active = 0;
+  remote.inventory.materials[0].quantity = 2;
+  assert.equal(await pull(), 'online');
+  assert.equal(db.prepare("SELECT active FROM users WHERE id='member-1'").get().active, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM sessions').get().n, 0);
+  assert.equal(quantity(), 7);
+  assert.deepEqual(view.warehouseSync.head(), head);
+  assert.equal(view.warehouseSync.lastSyncAt(), lastSuccess);
+  assert.ok(view.warehouseSync.directoryRevision());
+  assert.equal(await pull(), 'online');
+  await withStorageMutation(({ warehouseSync: sync }) => {
+    sync.retryConflict(op);
+    sync.acknowledge(op, { state: 'applied' });
+  });
+  assert.equal(await pull(), 'online');
+  assert.equal(quantity(), 2);
+  assert.equal(view.warehouseSync.directoryRevision(), '');
+});
+
+test('receiver restart uses a matching checkpoint only, falling back on missing or corrupt data', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'ols-checkpoint-'));
+  const storage = await openStorage({ dataDir, createDefaultStore: () => makeStore(false), normalizeStore: s => s });
+  const db = new DatabaseSync(path.join(dataDir, 'labstock.sqlite'));
+  t.after(async () => {
+    db.close();
+    storage.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const { withStorageMutation } = createSqliteMutations(() => storage);
+  const poll = (revision = '') => serveWarehouseBaseline(storage.readView, pairing(),
+    new URLSearchParams({ ...pairing(), accounts: '1', delta: '1', revision }), withStorageMutation);
+  const first = await poll();
+  assert.ok(first.baseline);
+  const saved = storage.readView.warehouseSync.checkpoint();
+  assert.doesNotMatch(saved, /password|salt|token|sessions|role/);
+  db.exec("UPDATE users SET name='Updated' WHERE id='member-1'");
+  const next = await poll(first.revision);
+  assert.equal(next.delta.changes.members.rows[0].name, 'Updated');
+  for (const invalid of [saved, 'corrupt', '']) {
+    await withStorageMutation(write => write.warehouseSync.saveCheckpoint(invalid));
+    db.exec("UPDATE users SET name=name||'2' WHERE id='member-1'");
+    assert.ok((await poll(next.revision)).baseline);
+  }
 });
 
 test('idle receiver skips unchanged inventory reads but respects commits, receipt cursors and initialization', async t => {
@@ -425,6 +543,25 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     }), true);
     storage.commitWrite();
     assert.equal(observer.prepare('SELECT name FROM users WHERE id = ?').get('member-1').name, 'Updated member');
+    const accounts = structuredClone(renamed);
+    const syncNames = (first, second, revision) => {
+      accounts.members[0].username = first;
+      accounts.members.find(row => row.id === newId).username = second;
+      storage.beginWrite();
+      assert.equal(storage.writeView.warehouseSync.applyBaseline({
+        afterOperation: '', revision: 'revision-' + revision, baseline: accounts, expectedRevision: 'revision-' + (revision - 1),
+      }), true);
+      storage.commitWrite();
+      return observer.prepare('SELECT username FROM users WHERE id = ?');
+    };
+    let names = syncNames('alice', 'bob', 6);
+    assert.equal(names.get(newId).username, 'bob');
+    names = syncNames('bob', 'alice', 7);
+    assert.equal(names.get(newId).username, 'alice');
+    assert.equal(names.get('member-1').username, 'bob');
+    names = syncNames('OWNER', 'alice', 8);
+    assert.equal(names.get('owner-1').username, 'owner');
+    assert.match(names.get('member-1').username, /^member-/);
     assert.equal(observer.prepare('SELECT quantity FROM materials WHERE id = ?').get('material-1').quantity, 2);
     assert.equal(observer.prepare('SELECT count(*) AS count FROM warehouse_badges WHERE user_id = ?').get('member-1').count, 1);
     assert.equal(observer.prepare('SELECT active FROM users WHERE id = ?').get('owner-1').active, 1);

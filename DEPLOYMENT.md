@@ -159,9 +159,12 @@ sudo -u openlabstock env \
 
 ## 所有者密码恢复
 
-只有具有服务器和数据目录权限的维护人员可以运行：
+只有具有服务器和数据目录权限的维护人员可以运行。先核对实例目录；只忘记登录名时用第一条，不会修改密码或注销会话。第二条会先创建并校验备份，失败即停止，成功后显示账号和临时密码。只在私密终端运行，不要将输出写入共享日志。
 
 ```bash
+sudo -u openlabstock env DATA_DIR=/var/lib/openlabstock \
+  /usr/bin/node /opt/openlabstock/scripts/reset-owner-password.mjs --show-account
+
 sudo -u openlabstock env DATA_DIR=/var/lib/openlabstock \
   /usr/bin/node /opt/openlabstock/scripts/reset-owner-password.mjs
 ```

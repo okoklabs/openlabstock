@@ -77,7 +77,7 @@ try {
                 }
                 Start-Sleep -Milliseconds 250
             }
-            if ($healthy) { Start-Process -FilePath $url }
+            if ($healthy) { Start-Process -FilePath ($url + 'launch') }
         }
         exit 0
     }
