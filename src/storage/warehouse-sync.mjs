@@ -6,26 +6,37 @@ import { inventoryTables, ledgerColumns } from '../../packages/contracts/src/war
 import { historyEvidence, compareHistory } from '../../packages/contracts/src/warehouse/history.mjs';
 import { diffBaseline } from '../../packages/contracts/src/warehouse/baseline.mjs';
 import { operationLines } from '../../packages/contracts/src/warehouse/sync.mjs';
+import { checkMaterialLabels, readMaterialLabels } from './material-labels.mjs';
 
 // Proof of a common backup, not a substitute for matching the live inventory.
 const historyReader = database => table =>
   database.prepare(`SELECT ${ledgerColumns[table]} FROM ${table} ORDER BY id`).iterate();
 const historyProof = database => historyEvidence(historyReader(database)).historyProof;
 
-export function readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts = false) {
+function scopedInventory(database, warehouseId) {
+  const [, columns] = inventoryTables.find(([table]) => table === 'materials');
+  const projection = columns.split(',').map(field => field === 'quantity' ? 'b.quantity' : 'm.' + field).join(',');
+  const materials = database.prepare(`SELECT ${projection} FROM warehouse_balances b
+    JOIN materials m ON m.id=b.material_id
+    WHERE b.warehouse_id=? AND m.tracking_mode='quantity' ORDER BY m.id`).all(warehouseId);
+  return { materials, inventory_statuses: [], inventory_units: [], inventory_unit_balances: [] };
+}
+
+export function readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts = false, warehouseId = null) {
   const ownTransaction = !database.isTransaction;
   if (ownTransaction) database.exec('BEGIN');
   try {
     if (afterOperation) {
       const row = database.prepare('SELECT result FROM warehouse_sync_receipts WHERE device_id = ? AND operation_id = ?').get(deviceId, afterOperation);
-      if (!row || JSON.parse(row.result).state !== 'applied') return null;
+      const receipt = row && JSON.parse(row.result);
+      if (receipt?.state !== 'applied' || (warehouseId !== null && receipt.warehouseId !== warehouseId)) return null;
     }
     return {
       groups: database.prepare('SELECT id, name, is_default FROM groups ORDER BY id').all(),
       members: database.prepare(includeAccounts
         ? 'SELECT id, name, group_id, active, username FROM users ORDER BY id'
         : 'SELECT id, name, group_id, active FROM users ORDER BY id').all(),
-      inventory: Object.fromEntries(inventoryTables.map(([table, columns, order]) => [
+      inventory: warehouseId !== null ? scopedInventory(database, warehouseId) : Object.fromEntries(inventoryTables.map(([table, columns, order]) => [
         table, database.prepare(`SELECT ${columns} FROM ${table} ORDER BY ${order}`).all(),
       ])),
     };
@@ -326,6 +337,12 @@ export function warehouseSyncReader(database) {
     directoryRevision: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_directory_revision'").get()?.value ?? '',
     needsMemberDirectoryRefresh: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_member_directory'").get()?.value !== '1',
     readBaseline: (deviceId, afterOperation, includeAccounts) => readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts),
+    readScopedBaseline: (warehouseId, deviceId, afterOperation, includeAccounts) => {
+      if (typeof warehouseId !== 'string' || !warehouseId.trim()) throw new Error('Missing warehouse scope');
+      return readWarehouseBaseline(database, deviceId, afterOperation, includeAccounts, warehouseId);
+    },
+    materialLabels: () => readMaterialLabels(database),
+    inspectLabels: labels => checkMaterialLabels(database, labels, { merging: true }),
     binding: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_binding'").get()?.value,
     settings: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_settings'").get()?.value,
     canInitialize: () => Boolean(database.prepare(`SELECT
@@ -338,6 +355,11 @@ export function warehouseSyncReader(database) {
     compareHistory: (index, onLocal) => compareHistory(historyReader(database), index, onLocal),
     migrationSnapshot: () => migrationSnapshot(database),
     migrationReceipt: () => JSON.parse(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_migration_receipt'").get()?.value ?? 'null'),
+    mergeAttempt: attempt => JSON.parse(database.prepare('SELECT value FROM metadata WHERE key = ?')
+      .get('warehouse_merge_attempt:' + attempt)?.value ?? 'null'),
+    mergeReceipt: digest => JSON.parse(database.prepare('SELECT value FROM metadata WHERE key = ?')
+      .get('warehouse_merge_receipt:' + digest)?.value ?? 'null'),
+    pendingMerge: () => JSON.parse(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_pending_merge'").get()?.value ?? 'null'),
     ownerId: () => database.prepare("SELECT value FROM metadata WHERE key = 'owner_user_id'").get()?.value,
     pairingPlan(remote, proof, receipt) {
       const sync = warehouseSyncReader(database);
@@ -365,6 +387,14 @@ export function warehouseSyncReader(database) {
 export function warehouseSyncWriter(database, clearSnapshot) {
   return {
     ...warehouseSyncReader(database),
+    approveMerge(attempt, digest, scope) {
+      database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(
+        'warehouse_merge_attempt:' + attempt, JSON.stringify({ digest, scope }));
+    },
+    cancelMerge(attempt) {
+      database.prepare("UPDATE metadata SET value = json_set(value, '$.cancelled', 1) WHERE key = ?")
+        .run('warehouse_merge_attempt:' + attempt);
+    },
     importMigration(snapshot, ownerId) {
       const sync = warehouseSyncReader(database);
       if (!sync.canInitialize() || sync.ownerId() !== ownerId || sync.migrationReceipt()) {
@@ -382,9 +412,10 @@ export function warehouseSyncWriter(database, clearSnapshot) {
     },
     bind: (binding) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_binding', ?)").run(binding),
     saveSettings: (config) => database.prepare("INSERT INTO metadata (key, value) VALUES ('warehouse_sync_settings', ?)").run(JSON.stringify(config)),
-    initialize(revision, baseline, localOwner, password, adopt = false) {
-      if (adopt) applyWarehouseDirectory(database, baseline, {});
-      if (localOwner) applyWarehouseBaseline(database, baseline, { initializingOwner: localOwner, initialPassword: password });
+    initialize(revision, baseline, localOwner, password, mode, labels = []) {
+      if (mode === 'adopt') applyWarehouseDirectory(database, baseline, {});
+      if (localOwner || mode === 'merge') applyWarehouseBaseline(database, baseline, { initializingOwner: localOwner, initialPassword: password });
+      checkMaterialLabels(database, labels, { save: true });
       const save = database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
       save.run('warehouse_sync_baseline', revision);
       if (localOwner) save.run('warehouse_sync_local_owner', localOwner);

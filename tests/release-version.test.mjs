@@ -76,6 +76,17 @@ test('release provenance is added to the staged artifact without mutating source
   }
 });
 
+test('native deployment smoke reports skipped separately from successful path detection', () => {
+  const quality = readFileSync(new URL('../.github/workflows/quality.yml', import.meta.url), 'utf8');
+  const steps = quality.split('\n      - name: ');
+  const detect = steps.find(step => step.startsWith('Detect native deployment changes')) ?? '';
+  const exercise = steps.find(step => step.startsWith('Exercise native deployment changes')) ?? '';
+  assert.match(detect, /id: native\s+if: github.event_name != 'push'/);
+  assert.match(detect, /pull_request[\s\S]*git diff --quiet HEAD\^1 HEAD[\s\S]*exercise=false[\s\S]*else\s+echo 'exercise=true'/);
+  assert.match(exercise, /if: steps.native.outputs.exercise == 'true'[\s\S]*pnpm run release\s+node tests\/systemd-smoke.mjs/);
+  assert.doesNotMatch(exercise, /exit 0/);
+});
+
 test('main stages the verified archive and manifest inside the workspace before upload', () => {
   const quality = readFileSync(new URL('../.github/workflows/quality.yml', import.meta.url), 'utf8');
   assert.match(quality, /git diff --quiet HEAD\^ HEAD -- \.github\/workflows\/quality\.yml/);

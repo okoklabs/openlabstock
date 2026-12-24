@@ -159,6 +159,8 @@ GitHub 自部署模式以本地账号、单实验室上下文和 SQLite 为默�
 | `scripts/reset-owner-password.mjs` | 在服务器终端恢复系统所有者密码并清除其旧会话 |
 | `scripts/generate-pwa-icons.py` | 可重复生成普通、Apple 与 maskable PWA PNG 图标 |
 | `tests/api.test.mjs` | API、权限、并发、会话和生产初始化测试 |
+| `tests/api-warehouse.test.mjs` | 独立数据库的多仓登记、断网恢复和调拨联验 |
+| `tests/api-server.mjs` | API 测试共用的进程启动、健康检查、请求和关闭工具 |
 | `src/server/sqlite-mutations.mjs` | SQLite 写入、备份与恢复共用队列；轮到写入时获取当前数据库，提交成功后才执行回调，回调异常不能回滚已提交的事务 |
 | `tests/contracts/quantity-inventory.mjs` | 普通数量登记、更正及导入的共享应用契约；`tests/quantity-inventory-sqlite.test.mjs` 使用服务端的写队列和真实 SQLite 执行 |
 | `tests/e2e/critical-flow.spec.mjs` | 桌面与手机浏览器的登录、二维码定位和单次库存写入回归 |

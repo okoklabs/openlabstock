@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { warehouseCatalog, warehouseMembers } from '../src/storage/warehouse-catalog.mjs';
+import { checkMaterialLabels, readMaterialLabels } from '../src/storage/material-labels.mjs';
+import { randomUUID } from 'node:crypto';
 
 test('warehouse lookups need no history, credentials or other members’ private balances', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(`
+    CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE users(id, name, username, role, active);
     CREATE TABLE warehouse_cards(user_id);
     INSERT INTO users VALUES ('u', 'A', 'a', 'member', 1), ('v', 'B', 'b', 'member', 0);
@@ -41,4 +44,31 @@ test('warehouse lookups need no history, credentials or other members’ private
   assert.deepEqual(last[0].choices.map(c => c.quantity), [1, 2]);
   assert.deepEqual(lookup({ userId: 'v', target: { type: 'unit', id: 'u5000' } })[0].choices.map(c => c.quantity), [1, 3]);
   assert.deepEqual(lookup({ quantityOnly: true }), scan('a', 'material'));
+});
+
+test('旧耗材码只定位已核对的数量档案，不能重定向、匹配同名重建档案或覆盖库存单元', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active);
+    CREATE TABLE inventory_units(id TEXT PRIMARY KEY);`);
+  const [id, other, old, unit] = Array.from({ length: 4 }, () => randomUUID());
+  const insert = db.prepare("INSERT INTO materials VALUES (?, ?, '', '瓶', 0, 'quantity', 1)");
+  insert.run(id, '试剂');
+  insert.run(other, '其他');
+  db.prepare('INSERT INTO inventory_units VALUES (?)').run(unit);
+  const scan = () => warehouseCatalog(db, { target: { type: 'material', id: old } }).items;
+  for (const labels of [[[id, other]], [[unit, id]], [[old, id], [old, other]], [[old, randomUUID()]], [['bad', id]]]) {
+    assert.throws(() => checkMaterialLabels(db, labels), { statusCode: 409 });
+  }
+  checkMaterialLabels(db, [[old, id]], { merging: true, save: true });
+  assert.throws(() => checkMaterialLabels(db, [[old, other]]), { statusCode: 409 });
+  assert.equal(scan()[0].id, id);
+  db.prepare('UPDATE materials SET active = 0 WHERE id = ?').run(id);
+  assert.deepEqual(scan(), []);
+  assert.throws(() => checkMaterialLabels(db, [[old, id]], { merging: true }), { statusCode: 409 });
+  db.prepare('DELETE FROM materials WHERE id = ?').run(id);
+  insert.run(randomUUID(), '试剂');
+  assert.deepEqual(scan(), []);
+  assert.deepEqual(readMaterialLabels(db), []);
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { executeQuantityRegistration, planQuantityRegistration } from '../src/application/inventory/quantity-registration.mjs';
+import { executeQuantityRegistration, executeWarehouseQuantityRegistration, planQuantityRegistration, planWarehouseQuantityRegistration } from '../src/application/inventory/quantity-registration.mjs';
 import { createStockCorrection, executeQuantityCorrection, parseStockCorrection } from '../src/application/inventory/stock-correction.mjs';
 
 const user = { id: 'member-uuid', name: 'Student' };
@@ -12,6 +12,57 @@ function plan(input, materials = [material]) {
   let id = 0;
   return planQuantityRegistration({ input, materials, user, group, now, createId: () => `new-id-${++id}` });
 }
+
+test('one catalog, independent balances: no borrowing from another warehouse or overwriting the catalog', () => {
+  const catalog = Object.freeze({ ...material, quantity: 11 });
+  const balance = Object.freeze({ warehouseId: 'A', materialId: material.id, quantity: 1 });
+  const input = { type: 'out', quantity: 2, materialId: material.id };
+  const args = { warehouseId: 'A', balance, material: catalog, input, user, group, now, createId: () => 'txn' };
+  assert.match(planWarehouseQuantityRegistration(args).error, /当前仅 1 box/);
+  const result = planWarehouseQuantityRegistration({ ...args, warehouseId: 'B', balance: { ...balance, warehouseId: 'B', quantity: 10 } });
+  assert.equal(result.balance.quantity, 8);
+  assert.equal(result.balance.warehouseId, 'B');
+  assert.equal(result.transaction.warehouseId, 'B');
+  assert.equal(result.transaction.groupId, group.id);
+  assert.equal(result.transaction.materialId, material.id);
+  assert.equal(result.material, undefined);
+  assert.equal(balance.quantity, 1);
+  assert.equal(catalog.quantity, 11);
+});
+
+test('warehouse registration requires a matching balance and preserves decimal arithmetic', () => {
+  const balance = { warehouseId: 'A', materialId: material.id, quantity: 0.1 };
+  const input = { type: 'in', quantity: 0.2, materialId: material.id };
+  const args = { warehouseId: 'A', balance, material, input, user, group, now, createId: () => 'txn' };
+  assert.equal(planWarehouseQuantityRegistration(args).balance.quantity, 0.3);
+  for (const override of [
+    { balance: undefined }, { balance: { ...balance, quantity: -1 } }, { balance: { ...balance, quantity: NaN } },
+    { balance: { ...balance, materialId: 'other' } }, { warehouseId: 'B' }, { input: { ...input, warehouseId: 'B' } },
+    { input: { ...input, materialId: '', materialName: material.name } }, { material: { ...material, active: false } },
+  ]) assert.equal(planWarehouseQuantityRegistration({ ...args, ...override }).ok, false);
+});
+
+test('warehouse write port rereads the last item and never writes a failed plan', async () => {
+  const writes = [];
+  const repository = {
+    readMaterial: async () => material,
+    readGroup: async () => group,
+    readBalanceForUpdate: async (warehouseId, materialId) => {
+      assert.equal(warehouseId, 'A');
+      assert.equal(materialId, material.id);
+      return writes.at(-1)?.balance ?? { warehouseId, materialId, quantity: 1 };
+    },
+    writeWarehouseMovement: async movement => writes.push(movement),
+  };
+  const input = { type: 'out', quantity: 1, materialId: material.id };
+  const args = { warehouseId: 'A', repository, user, now, createId: () => 'txn', input };
+  assert.equal((await executeWarehouseQuantityRegistration({ ...args, repository: {}, input: { ...input, warehouseId: 'B' } })).ok, false);
+  assert.equal((await executeWarehouseQuantityRegistration(args)).ok, true);
+  assert.equal((await executeWarehouseQuantityRegistration(args)).ok, false);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].balance.quantity, 0);
+  assert.equal(writes[0].transaction.warehouseId, 'A');
+});
 
 test('selected material registration and correction never load the entire catalog or fall back to a name', async () => {
   let current = material;

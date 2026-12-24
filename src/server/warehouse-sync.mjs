@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
-import { prepareMergePreview } from '../../packages/core/src/application/inventory/merge-preview.mjs';
+import { executeWarehouseQuantityRegistration } from '../../packages/core/src/application/inventory/quantity-registration.mjs';
+import { createWarehouseRegistration } from './warehouse-registration.mjs';
+import { prepareReviewedMerge, reviewHistory, stillCurrent } from './warehouse-merge.mjs';
 import { normalizeInstanceId } from './instance-health.mjs';
 import { normalizeBatch } from './warehouse-terminal.mjs';
 import {
@@ -63,32 +65,18 @@ export function createPairingReview() {
     clear();
     const lists = new Map();
     const result = firstPage(lists, diff);
-    let plan;
+    let plan, stamp, source;
     if (history && diff.history === 'different') {
-      const lines = [];
-      const ledger = history.sync.compareHistory(history.index, (table, row, example) => {
-        const { material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at } = row;
-        lines.push({ example, member: row.user_name, counterparty: row.counterparty,
-          material_id, user_id, group_id, group_name, type, unit, quantity, occurred_at,
-          manual: table === 'transactions' && row.source_type === 'manual' && row.operation === 'stock'
-            && !row.inventory_unit_id && !row.correction_of_id });
-      });
-      result.ledger = ledger;
-      if (ledger.state === 'ready' && !ledger.changed && !diff.pending && lines.length) {
-        plan = prepareMergePreview(history.sync.readBaseline('', ''), history.baseline, lines);
-        for (const [index, { example, material_id, member, group_name, counterparty }] of lines.entries()) {
-          Object.assign(example, { member, group: group_name, counterparty });
-          if (plan.canReview(index)) example.localIndex = index;
-          else example.reason = plan.reasonFor(material_id);
-        }
-      }
+      const reviewed = reviewHistory(history, diff.pending);
+      result.ledger = reviewed.ledger;
+      ({ plan, stamp, source } = reviewed);
     }
     if (result.ledger?.state === 'ready') result.ledger = firstPage(lists, result.ledger);
     if (plan) {
       result.mapping = firstPage(lists, { examples: plan.examples, total: plan.examples.length, planId: randomUUID() });
     }
     if (lists.size || plan) {
-      current = { lists, session: hash(session), planId: result.mapping?.planId, estimate: plan?.estimate };
+      current = { stamp, source, lists, session: hash(session), planId: result.mapping?.planId, estimate: plan?.estimate };
       expiry = setTimeout(clear, 600000);
       expiry.unref();
     }
@@ -108,17 +96,34 @@ export function createPairingReview() {
     if (page > Math.max(1, Math.ceil(rows.length / pageSize))) throw failure(400, '页码超出核对清单范围。');
     return { total: rows.length, examples: rows.slice((page - 1) * pageSize, page * pageSize) };
   }
-  function estimate({ planId, confirmed, include, recorded }, session) {
+  function estimate({ planId, confirmed, include, recorded }, session, sync) {
     if (!current?.estimate || current.planId !== planId || !current.session.equals(hash(session))) {
       throw failure(409, '本次试算已失效，请重新测试连接并核对历史流水。');
     }
+    current.selection = undefined;
+    if (current.source && (!sync || !stillCurrent(sync, current.source))) {
+      clear();
+      throw failure(409, '本机库存、成员或流水已变化，请重新测试连接并核对历史流水。');
+    }
     const result = current.estimate(confirmed, include, recorded);
+    if (current.stamp && result.included && !result.excluded) {
+      result.estimateId = randomUUID();
+      current.selection = structuredClone({ estimateId: result.estimateId, confirmed, include, recorded });
+    }
     current.lists.delete(current.lastEstimate);
     const preview = firstPage(current.lists, { ...result, total: result.examples.length });
     current.lastEstimate = preview.reviewId;
     return preview;
   }
-  return { preview, page, estimate, clear };
+  function ownsSelection({ planId, estimateId }, session) {
+    return Boolean(current?.selection && current.planId === planId && current.selection.estimateId === estimateId
+        && current.session.equals(hash(session)));
+  }
+  function prepare(input, session, freshHistory) {
+    if (!ownsSelection(input, session)) throw failure(409, '请完成本次核对并重新试算。');
+    return prepareReviewedMerge(freshHistory, current.stamp, current.selection);
+  }
+  return { preview, page, estimate, prepare, clear, ownsSelection };
 }
 
 export function readWarehouseSyncConfig(environment) {
@@ -180,15 +185,16 @@ export function readWarehousePairingCode(input) {
   }
 }
 
-export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '', history = false, reviewHistory = false } = {}) {
+export async function checkWarehouseConnection(config, { initialize = false, afterOperation = '', history = false, reviewHistory = false, mergeAttempt } = {}) {
   const url = new URL(warehouseSyncBaselinePath, config.destination);
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
   if (initialize) url.searchParams.set('initialize', '1');
   if (initialize && history) url.searchParams.set('history', '1');
   if (initialize && history && reviewHistory) url.searchParams.set('historyIndex', '1');
+  if (initialize && mergeAttempt) url.searchParams.set('mergeAttempt', mergeAttempt);
   let response;
   try {
-    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(reviewHistory ? 30000 : 5000),
+    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(reviewHistory || mergeAttempt ? 30000 : 5000),
       headers: { Authorization: `Bearer ${config.token}`,
         ...(config.migrationTicket ? { 'X-Migration-Ticket': config.migrationTicket } : {}) } });
   } catch {
@@ -202,6 +208,7 @@ export async function checkWarehouseConnection(config, { initialize = false, aft
   }
   const payload = await response.json().catch(() => null);
   if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
+    || (payload.materialLabels !== undefined && !Array.isArray(payload.materialLabels))
     || payload.afterOperation !== afterOperation || !payload.baseline
     || payload.revision !== hash(JSON.stringify([1, afterOperation, payload.baseline])).toString('hex')
     || (initialize && !validSetupBaseline(payload.baseline))) {
@@ -403,6 +410,21 @@ export function getWarehouseBaseline(view, config, query) {
   }
   const result = warehouseBaselineEnvelope(config, query, afterOperation,
     sync.readBaseline(config.deviceId, afterOperation, accounts), { inventoryUnitSync: true });
+  // Only reviewed merges create label bindings. Supply them on new pairing
+  // and recovery, not on every stock or directory refresh.
+  if (initialize) {
+    const labels = sync.materialLabels?.();
+    if (labels?.length) result.materialLabels = labels;
+  }
+  // Read the receipt on the same synchronous pass as the first snapshot.
+  // An older backup may still know the device but not the committed batch.
+  if (initialize && query.has('mergeAttempt')) {
+    const attempt = query.get('mergeAttempt');
+    const record = isId(attempt) && sync.mergeAttempt?.(attempt);
+    const receipt = record && !record.cancelled && sync.mergeReceipt(record.digest);
+    if (!receipt) throw failure(409, '服务器快照缺少合并回执，未更改本机库存。');
+    result.merge = { attempt, scope: record.scope, receipt };
+  }
   if (initialize && query.get('history') === '1') {
     if (query.get('historyIndex') === '1' && sync.historyEvidence) {
       const { historyProof, historyIndex } = sync.historyEvidence();
@@ -576,10 +598,13 @@ export function parseWarehouseOperation(config, input, resolving = false) {
   return { identity, actorId, actorGroupId, occurredAt, batch, registration, inputHash, review };
 }
 
-export function replayWarehouseReceipt({ identity: { attempt }, inputHash, review }, previous) {
+export function replayWarehouseReceipt({ identity: { attempt, warehouseId, deviceId, operationId }, inputHash, review }, previous) {
   if (previous) {
     if (previous.inputHash !== inputHash) throw failure(409, '该事件编号已对应另一份登记内容。');
     const result = typeof previous.result === 'string' ? JSON.parse(previous.result) : previous.result;
+    if (result.warehouseId !== warehouseId || result.deviceId !== deviceId || result.operationId !== operationId) {
+      throw failure(409, '原登记回执与当前仓库或设备不一致，请核对登记机绑定。');
+    }
     if (result.state === 'applied' || attempt <= (result.attempt ?? 0)) {
       if ((review || result.review) && (attempt !== result.attempt || !sameReview(review, result.review))) {
         throw failure(409, '服务器已记录不同的核对结果。');
@@ -630,6 +655,98 @@ export async function applyWarehouseOperation(repository, operation) {
 
 export async function receiveWarehouseOperation(view, config, input, register, registerWorkbench, resolving = false) {
   const operation = parseWarehouseOperation(config, input, resolving);
+  return receiveParsedOperation(view, operation, register, registerWorkbench, ids => view.warehouseSync.conflictBalances(ids));
+}
+
+// Isolated multi-warehouse receiver. Bindings come from the receiver, never the upload.
+function requireReceiverOwner(view, actorId) {
+  const actor = view.readActiveUser(actorId);
+  if (!actor?.isOwner || actor.role !== 'admin') throw failure(403, '仅系统所有者可以管理仓库登记机。');
+}
+
+export function pairWarehouseDevice(view, actorId, { warehouseId, name }, origin) {
+  requireReceiverOwner(view, actorId);
+  let validatedId;
+  try { validatedId = normalizeInstanceId(warehouseId); } catch { /* Return the form error below. */ }
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 64 || !validatedId || warehouseId !== validatedId) {
+    throw failure(400, '请选择仓库，填写不超过 64 个字的登记机名称。');
+  }
+  const config = { ...newWarehouseReceiver(), warehouseId };
+  const code = warehousePairingCode(config, origin);
+  if (!view.addWarehouseDevice({ warehouseId, deviceId: config.deviceId, name: name.trim(), digest: hash('Bearer ' + config.token) })) {
+    throw failure(409, '请确认仓库已分配库存，且没有其他启用中的离线登记机。');
+  }
+  return code;
+}
+
+export function listWarehouseDevices(view, actorId) {
+  requireReceiverOwner(view, actorId);
+  return view.listWarehouseDevices();
+}
+
+export function disableWarehouseDevice(view, actorId, deviceId) {
+  requireReceiverOwner(view, actorId);
+  if (!isId(deviceId) || !view.disableWarehouseDevice(deviceId)) {
+    throw failure(409, '登记机不存在或已停用，请刷新设备列表。');
+  }
+  return view.listWarehouseDevices();
+}
+
+// Keep a bounded set of delta cache keys only. Check the current binding on every request.
+const receiverScopes = new WeakMap();
+function authorizeScopedReceiver(view, deviceId, header) {
+  const row = isId(deviceId) && view.lookupWarehouseDevice(deviceId);
+  if (!row || row.digest?.length !== 32 || typeof header !== 'string' || !timingSafeEqual(hash(header), row.digest)) {
+    throw failure(401, '登记机未绑定、已停用或凭证无效。');
+  }
+  let scopes = receiverScopes.get(view);
+  if (!scopes) receiverScopes.set(view, scopes = new Map());
+  if (scopes.get(deviceId)?.warehouseId !== row.warehouseId) {
+    if (scopes.size >= 8) scopes.delete(scopes.keys().next().value);
+    scopes.set(deviceId, { deviceId, warehouseId: row.warehouseId });
+  }
+  return scopes.get(deviceId);
+}
+
+// Never restore the single-receiver checkpoint or expose global history for a scoped device.
+export function getScopedWarehouseBaseline(view, header, query) {
+  const binding = authorizeScopedReceiver(view, query.get('deviceId'), header);
+  const afterOperation = warehouseBaselineCursor(binding, query);
+  const initialize = query.get('initialize') === '1';
+  if ((initialize && afterOperation) || query.has('history') || query.has('historyIndex') || query.has('mergeAttempt')) {
+    throw failure(409, '分仓试点不支持首次迁入或合并库存。');
+  }
+  const baseline = view.warehouseSync.readScopedBaseline(binding.warehouseId, binding.deviceId, afterOperation, initialize || query.get('accounts') === '1');
+  return warehouseBaselineEnvelope(binding, query, afterOperation, baseline, { inventoryUnitSync: false });
+}
+
+export async function receiveScopedWarehouseOperation(view, header, input, resolving = false) {
+  const binding = authorizeScopedReceiver(view, input?.deviceId, header);
+  const operation = parseWarehouseOperation(binding, input, resolving);
+  const { warehouseId } = operation.identity;
+  if (operationLines(operation).some(line => line.kind !== 'material')) {
+    throw failure(409, '分仓试点仅支持按数量登记的耗材。');
+  }
+  const writers = createWarehouseRegistration({
+    async registerQuantity(storage, user, stockInput) {
+      const repository = {
+        readMaterial: id => storage.readMaterial(id),
+        readGroup: id => storage.readGroup(id),
+        readBalanceForUpdate: (...args) => storage.readBalanceForUpdate(...args),
+        writeWarehouseMovement: movement => storage.writeWarehouseMovement({ ...movement, receiptKey: operation.identity }),
+      };
+      const plan = await executeWarehouseQuantityRegistration({
+        warehouseId, repository, user, input: stockInput, now: new Date(), createId: randomUUID,
+      });
+      if (!plan.ok) throw failure(plan.reason === 'invalid' ? 400 : 409, plan.error);
+      return plan;
+    },
+  });
+  return receiveParsedOperation(view, operation, writers.createWarehouseLineWriter(), writers.registerWarehouseWorkbench,
+    ids => view.readWarehouseConflictBalances(warehouseId, ids));
+}
+
+function receiveParsedOperation(view, operation, register, registerWorkbench, readConflictBalances) {
   return applyWarehouseOperation({
     findReceipt: (...args) => view.warehouseSync.findReceipt(...args),
     saveReceipt: (...args) => view.warehouseSync.saveReceipt(...args),
@@ -638,7 +755,7 @@ export async function receiveWarehouseOperation(view, config, input, register, r
     readActiveMember: (actorId) => view.readActiveUser(actorId),
     registerLine: (...args) => register(view, ...args),
     registerWorkbench: async (...args) => (await registerWorkbench(view, ...args, { receiptOnly: true })).recordId,
-    readConflictBalances: (materialIds) => view.warehouseSync.conflictBalances(materialIds),
+    readConflictBalances,
   }, operation);
 }
 

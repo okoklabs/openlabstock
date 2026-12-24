@@ -80,7 +80,15 @@ export function prepareMergePreview(local, remote, lines) {
   for (const batch of batches.values()) {
     if (!batch.reason) for (const { index } of batch.movements) eligible.add(index);
   }
+  // Only expose the mapping of eligible rows. Never take destination ids from
+  // a checkbox, and never retain the original directory or transaction rows.
+  const targets = lines.map((row, index) => {
+    if (!eligible.has(index)) return null;
+    const user = members.get(row.user_id).target;
+    return { userId: user.id, groupId: user.group_id, materialId: materials.get(row.material_id).target.id };
+  });
   return { examples, canReview: index => eligible.has(index), reasonFor: id => batches.get(id)?.reason,
+    targetFor: index => targets[index],
     estimate: estimator(batches, new Set(examples.map(row => row.key).filter(Boolean)), eligible) };
 }
 

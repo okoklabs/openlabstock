@@ -9,6 +9,7 @@ test('浏览器验收表要求迁入和差异核对，并跟踪尚未命名的�
   ]);
   assert.deepEqual(rows.find(([label]) => label.includes('首次迁入')).slice(1), ['通过', '缺失', '缺失']);
   assert.deepEqual(rows.find(([label]) => label.includes('差异清单')).slice(1), ['通过', '缺失', '缺失']);
+  assert.deepEqual(rows.find(([label]) => label.includes('双方核对合并')).slice(1), ['缺失', '缺失', '缺失']);
   assert.deepEqual(rows.filter(([label]) => label.startsWith('@')), [['@flow-new', '通过', '缺失', '未通过']]);
 });
 

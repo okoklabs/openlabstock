@@ -35,6 +35,25 @@ export function addReportedQuantity(total, quantity) {
   return addQuantity(total, quantity) ?? total + quantity;
 }
 
+// Internal moves never change the catalog total or count as group consumption.
+export function planWarehouseTransfer(material, rows, from, to, quantity) {
+  if (!material?.active || material.trackingMode !== 'quantity') return { error: '请选择使用中的数量型耗材。' };
+  if (from === to) return { error: '调出仓和调入仓不能相同。' };
+  const source = rows.find(row => row.id === from);
+  const target = rows.find(row => row.id === to);
+  if (!source || !target) return { error: '请先为该耗材分配调出仓和调入仓。' };
+  const debit = planQuantityMovement(source, 'out', quantity);
+  const credit = planQuantityMovement(target, 'in', quantity);
+  if (debit.reason === 'insufficient') return { error: '调出仓库存不足，请核对实际余量。' };
+  if (!debit.ok || !credit.ok) return { error: '调拨数量无效或精度过高。' };
+  const total = (after) => rows.reduce((sum, row) => addQuantity(sum,
+    after && row === source ? debit.balance : after && row === target ? credit.balance : row.quantity), 0);
+  if (total(false) !== material.quantity || total(true) !== material.quantity) {
+    return { error: '无法核对分仓合计，请检查库存和数量精度。' };
+  }
+  return { fromBalance: debit.balance, toBalance: credit.balance, fromName: source.name, toName: target.name };
+}
+
 export function planQuantityMovement(material, type, quantity, unit = material.unit) {
   if (unit !== material.unit) return { ok: false, reason: 'unit' };
   if (!['in', 'out'].includes(type) || !Number.isFinite(quantity) || quantity <= 0) {

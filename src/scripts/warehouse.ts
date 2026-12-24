@@ -872,7 +872,7 @@ function displaySyncReview(review: SyncReview) {
   advice.textContent = advice.hidden ? '' : warehouseSyncAdvice(review, true);
   const lastSuccess = element('sync-last-success');
   lastSuccess.hidden = !review.enabled;
-  lastSuccess.textContent = !review.enabled ? '' : `最近成功同步：${review.lastSyncAt ? new Date(review.lastSyncAt).toLocaleString('zh-CN') : '暂无'}`;
+  lastSuccess.textContent = !review.enabled ? '' : `上次成功收发数据：${review.lastSyncAt ? new Date(review.lastSyncAt).toLocaleString('zh-CN') : '暂无'}`;
   if (review.awaitingReview) lastSuccess.textContent += ' · 核对结果正等待服务器确认，仍可登记其他耗材。';
   element('sync-device-details').hidden = !review.enabled;
   element('sync-device-identifiers').textContent = review.enabled
@@ -1024,6 +1024,23 @@ onSubmit('sync-retry-form', async () => {
   message(action === 'retry' ? '原单已重新排队，等待服务器校验。' : '核对结果已保存在这台电脑，等待服务器确认。');
 });
 
+// Retry only the initial read, never handoff, sign-in or a stock action.
+async function initialStatus() {
+  let delay = 1500;
+  for (;;) {
+    try {
+      const result = await api<{ sync: SyncStatus }>('status');
+      message();
+      return result;
+    } catch (error) {
+      if (error instanceof RequestError && error.status < 500 && error.status !== 429) throw error;
+      message('暂时连不上本机登记服务，正在自动重试。请确认 OpenLabStock 已启动。', true);
+      await new Promise(resolve => window.setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 15000);
+    }
+  }
+}
+
 void run(async () => {
   if (new URLSearchParams(location.search).has('handoff')) {
     message('正在退出工作台，请稍候…');
@@ -1037,7 +1054,7 @@ void run(async () => {
     await refreshSyncReview();
     return;
   }
-  const status = await api<{ sync: SyncStatus }>('status');
+  const status = await initialStatus();
   displaySync(status.sync);
   if (status.sync.enabled) {
     element('manual-login').querySelector('summary')!.textContent = '使用本机账号密码';
