@@ -12,7 +12,7 @@ import { openStorage } from '../storage.mjs';
 import { checkWarehouseConnection, readWarehousePairingCode } from '../src/server/warehouse-sync.mjs';
 import { fetchForTest, request, login, startServer, stopServer } from './api-server.mjs';
 import { makeStore } from './contracts/warehouse-store.mjs';
-import { withTerminal } from './contracts/warehouse-terminal.mjs';
+import { warehouseBalanceContract } from './contracts/warehouse-balance.mjs';
 
 // These scenarios own their servers, ports and databases. Keep shared-fixture tests in api.test.mjs.
 async function scopedLab(t, { withHistory = false } = {}) {
@@ -210,88 +210,31 @@ async function allocatedLab(t) {
       },
     };
   };
-  const transfer = async (fromId, toId) => {
-    const result = await request('/api/warehouse-transfers', { origin, session: owner, method: 'POST',
-      requestHeaders: { 'x-request-id': randomUUID() }, body: { materialId: item, fromId, toId, quantity: 0.5 } });
-    assert.equal(result.response.status, 201);
+  return {
+    a: 'a', b: 'b', item, site, member: seed.users[1],
+    async transfer(fromId, toId, quantity, id) {
+      const result = await request('/api/warehouse-transfers', { origin, session: owner, method: 'POST',
+        requestHeaders: { 'x-request-id': id }, body: { materialId: item, fromId, toId, quantity } });
+      return result.response.status;
+    },
+    async onlineWithdrawal(warehouseId, id) {
+      const result = await request('/api/transactions', {
+        origin, session: member, method: 'POST', requestHeaders: { 'x-request-id': id },
+        body: { materialId: item, type: 'out', warehouseId, quantity: 1, counterparty: 'Lab' },
+      });
+      return result.response.status;
+    },
+    async balances() {
+      const central = (await request('/api/bootstrap', { origin, session: member })).payload;
+      const rows = (await request('/api/warehouse-balances?materialId=' + item, { origin, session: member })).payload;
+      assert.equal(rows.length, 2);
+      return { total: central.materials.find(m => m.id === item).quantity, transactions: central.transactionTotal,
+        byWarehouse: Object.fromEntries(rows.map(row => [row.id, row.quantity])) };
+    },
   };
-  const stock = async desk => (await desk.request('/api/bootstrap')).materials.find(m => m.id === item).quantity;
-  const withdraw = async (desk, quantity) => {
-    const member = seed.users[1];
-    const password = randomUUID();
-    await desk.request('/api/users/' + member.id + '/reset-password', { newPassword: password });
-    const session = await desk.request('/api/login', { username: member.username, password }, '');
-    await desk.request('/api/transactions', { type: 'out', materialId: item, quantity, counterparty: 'Lab' }, session, 201);
-    assert.equal((await desk.status()).pending, 1);
-  };
-  return { origin, owner, member, item, site, stock, transfer, withdraw };
 }
 
-test('同仓最后一件：网页已出库，离线重复领用作废后不回增余额，也不借用其他仓库存', { timeout: 60000 }, async t => {
-  const { origin, member, item, site, stock, withdraw } = await allocatedLab(t);
-  await withTerminal(await site('a'), async desk => {
-    desk.link.offline = true;
-    await withdraw(desk, 1);
-    const id = randomUUID();
-    const online = () => request('/api/transactions', {
-      origin, session: member, method: 'POST', requestHeaders: { 'x-request-id': id },
-      body: { materialId: item, type: 'out', warehouseId: 'a', quantity: 1, counterparty: 'Lab' },
-    });
-    assert.equal((await online()).response.status, 201);
-    desk.link.offline = false;
-    const conflict = await desk.until('offline duplicate needs review', async () => (await desk.status()).blocked);
-    assert.equal(await stock(desk), 0);
-    await desk.request('/api/warehouse/sync-retry', {
-      operationId: conflict.operationId, attempt: conflict.attempt, action: 'void', note: '已核实为网页重复登记',
-    });
-    await desk.until('void reconciled', async () => (await desk.status()).voided === 1 && await stock(desk) === 0);
-    await desk.restart();
-    assert.equal((await desk.status()).pending, 0);
-    assert.equal(await stock(desk), 0);
-    assert.equal((await online()).response.status, 200);
-    const central = (await request('/api/bootstrap', { origin, session: member })).payload;
-    assert.equal(central.transactionTotal, 1);
-    assert.equal(central.materials.find(m => m.id === item).quantity, 10);
-    const balances = await request('/api/warehouse-balances?materialId=' + item, { origin, session: member });
-    assert.deepEqual(balances.payload.map(r => r.quantity), [0, 10]);
-  });
-});
-
-test('分仓联验：双机断网领用与调拨冲突，重启后复核原单并恢复两仓余额', { timeout: 75000 }, async t => {
-  const { origin, owner, item, site, stock, transfer, withdraw } = await allocatedLab(t);
-  const a = await site('a');
-  const b = await site('b');
-  await withTerminal(a, first => withTerminal(b, async second => {
-    first.link.offline = second.link.offline = true;
-    await Promise.all([withdraw(first, 1), withdraw(second, 2)]);
-    await transfer('a', 'b');
-    assert.deepEqual(await Promise.all([stock(first), stock(second)]), [0, 8]);
-    second.link.dropNextApplied = true;
-    first.link.offline = second.link.offline = false;
-    const blocked = await first.until('first warehouse conflict', async () => (await first.status()).blocked);
-    await second.until('second warehouse applied, reply lost', () => second.link.offline);
-    assert.equal(first.link.receipts[0].balances[0].quantity, 0.5);
-    await Promise.all([first.restart(), second.restart()]);
-    assert.equal((await first.status()).blocked.operationId, blocked.operationId);
-    assert.equal((await second.status()).pending, 1);
-    second.link.offline = false;
-    await second.until('second warehouse catches up', async () => (await second.status()).applied === 1 && await stock(second) === 8.5);
-    assert.deepEqual(second.link.receipts[1], second.link.receipts[0]);
-    assert.equal(await stock(first), 0);
-    await transfer('b', 'a');
-    await second.until('transfer alone refreshes other warehouse', async () => await stock(second) === 8);
-    assert.equal(await stock(first), 0);
-    await first.request('/api/warehouse/sync-retry', { operationId: blocked.operationId, attempt: blocked.attempt,
-      action: 'retry', note: '已核对调拨退回和实际领用数量' });
-    await first.until('original movement accepted', async () => (await first.status()).applied === 1);
-    assert.equal(first.link.receipts.at(-1).operationId, blocked.operationId);
-    const central = (await request('/api/bootstrap', { origin, session: owner })).payload;
-    assert.equal(central.transactionTotal, 2);
-    assert.equal(central.materials.find(m => m.id === item).quantity, 8);
-    assert.deepEqual((await request('/api/warehouse-balances?materialId=' + item, { origin, session: owner })).payload.map(r => r.quantity), [0, 8]);
-    assert.deepEqual(await Promise.all([stock(first), stock(second)]), [0, 8]);
-  }));
-});
+warehouseBalanceContract(test, allocatedLab);
 
 test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核保留原单', async () => {
   const children = [];

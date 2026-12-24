@@ -13,6 +13,7 @@
     "./application/inventory/merge-preview": "./src/application/inventory/merge-preview.mjs",
     "./application/inventory/execute-quantity-import": "./src/application/inventory/execute-quantity-import.mjs",
     "./application/inventory/quantity-registration": "./src/application/inventory/quantity-registration.mjs",
+    "./application/inventory/warehouse-transfer": "./src/application/inventory/warehouse-transfer.mjs",
     "./application/inventory/stock-correction": "./src/application/inventory/stock-correction.mjs",
     "./domain/inventory/expiry": "./src/domain/inventory/expiry.mjs",
     "./domain/inventory/migration": "./src/domain/inventory/migration.mjs",
