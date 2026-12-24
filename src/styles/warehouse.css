@@ -170,9 +170,11 @@ main:has(#identify:not([hidden])) { max-width: 41rem; padding-top: clamp(1.25rem
 .reader-mark svg + svg { border-left: 1px solid #b7cdc7; padding-left: 1.5rem; width: 79px; }
 #identify-title { font-size: 2.25rem; line-height: 1.25; }
 #badge-help { font-size: 1.125rem; margin-top: .8rem; }
-#badge-form { margin-top: 2rem; }
-#badge-form :is(input, button) { min-height: 3.75rem; font-size: 1.125rem; padding-inline: 1.15rem; }
-#badge-form input { border-color: var(--accent); }
+#badge-form { margin: 1.25rem auto; max-width: 28rem; }
+#badge-form input { border-color: var(--accent); text-align: center; }
+#badge-form input:placeholder-shown { grid-column: 1 / -1; background: #e7f3ef; border-color: transparent; }
+#badge-form input::placeholder { color: var(--accent); opacity: 1; }
+#badge:placeholder-shown + button { display: none; }
 .identify-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-block: 1rem .5rem; }
 #badge-camera-slot { grid-column: 1 / -1; grid-row: 2; }
 #badge-camera-slot:not(:has(#camera-tools-panel:not([hidden]))) { display: none; }
@@ -245,6 +247,43 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
   pointer-events: none;
 }
 .cart-scroll, #search-options { min-height: 0; }
+.cart-line > :first-child:has(.change-party:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: .5rem;
+}
+.cart-line :is(strong, small) { grid-column: 1; }
+#register :is(.use-available, #undo-remove), #test-devices {
+  min-height: 2.75rem; padding: .35rem .6rem; font-size: .95rem; color: var(--accent);
+}
+.use-available { grid-column: 1; justify-self: start; margin-top: .35rem; }
+#confirm-form .cart-heading { flex-wrap: wrap; }
+#device-dialog {
+  width: min(31rem, calc(100% - 2rem)); max-height: 90dvh; border: 0;
+  border-radius: 28px; padding: 1.5rem; color: inherit;
+}
+#device-dialog::backdrop { background: rgb(23 36 47 / .48); }
+#device-close { border: 0; border-radius: 50%; }
+#device-status { margin-block: 1rem; color: var(--accent); font-weight: 600; }
+#device-dialog .actions { justify-content: end; margin-bottom: 0; }
+#party-dialog #idle-warning { margin-top: .75rem; flex-wrap: wrap; }
+#party-dialog:has(#idle-warning:not([hidden])) #party-list { max-height: 32dvh; }
+#register .change-party {
+  grid-column: 2; grid-row: 1 / 4; align-self: center;
+  min-block-size: 2.75rem; min-height: 2.75rem; padding: .35rem;
+  font-size: .95rem; color: var(--accent); border: 0;
+}
+.change-party:enabled:not(:hover) { background: transparent; }
+.line-party { grid-column: 1 / -1; display: flex; gap: .6rem; align-items: end; }
+.line-party label { flex: 1; font-size: .95rem; color: var(--accent); }
+.line-party button { flex: none; }
+#party-dialog { width: min(31rem, calc(100% - 2rem)); max-height: 85dvh; border: 0; border-radius: 28px; color: inherit; padding: 1.5rem; }
+#party-dialog::backdrop { background: rgb(23 36 47 / .48); }
+#party-close { border: 0; border-radius: 50%; width: 2.75rem; color: var(--muted); }
+#party-list { max-height: 48dvh; overflow: auto; overflow-wrap: anywhere; }
+#party-list h3 { margin: 1rem 0 .25rem; color: var(--accent); font-size: 1.1rem; }
+#party-list p { margin: .3rem 0; }
+#party-dialog .actions { justify-content: end; margin-bottom: 0; }
 .confirmation { padding-top: .8rem; border-top: 1px solid var(--line); }
 :is(#direction-dialog, #credential-dialog) { max-width: min(29rem, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: 1.5rem; padding: 1.35rem; color: inherit; }
 :is(#direction-dialog, #credential-dialog)::backdrop { background: rgb(23 36 47 / .48); }
@@ -317,8 +356,14 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
 .credential-section h3 { font-size: 1.1rem; }
 .credential-section form { margin-top: .75rem; }
 .credential-section .actions { margin-bottom: 0; }
+#card-section h3 { display: flex; align-items: center; gap: .5rem; }
+#card-section svg, #card-preview { color: var(--accent); }
+#card-preview { margin-top: .55rem; overflow-wrap: anywhere; font-weight: 600; }
+#card { min-height: 3rem; }
+#card::placeholder { color: var(--muted); opacity: 1; }
 #view-badge { display: inline-flex; align-items: center; gap: .55rem; }
 .credentials-heading { flex-wrap: wrap; }
+.credentials-heading h2 { margin-right: auto; }
 #badge-heading { overflow-wrap: anywhere; }
 #issued { margin-top: .85rem; }
 #badge-qr { display: block; width: 192px; max-width: 100%; height: auto; margin-block-end: .6rem; }

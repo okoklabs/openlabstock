@@ -1,5 +1,5 @@
 ---
-import { ScanLine, Nfc, Camera, CircleCheck, UserRound, Plus, Minus, Trash2, ClipboardList, ArrowDownToLine, ArrowUpFromLine, ListChecks, LogOut, QrCode, Search, Video } from 'lucide-react';
+import { ScanLine, Nfc, Camera, CircleCheck, UserRound, Plus, Minus, Trash2, ClipboardList, ArrowDownToLine, ArrowUpFromLine, ListChecks, LogOut, QrCode, Search, Video, PencilLine, X, Undo2, ScanBarcode } from 'lucide-react';
 import '../styles/warehouse.css';
 ---
 <!doctype html>
@@ -32,9 +32,9 @@ import '../styles/warehouse.css';
       <section id="identify" aria-labelledby="identify-title" hidden>
         <div class="reader-mark" aria-hidden="true"><QrCode size={54} strokeWidth={1.6} /><Nfc size={54} strokeWidth={1.6} /></div>
         <h2 id="identify-title">请扫个人码或刷卡</h2>
-        <p id="badge-help" class="hint">先确认身份，再扫物品。没带码或卡？可用下方账号密码登记。</p>
+        <p id="badge-help" class="hint">无需点击，直接扫码或刷卡。识别后再扫物品。</p>
         <form id="badge-form" class="inline-form">
-          <input id="badge" aria-label="个人码或卡号" placeholder="等待扫码或刷卡" type="password" maxlength="128" autocomplete="off" aria-describedby="badge-help" required />
+          <input id="badge" aria-label="个人码或卡号" placeholder="等待识别，也可手动输入卡号" type="password" maxlength="128" autocomplete="off" aria-describedby="badge-help" required />
           <button type="submit" class="primary"><UserRound size={20} aria-hidden="true" />识别成员</button>
         </form>
         <div class="identify-options">
@@ -111,7 +111,11 @@ import '../styles/warehouse.css';
         </div>
         </div>
         <form id="confirm-form">
-          <div class="cart-heading"><h2 id="cart-title" tabindex="-1">登记清单</h2><span id="cart-count">0 项</span></div>
+          <div class="cart-heading">
+            <h2 id="cart-title" tabindex="-1">登记清单</h2>
+            <button type="button" id="undo-remove" hidden><Undo2 size={18} aria-hidden="true" />撤销移除</button>
+            <span id="cart-count">0 项</span>
+          </div>
           <div class="cart-scroll">
             <div id="cart-empty" class="hint"><ClipboardList size={42} strokeWidth={1.5} aria-hidden="true" /><strong>扫标签，或输入名称添加物品</strong><span id="cart-next"></span></div>
             <template id="quantity-controls">
@@ -123,6 +127,13 @@ import '../styles/warehouse.css';
               <button class="remove-line" type="button"><Trash2 size={20} aria-hidden="true" /></button>
             </template>
             <ol id="cart"></ol>
+            <template id="line-party-controls">
+              <button type="button" class="change-party"><PencilLine size={16} aria-hidden="true" /><span></span></button>
+              <div class="line-party" hidden>
+                <label class="input-label"><span></span><input maxlength="120" autocomplete="off" required /></label>
+                <button type="button">恢复默认</button>
+              </div>
+            </template>
           </div>
           <div class="confirmation">
           <div class="confirm-fields">
@@ -137,9 +148,22 @@ import '../styles/warehouse.css';
         </form>
       </section>
 
+      <dialog id="party-dialog" aria-labelledby="party-title">
+        <div class="cart-heading">
+          <h2 id="party-title"></h2>
+          <button id="party-close" type="button" aria-label="关闭核对"><X size={20} aria-hidden="true" /></button>
+        </div>
+        <div id="party-list"></div>
+        <p class="keyboard-help">按空格操作，Esc 返回修改</p>
+        <div class="actions">
+          <button type="button" id="party-back" autofocus>返回修改</button>
+          <button type="button" class="primary" id="party-submit"></button>
+        </div>
+      </dialog>
       <dialog id="direction-dialog" aria-labelledby="direction-dialog-title">
         <h2 id="direction-dialog-title">切换登记类型？</h2>
         <p class="hint">保留物品和数量。已选的库存明细、来源或去向需要重新填写。</p>
+        <p class="keyboard-help">按空格操作，Esc 取消</p>
         <form method="dialog" class="actions">
           <button value="cancel" autofocus>继续当前登记</button>
           <button value="accept" class="primary">切换</button>
@@ -149,6 +173,7 @@ import '../styles/warehouse.css';
       <dialog id="credential-dialog" aria-labelledby="credential-dialog-title">
         <h2 id="credential-dialog-title"></h2>
         <p id="credential-dialog-description" class="hint"></p>
+        <p class="keyboard-help">按空格操作，Esc 取消</p>
         <form method="dialog" class="actions">
           <button value="cancel" autofocus>取消</button>
           <button id="confirm-credential" value="accept" class="primary">确认</button>
@@ -186,6 +211,7 @@ import '../styles/warehouse.css';
       <section id="setup" aria-labelledby="setup-title" hidden>
         <div class="cart-heading credentials-heading">
           <h2 id="setup-title">个人码与卡片</h2>
+          <button type="button" id="test-devices" aria-haspopup="dialog"><ScanBarcode size={20} aria-hidden="true" />设备自检</button>
           <button id="handoff-terminal" type="button"><LogOut size={16} aria-hidden="true" /><span id="handoff-terminal-label">退出并进入登记待机</span></button>
         </div>
         <div class="member-picker" id="member-picker">
@@ -201,6 +227,19 @@ import '../styles/warehouse.css';
           <p class="hint"><span id="member-source"></span> <a href="/?view=members">前往成员管理</a></p>
           <p id="member-selection" tabindex="-1" hidden>已选： <strong id="selected-member-name"></strong> <span id="selected-member-account"></span></p>
         </div>
+        <dialog id="device-dialog" aria-labelledby="device-title">
+          <div class="cart-heading">
+            <h2 id="device-title">设备自检</h2>
+            <button type="button" id="device-close" aria-label="关闭自检"><X size={20} aria-hidden="true" /></button>
+          </div>
+          <p class="hint">直接刷卡或扫标签。这里只检查输入，不绑定卡片、不登记库存。</p>
+          <p id="device-status" role="status">等待读卡器或扫码枪输入，请使用回车结尾。</p>
+          <button type="button" id="test-camera" aria-controls="camera-tools-panel" aria-expanded="false" autofocus>
+            <Camera size={20} aria-hidden="true" /><span id="test-camera-label">测试摄像头</span>
+          </button>
+          <div id="test-camera-slot"></div>
+          <div class="actions"><button type="button" id="device-done" class="primary">完成自检</button></div>
+        </dialog>
         <div id="member-credentials" hidden>
           <div class="credential-section">
             <h3 id="badge-heading">个人二维码</h3>
@@ -219,11 +258,12 @@ import '../styles/warehouse.css';
             </div>
           </div>
           <div class="credential-section" id="card-section">
-            <h3>已有校园卡 / NFC 卡</h3>
+            <h3><Nfc size={22} aria-hidden="true" />校园卡 / NFC 卡</h3>
             <p id="card-status" class="hint" aria-live="polite">先选择成员。</p>
             <form id="card-form">
-              <label class="input-label">读取卡号<input id="card" type="password" maxlength="128" autocomplete="off" aria-describedby="card-help" required /></label>
-              <p id="card-help" class="hint">选中输入框后刷卡，再选择「保存绑定」。系统仅记录绑定关系，卡片内容保持原样。</p>
+              <input id="card" aria-label="读取卡号" placeholder="请直接刷卡，也可手动输入卡号" type="password" maxlength="128" autocomplete="off" aria-describedby="card-help card-preview" required />
+              <p id="card-preview" role="status" hidden></p>
+              <p id="card-help" class="hint">刷卡不会自动保存，也不会改写卡片。</p>
               <div class="actions"><button id="bind-card" type="submit" class="primary" value="bind" disabled>保存绑定</button><button id="unbind-card" type="submit" value="unbind" formnovalidate disabled>解绑卡片</button></div>
             </form>
           </div>

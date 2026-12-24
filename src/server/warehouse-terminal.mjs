@@ -252,7 +252,11 @@ export function normalizeBatch(input) {
   const { requestId, type, counterparty, note = '', lines } = input ?? {};
   if (typeof requestId !== 'string' || !materialIdPattern.test(requestId) || !['in', 'out'].includes(type)) throw failure(400, '登记批次或类型无效。');
   if (!Array.isArray(lines) || !lines.length || lines.length > maxLines) throw failure(400, '一次请登记 1 至 50 项物品。');
-  if (typeof counterparty !== 'string' || !counterparty.trim() || counterparty.length > 120) throw failure(400, '请填写来源或去向，最多 120 字。');
+  // Mixed batches have no shared value. Older receivers must reject them rather
+  // than silently discarding line overrides and writing the wrong destinations.
+  const validParty = value => typeof value === 'string' && value.length <= 120 && value.trim() !== '';
+  if (counterparty !== null && !validParty(counterparty)) throw failure(400, '请填写来源或去向，最多 120 字。');
+  const mixed = counterparty === null || lines.some(line => line?.counterparty !== undefined);
   if (typeof note !== 'string' || note.length > 500) throw failure(400, '备注最多 500 字。');
   const seen = new Set();
   const cleanLines = lines.map((line) => {
@@ -261,11 +265,14 @@ export function normalizeBatch(input) {
     const id = line.id.toLowerCase();
     if (seen.has(id)) throw failure(400, '同一标签只登记一行，请调整该行数量。');
     seen.add(id);
-    if (line.kind === 'material') return { id, kind: line.kind, quantity: line.quantity };
+    const party = line.counterparty === undefined ? counterparty : line.counterparty;
+    if (!validParty(party)) throw failure(400, '请核对每项物品的来源或去向，最多 120 字。');
+    const entry = { id, kind: line.kind, quantity: line.quantity, ...(mixed ? { counterparty: party.trim() } : {}) };
+    if (line.kind === 'material') return entry;
     if (typeof line.statusId !== 'string' || !materialIdPattern.test(line.statusId)
       || typeof line.positionCode !== 'string' || line.positionCode.length > 60
       || !['shared', 'user'].includes(line.accessScope)) throw failure(400, '请选择库存单元状态与范围。');
-    return { id, kind: line.kind, quantity: line.quantity, statusId: line.statusId, positionCode: line.positionCode, accessScope: line.accessScope };
+    return { ...entry, statusId: line.statusId, positionCode: line.positionCode, accessScope: line.accessScope };
   });
-  return { requestId: requestId.toLowerCase(), type, counterparty: counterparty.trim(), note: note.trim(), lines: cleanLines };
+  return { requestId: requestId.toLowerCase(), type, counterparty: mixed ? null : counterparty.trim(), note: note.trim(), lines: cleanLines };
 }

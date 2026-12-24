@@ -468,7 +468,15 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
 
     assert.equal((await request('/api/transactions', { origin: receiverA, session: centerA, method: 'POST', body: { materialId: second.id, quantity: second.quantity, type: 'out' } })).response.status, 201);
     putA = await register(terminalA);
-    assert.equal((await putA(batch(material(first, 1), material(second, 1)))).response.status, 201);
+    const mixed = { ...batch(material(first, 1), { ...material(second, 1), counterparty: ' B305 ' }),
+      note: '多去向补传', counterparty: 'A302' };
+    for (const invalid of ['', '   ', '房'.repeat(121), 42, null]) {
+      assert.equal((await putA(batch({ ...material(first, 1), counterparty: invalid }))).response.status, 400);
+    }
+    assert.equal((await putA({ ...mixed, counterparty: null })).response.status, 400);
+    assert.equal((await putA(mixed)).response.status, 201);
+    assert.equal((await putA(mixed)).response.status, 200);
+    assert.equal((await putA({ ...mixed, counterparty: 'A303' })).response.status, 409);
     assert.equal((await putA(batch(material(first, 1)))).response.status, 201);
     await poll(() => status(terminalA, ownerA), (value) => value.conflict === 1 && value.pending === 1);
     assert.match((await status(terminalA, ownerA)).blocked.reason, /库存不足/);
@@ -491,6 +499,13 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     await poll(() => status(terminalA, ownerA), (value) => value.applied === queued + 2 && !value.conflict && !value.pending);
     assert.equal(await read(receiverA, centerA, first), first.quantity - 2);
     assert.equal(await read(receiverA, centerA, second), 1);
+    for (const [origin, session] of [[terminalA, ownerA], [receiverA, centerA]]) {
+      const { payload } = await request('/api/transactions?mode=export', { origin, session });
+      const records = payload.transactions.filter(record => record.note === mixed.note);
+      assert.equal(records.length, 2);
+      assert.equal(records.find(record => record.materialId === first.id).counterparty, 'A302');
+      assert.equal(records.find(record => record.materialId === second.id).counterparty, 'B305');
+    }
     const audit = await request('/api/audit-logs?mode=export', { origin: terminalA, session: ownerA });
     assert.match(JSON.stringify(audit.payload), /warehouse\.sync_retry/);
     assert.match(JSON.stringify(audit.payload), /中心补货后核对原单/);

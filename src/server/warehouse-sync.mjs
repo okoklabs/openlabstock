@@ -636,7 +636,11 @@ export async function applyWarehouseOperation(repository, operation) {
       const actor = { ...member, role: 'member', isOwner: false };
       if (registration) return [await repository.registerWorkbench(actor, registration, occurredAt)];
       const results = [];
-      for (const line of batch.lines) results.push(await repository.registerLine(actor, batch, line, occurredAt));
+      for (const line of batch.lines) {
+        // Storage adapters consume a concrete counterparty for the current line.
+        const effective = line.counterparty ? { ...batch, counterparty: line.counterparty } : batch;
+        results.push(await repository.registerLine(actor, effective, line, occurredAt));
+      }
       return results;
     });
     const records = batch ? { transactionIds: recordIds } : { recordIds };
