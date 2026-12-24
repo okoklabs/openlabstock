@@ -8,25 +8,38 @@ export function warehouseMembers(db) {
 
 // Called inside one read snapshot. Stop at the existing result limit before loading
 // choices, and never materialize another member's private balances.
-export function warehouseCatalog(db, { target, query, userId, quantityOnly }) {
+export function warehouseCatalog(db, { target, query, userId, quantityOnly, categories, category, offset = 0 }) {
+  if (categories) {
+    const rows = db.prepare(`SELECT DISTINCT category FROM materials m WHERE active = 1
+      AND (tracking_mode = 'quantity' OR (? = 0 AND EXISTS (
+        SELECT 1 FROM inventory_units u WHERE u.material_id = m.id AND u.active = 1
+      ))) ORDER BY category`).all(Number(Boolean(quantityOnly)));
+    return { categories: rows.map(row => row.category) };
+  }
   const items = [];
   const matches = (name, spec) => !query || (name + ' ' + spec).toLowerCase().includes(query);
   const limit = 30;
+  let more = false;
+  const include = () => {
+    if (offset > 0) { offset--; return false; }
+    if (items.length === limit) { more = true; return false; }
+    return true;
+  };
   let tracked = false;
   if (target?.type === 'unit' && quantityOnly) return { unsupported: true };
   if (target?.type === 'material') target = { ...target, id: resolveMaterialLabel(db, target.id) };
   if (target?.type !== 'unit') {
     const sql = 'SELECT id, name, spec, unit, quantity, tracking_mode FROM materials WHERE active = 1';
     const rows = target ? db.prepare(sql + ' AND id = ?').iterate(target.id)
-      : db.prepare(sql + " AND tracking_mode = 'quantity'").iterate();
+      : db.prepare(sql + " AND tracking_mode = 'quantity' AND (? IS NULL OR category = ?) ORDER BY rowid").iterate(category ?? null, category ?? null);
     for (const { id, name, spec, unit, quantity, tracking_mode } of rows) {
       if (tracking_mode !== 'quantity') {
         if (quantityOnly) return { unsupported: true };
         tracked = true;
         break;
       }
-      if (matches(name, spec)) items.push({ id, name, spec, unit, quantity, kind: 'material' });
-      if (items.length === limit || target) return { items };
+      if (matches(name, spec) && include()) items.push({ id, name, spec, unit, quantity, kind: 'material' });
+      if (more || target) return { items, more };
     }
     if (quantityOnly || (target && !tracked)) return { items };
   }
@@ -35,17 +48,20 @@ export function warehouseCatalog(db, { target, query, userId, quantityOnly }) {
     u.position_code AS positionCode, m.name, m.unit FROM inventory_units u
     JOIN materials m ON m.id = u.material_id WHERE u.active = 1 AND m.active = 1`;
   const rows = target ? db.prepare(sql + (target.type === 'unit' ? ' AND u.id = ?' : ' AND u.material_id = ? ORDER BY u.rowid')).iterate(target.id)
-    : db.prepare(sql + ' ORDER BY u.rowid').iterate();
+    : db.prepare(sql + ' AND (? IS NULL OR m.category = ?) ORDER BY u.rowid').iterate(category ?? null, category ?? null);
   const selected = new Map();
   for (const row of rows) {
     const spec = inventoryUnitDisplayLabel(row);
     if (!matches(row.name, spec)) continue;
+    if (!include()) {
+      if (more) break;
+      continue;
+    }
     const item = { id: row.id, materialId: row.materialId, kind: 'unit', name: row.name, spec, unit: row.unit, choices: [] };
     selected.set(row.id, item);
     items.push(item);
-    if (items.length === limit) break;
   }
-  if (!selected.size) return { items, tracked };
+  if (!selected.size) return { items, tracked, more };
   const ids = [...new Set([...selected.values()].map(item => item.materialId))];
   const inventoryStatuses = db.prepare(`SELECT id, material_id AS materialId, name, sort_order AS sortOrder, active
     FROM inventory_statuses WHERE usable = 1 AND terminal = 0 AND material_id IN (${ids.map(() => '?')})`).all(...ids);
@@ -61,5 +77,5 @@ export function warehouseCatalog(db, { target, query, userId, quantityOnly }) {
     const status = item.statuses.find(candidate => candidate.id === statusId);
     if (status) item.choices.push({ statusId, statusName: status.name, accessScope, positionCode, quantity });
   }
-  return { items };
+  return { items, more };
 }

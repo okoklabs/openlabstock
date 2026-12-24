@@ -1,5 +1,5 @@
 import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
-import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { addQuantity, reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncParts, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { createQrFrameRetry, loadZxing } from './qr-reader';
 
@@ -8,7 +8,7 @@ type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'u
 type BaseItem = { id: string; name: string; spec: string; unit: string };
 type Item = BaseItem & ({ kind: 'material'; quantity: number } | { kind: 'unit'; choices: Choice[]; statuses: { id: string; name: string }[] });
 type Line = { item: Item; quantity: number; choice: string };
-type Identity = { sessionId: string; name: string; group: string; expiresInMs: number };
+type Identity = { sessionId: string; name: string; group: string; expiresInMs: number; canExtend: boolean };
 type Member = { id: string; name: string; username: string; cardBound: boolean };
 type BadgeStatus = 'ready' | 'active' | 'legacy' | 'revoked';
 type BadgeResult = { badgeStatus: BadgeStatus; code?: string };
@@ -61,9 +61,11 @@ let loadingOverview = false;
 let loadingReview = false;
 let identity: Identity | null = null;
 let expiry: number | undefined;
+let warningTimer: number | undefined;
 let lastTouch = 0;
 let busy = false;
 let pending: object | null = null;
+const video = element<HTMLVideoElement>('camera-video');
 let cameraControls: { stop: () => void } | null = null;
 let cameraStream: MediaStream | null = null;
 let cameraGeneration = 0;
@@ -86,10 +88,28 @@ async function api<T>(path: string, body?: object, sessionId = identity?.session
   return payload as T;
 }
 
+let receiptTimer: number | undefined;
 function message(text = '', error = false) {
+  window.clearTimeout(receiptTimer);
+  element('receipt').hidden = true;
   notice.textContent = text;
   notice.toggleAttribute('data-error', error);
 }
+
+function showReceipt(title: string) {
+  element('receipt-title').textContent = title;
+  element('receipt').hidden = false;
+  receiptTimer = window.setTimeout(() => message(), 5000);
+}
+
+button('dismiss-receipt').addEventListener('click', () => {
+  message();
+  badge.focus();
+});
+badge.addEventListener('input', () => {
+  if (!element('receipt').hidden) message();
+  if (cameraOpening || cameraControls) stopCamera();
+});
 
 function focusScanner(field: HTMLInputElement) {
   if (window.matchMedia('(pointer: fine)').matches) field.focus();
@@ -112,34 +132,52 @@ function stopCamera(feedback = '') {
   cameraControls = null;
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = null;
-  const video = element<HTMLVideoElement>('camera-video');
   video.pause();
   video.srcObject = null;
   element('camera-preview').hidden = true;
   updateCameraReview();
   element('camera-tools-panel').hidden = !feedback;
-  button('camera-toggle').setAttribute('aria-expanded', String(Boolean(feedback)));
+  for (const id of ['camera-toggle', 'badge-camera']) {
+    button(id).setAttribute('aria-expanded', String(Boolean(feedback) && !button(id).closest('[hidden]')));
+  }
+  element('badge-camera-label').textContent = '用摄像头扫个人码';
   element('camera-toggle-label').textContent = '用摄像头扫码';
   setCameraStatus(feedback, Boolean(feedback));
 }
 
+// Camera orientation can change while the stream is playing on a tablet.
+video.addEventListener('resize', () => {
+  if (video.videoWidth && video.videoHeight) {
+    element('camera-preview').style.setProperty('--camera-ratio', String(video.videoWidth / video.videoHeight));
+  }
+});
+
 async function startCamera() {
-  if (!identity || pending || busy || cameraOpening || cameraControls || document.hidden) return;
+  if (pending || busy || cameraOpening || cameraControls || document.hidden) return;
+  const readingBadge = !identity;
+  const fallback = readingBadge ? '可用扫码枪、刷卡或输入账号密码。' : '可用扫码枪或输入物品名称查找。';
+  if (readingBadge && element('identify').hidden) return;
+  if (readingBadge) {
+    element<HTMLDetailsElement>('manual-login').open = false;
+    form('login-form').reset();
+    badge.value = '';
+  }
   const generation = ++cameraGeneration;
-  const toggle = button('camera-toggle');
+  const toggle = button(readingBadge ? 'badge-camera' : 'camera-toggle');
+  const toggleLabel = element(readingBadge ? 'badge-camera-label' : 'camera-toggle-label');
   const panel = element('camera-tools-panel');
   const preview = element('camera-preview');
-  const video = element<HTMLVideoElement>('camera-video');
+  element(readingBadge ? 'badge-camera-slot' : 'item-camera-slot').append(panel);
   panel.hidden = false;
   toggle.setAttribute('aria-expanded', 'true');
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    setCameraStatus('当前地址不能使用摄像头。请在登记机上打开本机工作台，或使用扫码枪、手工查找。', true);
+    setCameraStatus('当前地址不能使用摄像头。' + fallback, true);
     return;
   }
   clearResults();
   message();
   cameraOpening = true;
-  element('camera-toggle-label').textContent = '取消打开摄像头';
+  toggleLabel.textContent = '取消打开摄像头';
   setCameraStatus('正在打开摄像头…');
   try {
     const { BrowserQRCodeReader } = await loadZxing();
@@ -148,20 +186,31 @@ async function startCamera() {
     if (generation !== cameraGeneration) { stream.getTracks().forEach((track) => track.stop()); return; }
     cameraStream = stream;
     for (const track of stream.getVideoTracks()) track.addEventListener('ended', () => {
-      if (generation === cameraGeneration) stopCamera('摄像头已断开。可重新打开，或用扫码枪、手工查找继续。');
+      if (generation === cameraGeneration) stopCamera('摄像头已断开。' + fallback);
     });
     video.srcObject = stream;
     const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 180, delayBetweenScanSuccess: 700 });
     const retryFrame = createQrFrameRetry(reader, video);
     let lastCode = '';
-    setCameraStatus('将物品二维码对准取景框。');
+    setCameraStatus(readingBadge ? '将个人码对准取景框。' : '将物品二维码对准取景框。');
     const controls = await reader.decodeFromVideoElement(video, (result) => {
-      if (generation !== cameraGeneration || !identity || busy || pending || directionDialog.open) return;
+      if (generation !== cameraGeneration || readingBadge !== !identity || busy || pending || directionDialog.open) return;
       const code = (result?.getText() ?? retryFrame()).trim();
       const target = inventoryTargetFromQrText(code);
       const key = target ? `${target.type}:${target.id.toLowerCase()}` : code;
       if (!key || key === lastCode) return;
       lastCode = key;
+      if (readingBadge) {
+        if (!/^OLS1[A-F0-9]{32}$/i.test(code)) {
+          setCameraStatus('请先扫个人码，识别成员后再扫物品。', true);
+          return;
+        }
+        stopCamera();
+        void run(() => identify({ code })).finally(() => {
+          if (!identity && !document.hidden) focusScanner(badge);
+        });
+        return;
+      }
       touchSession();
       void run(() => lookupItem(code, true), undefined, setCameraStatus);
     });
@@ -169,20 +218,24 @@ async function startCamera() {
     cameraControls = controls;
     preview.hidden = false;
     updateCameraReview();
-    element('camera-toggle-label').textContent = '关闭摄像头';
+    toggleLabel.textContent = '关闭摄像头';
   } catch (failure) {
     if (generation !== cameraGeneration) return;
     const name = (failure as { name?: string }).name;
-    stopCamera(name === 'NotAllowedError'
-      ? '没有摄像头权限。可在浏览器设置中允许，或用扫码枪、手工查找继续。'
-      : name === 'NotFoundError' ? '未找到摄像头。可接上摄像头，或用扫码枪、手工查找继续。'
-      : '无法打开摄像头。请检查设备是否被占用，或用扫码枪、手工查找继续。');
+    const reason = name === 'NotAllowedError' ? '没有摄像头权限。'
+      : name === 'NotFoundError' ? '未找到摄像头。' : '无法打开摄像头，请检查设备是否被占用。';
+    stopCamera(reason + fallback);
   } finally {
     if (generation === cameraGeneration) cameraOpening = false;
   }
 }
 
-button('camera-toggle').addEventListener('click', () => {
+element('manual-login').addEventListener('toggle', () => {
+  if (element<HTMLDetailsElement>('manual-login').open) {
+    stopCamera();
+  }
+});
+for (const id of ['camera-toggle', 'badge-camera']) button(id).addEventListener('click', () => {
   if (cameraOpening || cameraControls) stopCamera();
   else void startCamera();
 });
@@ -193,7 +246,21 @@ button('camera-review').addEventListener('click', () => {
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); });
 window.addEventListener('pagehide', () => stopCamera());
 
+let searchTimer: number | undefined;
+let searchVersion = 0;
+const searchButton = form('scan-form').querySelector('button')!;
+function updateSearchAction() {
+  element('search-action').textContent = scan.value.trim() ? '查找' : '按分类找';
+}
 function clearResults() {
+  window.clearTimeout(searchTimer);
+  searchVersion++;
+  searchButton.setAttribute('aria-expanded', 'false');
+  element('search-summary').textContent = '';
+  for (const id of ['previous-items', 'next-items', 'back-categories']) {
+    button(id).hidden = true;
+    button(id).onclick = null;
+  }
   results.replaceChildren();
   element('search-options').hidden = true;
 }
@@ -202,6 +269,8 @@ function waitForMember(text = '', error = false) {
   const previous = identity;
   identity = null;
   window.clearTimeout(expiry);
+  clearIdleWarning();
+  if (credentialDialog.open) credentialDialog.close('cancel');
   pending = null;
   stopCamera();
   rows.clear();
@@ -211,7 +280,9 @@ function waitForMember(text = '', error = false) {
   requestedDirection = undefined;
   if (directionDialog.open) directionDialog.close();
   for (const id of ['badge-form', 'login-form', 'scan-form', 'confirm-form']) form(id).reset();
+  updateSearchAction();
   element<HTMLDetailsElement>('manual-login').open = false;
+  element<HTMLDetailsElement>('warehouse-recovery').open = false;
   element('register').hidden = true;
   element('identify').hidden = false;
   direction = 'out';
@@ -222,15 +293,30 @@ function waitForMember(text = '', error = false) {
   if (previous) void api('end', {}, previous.sessionId).catch(() => undefined);
 }
 
+function clearIdleWarning() {
+  window.clearTimeout(warningTimer);
+  element('idle-warning').hidden = true;
+  element('idle-text').textContent = '';
+}
+
 function trackExpiry(next: Identity) {
   identity = next;
   lastTouch = Date.now();
   window.clearTimeout(expiry);
+  clearIdleWarning();
+  warningTimer = window.setTimeout(() => {
+    if (identity !== next) return;
+    const hardLimit = !next.canExtend;
+    button('stay-active').hidden = hardLimit;
+    element('idle-warning').hidden = false;
+    element('idle-text').textContent = hardLimit ? '本次登记即将到时，请尽快确认。'
+      : pending ? '即将退出，请先核对提交结果。' : '即将退出，未提交的清单会清空。';
+  }, Math.max(0, next.expiresInMs - 20_000));
   expiry = window.setTimeout(() => {
     if (busy) {
       expiry = window.setTimeout(() => {
-        if (identity?.sessionId === next.sessionId && lastTouch + next.expiresInMs <= Date.now()) {
-          waitForMember('登记超时。本机不会替你提交，请重新识别。');
+        if (identity === next) {
+          waitForMember(pending ? '提交结果未知，请到工作台流水核对。' : '登记超时。本机不会替你提交，请重新识别。');
         }
       }, 12_500);
       return;
@@ -264,6 +350,9 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement, repor
 function updateControls() {
   const frozen = pending !== null;
   element('counterparty-label').textContent = direction === 'out' ? '去向' : '来源';
+  element('cart-next').textContent = direction === 'out'
+    ? '核对数量、填写去向，确认出库后才扣库存。'
+    : '核对数量、填写来源，确认入库后才增加库存。';
   input('counterparty').placeholder = direction === 'out' ? '房间号、领用人或项目' : '供应商或物品来源';
   confirm.textContent = frozen ? '重试提交' : `确认${direction === 'out' ? '出库' : '入库'}${rows.size ? ` · ${rows.size} 项` : ''}`;
   for (const control of document.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
@@ -273,7 +362,7 @@ function updateControls() {
   updateCameraReview();
 }
 
-function buildChoices(line: Line) {
+function buildChoices(line: Line, changed: () => void) {
   if (line.item.kind !== 'unit') return null;
   const label = document.createElement('label');
   label.className = 'input-label';
@@ -295,7 +384,7 @@ function buildChoices(line: Line) {
   if (select.options.length === 2 && !line.choice) line.choice = select.options[1].value;
   select.value = line.choice;
   select.disabled = pending !== null;
-  select.addEventListener('change', () => { line.choice = select.value; });
+  select.addEventListener('change', () => { line.choice = select.value; changed(); });
   label.append(select);
   return label;
 }
@@ -313,30 +402,57 @@ function drawCart() {
     const spec = document.createElement('small');
     spec.textContent = [item.spec, item.kind === 'material' ? `现有 ${item.quantity} ${item.unit}` : item.unit].filter(Boolean).join(' · ');
     title.append(name, spec);
-    const label = document.createElement('label');
-    label.className = 'input-label';
-    label.textContent = '数量';
-    const quantity = document.createElement('input');
-    quantity.type = 'number';
-    quantity.inputMode = 'decimal';
-    quantity.min = '0';
-    quantity.step = 'any';
-    quantity.required = true;
+    const controls = element<HTMLTemplateElement>('quantity-controls').content.cloneNode(true) as DocumentFragment;
+    const quantity = controls.querySelector('input')!;
+    const [minus, plus, remove] = controls.querySelectorAll('button');
     quantity.value = String(line.quantity);
     quantity.disabled = pending !== null;
     quantity.setAttribute('aria-label', `${item.name}数量`);
-    quantity.addEventListener('input', () => { line.quantity = quantity.valueAsNumber; });
-    label.append(quantity);
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.textContent = '移除';
+    const unit = document.createElement('span');
+    unit.className = 'quantity-unit';
+    unit.textContent = item.unit;
+    quantity.after(unit);
+    const hint = document.createElement('small');
+    hint.id = `available-${item.id}`;
+    hint.setAttribute('role', 'status');
+    quantity.setAttribute('aria-describedby', hint.id);
+    title.append(hint);
+    const updateStep = () => {
+      line.quantity = quantity.valueAsNumber;
+      minus.disabled = pending !== null || !(line.quantity > 1) || addQuantity(line.quantity, -1) === null;
+      plus.disabled = pending !== null || (line.quantity > 0 && addQuantity(line.quantity, 1) === null);
+      const available = item.kind === 'material' ? item.quantity
+        : line.choice ? item.choices[Number(line.choice)]?.quantity : item.choices.length ? undefined : 0;
+      const shortage = direction === 'out' && available !== undefined && line.quantity > available;
+      hint.textContent = !(line.quantity > 0) ? '数量须大于 0' : shortage
+        ? `库存不足，可用 ${available} ${item.unit}` : '';
+      hint.hidden = !hint.textContent;
+      row.toggleAttribute('data-invalid', !hint.hidden);
+      quantity.setCustomValidity(hint.textContent);
+    };
+    quantity.addEventListener('input', updateStep);
+    updateStep();
+    for (const [control, change] of [[minus, -1], [plus, 1]] as const) {
+      control.setAttribute('aria-label', `${change > 0 ? '增加' : '减少'}一份：${item.name}`);
+      control.addEventListener('click', () => {
+        if (pending) return;
+        const value = quantity.valueAsNumber;
+        const next = value > 0 ? addQuantity(value, change) : 1;
+        if (next === null || next <= 0) return;
+        quantity.value = String(next);
+        updateStep();
+        if (control.disabled) quantity.focus();
+      });
+    }
     remove.setAttribute('aria-label', `移除${item.name}`);
+    remove.title = '移除';
     remove.disabled = pending !== null;
     remove.addEventListener('click', () => { rows.delete(item.id); drawCart(); focusScanner(scan); });
     row.append(title);
-    const choices = buildChoices(line);
+    const choices = buildChoices(line, updateStep);
+    if (choices) updateStep();
     if (choices) row.append(choices);
-    row.append(label, remove);
+    row.append(controls);
     cart.append(row);
   }
   element('cart-count').textContent = `${rows.size} 项`;
@@ -351,47 +467,114 @@ function addItem(item: Item, viaCamera = false) {
   if (rows.has(item.id)) {
     const line = [...cart.querySelectorAll<HTMLElement>('[data-item-id]')].find((entry) => entry.dataset.itemId === item.id);
     line?.setAttribute('data-highlighted', '');
-    if (!viaCamera) line?.scrollIntoView({ block: 'nearest' });
-    report(`${item.name}已在清单里。需要更多时，请修改该行数量。`);
+    if (line) {
+      const list = cart.parentElement!;
+      const bounds = list.getBoundingClientRect();
+      const rect = line.getBoundingClientRect();
+      if (rect.top < bounds.top) list.scrollTop += rect.top - bounds.top;
+      else if (rect.bottom > bounds.bottom) list.scrollTop += rect.bottom - bounds.bottom;
+    }
+    report(`${item.name}已在清单里，数量未增加。需要多份请点加号。`);
   } else if (rows.size >= 50) {
     report('一张清单最多 50 项，请先完成当前登记。', true);
   } else {
     rows.set(item.id, { item, quantity: 1, choice: '' });
     drawCart();
-    report(`已添加 ${item.name}。`);
+    const newest = cart.lastElementChild;
+    newest?.setAttribute('data-highlighted', '');
+    const list = cart.parentElement!;
+    if (list.scrollHeight > list.clientHeight) list.scrollTop = list.scrollHeight;
+    report(`已添加 ${[item.name, item.spec].filter(Boolean).join(' · ')} × 1 ${item.unit}`);
   }
   if (!viaCamera) {
     scan.value = '';
+    updateSearchAction();
     focusScanner(scan);
   }
 }
 
-function showResults(items: Item[], source: HTMLInputElement) {
+type CatalogPage = { items?: Item[]; more?: boolean; categories?: string[] };
+
+function showResults(page: CatalogPage, params: URLSearchParams, focus = true) {
   clearResults();
-  if (!items.length) {
-    source.focus();
-    return message('未找到可添加的物品，请换个名称或检查标签。', true);
+  const { items = [], categories } = page;
+  const offset = Number(params.get('offset'));
+  const category = params.get('category');
+  const summary = element('search-summary');
+  const navigate = (query: URLSearchParams) => void run(() => loadCatalog(query));
+  const byCategory = () => navigate(new URLSearchParams({ browse: 'categories' }));
+  const showPage = (index: number) => {
+    const next = new URLSearchParams(params);
+    next.set('offset', String(index));
+    navigate(next);
+  };
+  if (category !== null || (!items.length && !categories)) {
+    button('back-categories').hidden = false;
+    button('back-categories').onclick = () => {
+      scan.value = '';
+      updateSearchAction();
+      byCategory();
+    };
   }
-  for (const [index, item] of items.entries()) {
+  if (offset) {
+    button('previous-items').hidden = false;
+    button('previous-items').onclick = () => showPage(Math.max(0, offset - 30));
+  }
+  if (page.more) {
+    button('next-items').hidden = false;
+    button('next-items').onclick = () => showPage(offset + items.length);
+  }
+  function option(text: string, choose: () => void) {
     const row = document.createElement('li');
     const add = document.createElement('button');
     add.type = 'button';
-    add.textContent = `添加 ${[item.name, item.spec].filter(Boolean).join(' · ')}`;
-    add.tabIndex = index === 0 ? 0 : -1;
+    add.textContent = text;
+    add.tabIndex = results.childElementCount ? -1 : 0;
     add.addEventListener('focus', () => {
       for (const option of results.querySelectorAll('button')) option.tabIndex = option === add ? 0 : -1;
     });
-    add.addEventListener('click', () => {
+    add.addEventListener('click', choose);
+    row.append(add);
+    results.append(row);
+    return add;
+  }
+  for (const name of categories ?? []) {
+    option(name || '未分类', () => navigate(new URLSearchParams({ category: name })));
+  }
+  for (const item of items) {
+    const add = option(`添加 ${[item.name, item.spec].filter(Boolean).join(' · ')}`, () => {
       clearResults();
       addItem(item);
     });
-    row.append(add);
-    results.append(row);
+    const stock = document.createElement('small');
+    stock.textContent = item.kind === 'material' ? `现有 ${item.quantity} ${item.unit}`
+      : item.choices.length === 1 ? `可用 ${item.choices[0].quantity} ${item.unit}`
+      : item.choices.length ? `${item.choices.length} 项可选明细 · ${item.unit}` : '暂无可用库存';
+    add.append(stock);
   }
+  const range = page.more || offset ? `第 ${offset + 1}–${offset + items.length} 项` : `${items.length} 项`;
+  summary.textContent = categories ? (categories.length ? `选择分类 · ${categories.length} 个` : '暂无可登记的物品，请联系管理员。')
+    : !items.length ? '未找到物品，请换个名称或点「全部分类」。'
+    : `${category ?? '选择物品'} · ${range}`;
   element('search-options').hidden = false;
-  results.querySelector('button')?.focus();
-  message(`找到 ${items.length} 项，请选择物品。`);
+  searchButton.setAttribute('aria-expanded', 'true');
+  results.scrollTop = 0;
+  if (focus) (results.querySelector('button') ?? scan).focus();
 }
+
+function closeSearch() {
+  clearResults();
+  scan.focus();
+}
+button('close-search').addEventListener('click', closeSearch);
+scan.addEventListener('keydown', (event) => {
+  if (event.isComposing || element('search-options').hidden) return;
+  if (event.key === 'Escape') closeSearch();
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    results.querySelector('button')?.focus();
+  }
+});
 
 results.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
@@ -410,8 +593,28 @@ results.addEventListener('keydown', (event) => {
   options[(next + options.length) % options.length].focus();
 });
 
-async function identify(payload: object) {
-  const next = await api<Identity>('identify', payload);
+async function identify(payload: { code: string } | { username: FormDataEntryValue | null; password: FormDataEntryValue | null }) {
+  stopCamera();
+  if ('code' in payload && inventoryTargetFromQrText(payload.code.trim())) {
+    message('这是物品标签。请先扫个人码、刷卡或使用账号密码，再扫物品。', true);
+    return;
+  }
+  message('正在识别成员…');
+  let next: Identity;
+  try {
+    next = await api<Identity>('identify', payload);
+  } catch (error) {
+    if (!(error instanceof RequestError) || error.status !== 401) throw error;
+    if ('code' in payload) {
+      message('未识别到成员。请重扫个人码或刷已绑定的卡，也可改用账号密码。', true);
+    } else {
+      message('账号或密码不正确。请重新输入，或点「忘记密码？」查看重置方法。', true);
+      form('login-form').querySelector<HTMLInputElement>('[name="username"]')!.focus();
+    }
+    return;
+  }
+  form('login-form').reset();
+  badge.value = '';
   trackExpiry(next);
   element('member-name').textContent = next.name;
   element('member-group').textContent = next.group;
@@ -432,19 +635,50 @@ onSubmit('badge-form', async () => {
   const code = badge.value;
   badge.value = '';
   await identify({ code });
-});
+}, () => { if (!identity) focusScanner(badge); });
 onSubmit('login-form', async () => {
   const fields = new FormData(form('login-form'));
   form('login-form').reset();
   await identify({ username: fields.get('username'), password: fields.get('password') });
 });
+async function loadCatalog(params: URLSearchParams, auto = false, viaCamera = false) {
+  const member = identity;
+  if (!member || pending) return;
+  const generation = cameraGeneration;
+  const version = ++searchVersion;
+  const current = () => identity?.sessionId === member.sessionId && version === searchVersion
+    && !pending && (!viaCamera || generation === cameraGeneration);
+  try {
+    const page = await api<CatalogPage>(`items?${params}`);
+    if (!current() || (auto && document.activeElement !== scan)) return;
+    if (params.has('code') && page.items?.length === 1 && !page.more && !params.has('offset')) {
+      clearResults();
+      addItem(page.items[0], viaCamera);
+    } else {
+      stopCamera();
+      message();
+      showResults(page, params, !auto);
+    }
+  } catch (error) {
+    if (!current()) return;
+    if (!viaCamera && !auto) scan.select();
+    if (!auto) throw error;
+    if (error instanceof RequestError && error.status === 401) waitForMember(error.message, true);
+    else message('暂时无法自动查找，请点「查找」重试。', true);
+  }
+}
+
 async function lookupItem(value: string, viaCamera = false) {
   if (pending) return;
-  if (!value) return;
+  if (!value) return loadCatalog(new URLSearchParams({ browse: 'categories' }));
   const report = viaCamera ? setCameraStatus : message;
   if (/^OLS1[A-F0-9]{32}$/i.test(value)) {
     report('这是个人码。请先点击「结束 / 换人」，再为下一位成员识别。', true);
-    if (!viaCamera) scan.select();
+    if (!viaCamera) {
+      scan.value = '';
+      updateSearchAction();
+      focusScanner(scan);
+    }
     return;
   }
   const label = Boolean(inventoryTargetFromQrText(value));
@@ -453,33 +687,36 @@ async function lookupItem(value: string, viaCamera = false) {
     if (!viaCamera) scan.select();
     return;
   }
-  const member = identity;
-  const generation = cameraGeneration;
-  try {
-    const { items } = await api<{ items: Item[] }>(`items?${label ? 'code' : 'q'}=${encodeURIComponent(value)}`);
-    if (!member || identity?.sessionId !== member.sessionId || (viaCamera && generation !== cameraGeneration)) return;
-    if (label && items.length === 1) { clearResults(); addItem(items[0], viaCamera); }
-    else {
-      stopCamera();
-      showResults(items, scan);
-    }
-  } catch (error) {
-    if (identity?.sessionId !== member?.sessionId || (viaCamera && generation !== cameraGeneration)) return;
-    if (!viaCamera) scan.select();
-    throw error;
-  }
+  await loadCatalog(new URLSearchParams(label ? { code: value } : { q: value }), false, viaCamera);
 }
 onSubmit('scan-form', async () => {
   stopCamera();
+  clearResults();
   await lookupItem(scan.value.trim());
 });
-scan.addEventListener('input', () => {
+scan.addEventListener('input', (event) => {
   stopCamera();
   clearResults();
+  updateSearchAction();
+  const value = scan.value.trim();
+  if (!value || (event as InputEvent).isComposing || value.length > 120 ||
+    /^(?:OLS1|https?:|[0-9]+$)/i.test(value) || inventoryTargetFromQrText(value)) return;
+  searchTimer = window.setTimeout(() => {
+    if (!busy && !pending && document.activeElement === scan) void loadCatalog(new URLSearchParams({ q: value }), true);
+  }, 300);
 });
 
-button('end-session').addEventListener('click', () => {
-  if (!busy) waitForMember(pending ? '上一次提交结果未知，请在工作台流水中核对。' : '已结束，下一位成员可以开始。');
+button('end-session').addEventListener('click', async () => {
+  if (busy || !identity) return;
+  const sessionId = identity.sessionId;
+  if (pending || rows.size || input('counterparty').value.trim() || input('note').value.trim()) {
+    stopCamera();
+    const leave = pending
+      ? await confirmWarehouseAction('还没收到提交结果', '建议取消后点「重试提交」。现在退出后，请在工作台核对流水，不要重复登记。', '仍然退出')
+      : await confirmWarehouseAction('放弃本次登记？', '换人会清空未提交的清单和填写内容，不会更改库存。', '放弃并换人');
+    if (!leave || sessionId !== identity?.sessionId) return;
+  }
+  waitForMember(pending ? '上一次提交结果未知，请在工作台流水中核对。' : '已结束，下一位成员可以开始。');
 });
 function applyDirection(next: Direction) {
   direction = next;
@@ -539,6 +776,7 @@ onSubmit('confirm-form', async (event) => {
   if (event.submitter !== confirm) return;
   stopCamera();
   if (!pending) {
+    clearResults();
     if ([...rows.values()].some((row) => !(row.quantity > 0) || (row.item.kind === 'unit' && !row.choice))) {
       message('请填写大于零的数量，并为库存单元选择明细。', true);
       return;
@@ -559,9 +797,12 @@ onSubmit('confirm-form', async (event) => {
     drawCart();
   }
   try {
+    confirm.textContent = '正在提交…';
     const receipt = await api<{ count: number; syncQueued?: boolean }>('register', pending);
     const subject = `${receipt.count} 项${direction === 'out' ? '出库' : '入库'}登记`;
+    const title = direction === 'out' ? '出库登记成功' : '入库登记成功';
     waitForMember(receipt.syncQueued ? `${subject}${warehouseQueuedReceipt}` : `${subject}已保存在这台电脑。`);
+    showReceipt(title);
     if (receipt.syncQueued) void refreshSync();
   } catch (error) {
     if (error instanceof RequestError && error.status < 500) {
@@ -569,6 +810,7 @@ onSubmit('confirm-form', async (event) => {
       drawCart();
       throw error;
     }
+    updateControls();
     message('还未收到本次提交结果。请点「重试提交」，系统会按原登记编号确认。', true);
   }
 });
@@ -576,16 +818,23 @@ onSubmit('confirm-form', async (event) => {
 // Typing and operating the page extend the idle timer, background tabs do not.
 function touchSession() {
   if (!identity || busy || Date.now() - lastTouch < 20_000) return;
-  lastTouch = Date.now();
   const key = identity.sessionId;
+  const attempt = Date.now();
+  lastTouch = attempt;
   void api<Identity>('touch', {}, key).then((next) => {
-    if (identity?.sessionId === key) trackExpiry(next);
+    if (identity?.sessionId === key && lastTouch === attempt) trackExpiry(next);
   }).catch((error: unknown) => {
-    if (identity?.sessionId === key && error instanceof RequestError && error.status === 401) waitForMember(error.message, true);
+    if (identity?.sessionId !== key || lastTouch !== attempt) return;
+    if (error instanceof RequestError && error.status === 401) return waitForMember(error.message, true);
+    lastTouch = 0;
+    if (!element('idle-warning').hidden) element('idle-text').textContent = '未能延长登记时间，请重试。';
   });
 }
 element('register').addEventListener('input', touchSession);
-element('register').addEventListener('pointerdown', touchSession);
+element('register').addEventListener('pointerdown', (event) => {
+  if (event.target !== button('stay-active')) touchSession();
+});
+button('stay-active').addEventListener('click', touchSession);
 element('register').addEventListener('keydown', touchSession);
 
 function hideBadge() {

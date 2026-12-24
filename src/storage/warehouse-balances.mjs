@@ -1,4 +1,5 @@
-import { addQuantity, planQuantityMovement, planWarehouseTransfer } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { addQuantity, planQuantityMovement } from '../../packages/core/src/domain/inventory/quantity.mjs';
+import { planWarehouseTransferRecord } from '../../packages/core/src/application/inventory/warehouse-transfer.mjs';
 
 // Isolated receiver pilot only. Never infer a warehouse for existing stock or history.
 export function migrateWarehouseBalances(db, { initialize = false } = {}) {
@@ -187,25 +188,25 @@ export function warehouseBalanceWriter(db, requireWrite, readMaterial, record) {
       .run(transaction.id, warehouseId, receiptKey?.deviceId ?? null, receiptKey?.operationId ?? null);
   }
 
-  function transferWarehouseStock({ id, materialId, fromId, toId, quantity }, user, group) {
+  function transferWarehouseStock(input, user, group) {
     requireWrite();
+    const { id, materialId, fromId, toId } = input;
     const reader = warehouseDeviceReader(db);
     const previous = reader.findTransfer(id);
-    if (previous) {
-      if (previous.userId !== user.id || previous.materialId !== materialId || previous.quantity !== quantity
-          || previous.fromId !== fromId || previous.toId !== toId) return { error: '调拨编号已使用，请重新核对调拨单。' };
-      return { transfer: previous, replay: true };
-    }
-    const material = readMaterial(materialId);
-    const plan = planWarehouseTransfer(material, reader.materialWarehouses(materialId), fromId, toId, quantity);
-    if (plan.error) return plan;
+    const plan = planWarehouseTransferRecord({
+      input, user, group, previous, now: new Date().toISOString(),
+      material: previous ? undefined : readMaterial(materialId),
+      rows: previous ? undefined : reader.materialWarehouses(materialId),
+    });
+    if (plan.error || plan.replay) return plan;
+    const { transfer } = plan;
     const update = db.prepare('UPDATE warehouse_balances SET quantity=? WHERE warehouse_id=? AND material_id=?');
-    if (update.run(plan.fromBalance, fromId, materialId).changes !== 1 ||
-        update.run(plan.toBalance, toId, materialId).changes !== 1) throw new Error('调拨仓库余额写入失败');
+    if (update.run(transfer.fromBalance, fromId, materialId).changes !== 1 ||
+        update.run(transfer.toBalance, toId, materialId).changes !== 1) throw new Error('调拨仓库余额写入失败');
     db.prepare(`INSERT INTO warehouse_transfers(id,materialId,materialName,unit,fromId,toId,fromName,toName,
-      quantity,fromBalance,toBalance,userId,userName,groupId,groupName,occurredAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(id, materialId, material.name, material.unit, fromId, toId, plan.fromName, plan.toName, quantity,
-        plan.fromBalance, plan.toBalance, user.id, user.name, group?.id ?? '', group?.name ?? '', new Date().toISOString());
+      quantity,fromBalance,toBalance,userId,userName,groupId,groupName,occurredAt,sourceType)
+      VALUES(:id,:materialId,:materialName,:unit,:fromId,:toId,:fromName,:toName,
+      :quantity,:fromBalance,:toBalance,:userId,:userName,:groupId,:groupName,:occurredAt,:sourceType)`).run(transfer);
     return { transfer: reader.findTransfer(id) };
   }
 

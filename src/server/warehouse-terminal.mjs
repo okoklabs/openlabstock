@@ -67,6 +67,7 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
     return {
       sessionId: session.id, name: user.name, group: view.readGroup(user.groupId)?.name ?? '',
       expiresInMs: Math.max(0, Math.min(session.idleUntil, session.expiresAt) - Date.now()),
+      canExtend: session.idleUntil < session.expiresAt,
     };
   }
 
@@ -198,12 +199,17 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
         const target = code !== null && code.length <= 2048 && inventoryTargetFromQrText(code);
         if (code !== null && !target) throw failure(400, '请扫描耗材或库存单元标签。');
         const query = target ? '' : (url.searchParams.get('q') ?? '').trim().slice(0, 120).toLowerCase();
-        const { items, unsupported, tracked } = view.readWarehouseCatalog({
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        if (!Number.isSafeInteger(offset) || offset < 0) throw failure(400, '请重新选择物品。');
+        const { items, unsupported, tracked, categories, more } = view.readWarehouseCatalog({
           target: target ? { type: target.type, id: target.id.toLowerCase() } : null, query, userId: user.id,
+          categories: !target && url.searchParams.get('browse') === 'categories',
+          category: target ? null : url.searchParams.get('category'), offset,
         });
+        if (categories) return sendJson(response, 200, { categories });
         if (unsupported) throw failure(409, '服务器不支持库存单元同步，请在库存服务器上登记。');
-        if (target && !tracked && !items.length) throw failure(404, '本机找不到此标签。它可能已归档或属于其他仓库。');
-        return sendJson(response, 200, { items });
+        if (target && !offset && !tracked && !items.length) throw failure(404, '本机找不到此标签。它可能已归档或属于其他仓库。');
+        return sendJson(response, 200, more ? { items, more } : { items });
       }
       case 'POST /api/warehouse/register': {
         const { user } = requireIdentity(view, request, true);

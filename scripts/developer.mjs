@@ -11,12 +11,13 @@ function usage() {
   console.log(`OpenLabStock 开发者工具
 
 说明：本工具默认只操作当前电脑上的源码和发布产物，不会更新 VPS。
-只有“公开同步”和“发布标签”会连接 GitHub，并且都会要求明确确认。
+delivery 只读查询公开 GitHub；公开同步和发布标签需要明确确认才会推送。
 
 用法：
   corepack pnpm run developer                 打开中文开发者菜单
   corepack pnpm run developer -- doctor       检查本机开发环境（只读）
   corepack pnpm run developer -- status       查看工作树、与已获取主线的提交差异和验证状态（只读）
+  corepack pnpm run developer -- delivery 123 核对指定 GitHub PR、检查、主线和本机生产包（只读）
   corepack pnpm run developer -- check        按变更风险验证本地代码（只读）
   corepack pnpm run developer -- release      升版、验证并生成 VPS 可用生产包（不上传）
   corepack pnpm run developer -- release-tag  核对公开 main 并创建 GitHub 版本标签
@@ -96,9 +97,10 @@ async function menu() {
     ['release-tag', '核对公开主线并发布版本标签'],
     ['public-check', '检查公开边界'],
     ['public-prepare', '生成公开源码快照'],
-    ['public-publish', '审核并推送公开同步分支'],
+    ['public-publish', '审核并推送 GitHub 公开同步分支'],
     ['handoff', '生成 AI 交接包'],
     ['maintenance', '生成交接包和数据库备份'],
+    ['delivery', '核对 GitHub PR 与主线交付状态（只读）'],
   ];
   console.log('\nOpenLabStock 开发者工具');
   console.log('本菜单主要操作本机源码；带“GitHub”的选项才会连接公开仓库；不会更新 VPS。');
@@ -156,6 +158,9 @@ async function runCommand(command, args) {
       return;
     case 'status':
       runNode('verify:status', 'verification-status.mjs');
+      return;
+    case 'delivery':
+      runNode('delivery', 'delivery-status.mjs', args.length ? args : [await prompt('公开 PR 编号：')]);
       return;
     case 'check':
       ensureDependencies();

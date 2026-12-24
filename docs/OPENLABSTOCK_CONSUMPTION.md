@@ -227,6 +227,23 @@ SQLite 两端各保存一个最多 1 MiB 的快照，按内容版本恢复增量
 - 登记机联验（仅源码仓库 `tests/contracts/warehouse-terminal.mjs`）随接收端契约运行。它启动独立 Node 进程和临时 SQLite 库，通过本地转发器将设备请求交给同一 `deviceRequest`。只替换配对目标地址，不替换仓库、设备、凭证或服务器回执。先离线登记两种耗材，再让第一笔库存不足、第二笔服务器提交成功后断开连接；停用成员并重启登记机，重传必须拿回同一回执。核对停用生效、库存未被提前覆盖、作废后余额恢复且没有重复流水。两仓用例同时核对首次配对、普通快照和带账号的目录。
 - 托管测试入口在隔离环境中导入公共源码的 `warehouseReceiverContract(test, openFixture)`。每个夹具需提供独立测试仓库的 `pairing`（`warehouseId`、`deviceId`、`token`）、`member`（`id`、`groupId`）、`deviceRequest(path, { method, token, body })`（返回 `{ status, body }`）、`seedMaterial(quantity)`、`moveStock(id, type, quantity)`、`readBalance(id)`、`readLedger(id)` 及上述成员更新操作。每次运行只使用合成数据；请求经真实租户路由与事务，禁止在夹具内伪造回执或复用生产配对。公共源码按冻结锁文件安装并构建，终端进程不继承托管环境变量。
 
+### 同一实验室的分仓契约
+
+调拨共用 `@openlabstock/core/application/inventory/warehouse-transfer` 的 `planWarehouseTransferRecord`。接收端先校验当前操作者的库存管理权限，在同一租户写事务内锁定请求编号、查找旧回执。传入 `input`、已验证的 `user` 和 `previous` 即可复核重试；匹配时原样返回历史记录，不要求当前人员名称、组织或余额与当时一致。编号与操作者、耗材、调出仓、调入仓或数量不匹配时拒绝。
+
+新单还需传入服务端读取的 `material`、完整的该耗材分仓余额 `rows`、操作者的 `group` 和服务端 ISO 时间 `now`。适配器必须保证读取与写入之间的余额一致性，按固定顺序锁定相关记录，原子更新两仓并插入 `transfer`，任何一步失败全部回滚。计划函数不查库、不授权、不提交事务。调拨不改总库存，也不生成分组领用流水。
+
+源码仓库的 `tests/contracts/warehouse-balance.mjs` 导出 `warehouseBalanceContract(test, openFixture)`。从源码根目录运行 `node --test --test-name-pattern="分仓争用|同仓最后一件|分仓联验" tests/api-warehouse.test.mjs` 验证 SQLite 实现。托管端导入同一测试函数，只替换接收端夹具，不复制规则或模拟回执。
+
+每项测试通过 `openFixture(t)` 创建独立实验室，返回下列字段与函数，测试结束时用 `t.after` 清理。两个仓库必须属于**同一租户**，初始只有一种数量型耗材，A 仓 1 件、B 仓 10 件、无出入库流水。
+
+- `a`、`b` 是两个真实仓库编号，`item` 是耗材编号，`member` 提供启用成员的 `id`、`username`。测试只在临时登记机设置本地密码。
+- `site(warehouseId)` 为指定仓库配对一台设备，返回与单仓契约相同的 `pairing` 和 `deviceRequest`。
+- `transfer(fromId, toId, quantity, requestId)` 使用有权限的管理身份调拨；`onlineWithdrawal(warehouseId, requestId)` 使用成员身份出库 1 件。两者须原样传递请求编号并返回真实 HTTP 状态码。
+- `balances()` 从接收端读取已提交的总量、出入库流水数和各仓余量，返回 `{ total, transactions, byWarehouse: { [a]: 数量, [b]: 数量 } }`。不能由夹具推算余额，调拨不计入领用流水。
+
+共同验收最后一件的调拨与领用争用、网页与离线重复登记作废、两机断网与调拨冲突、丢回执和重启恢复。此处通过不代表下述跨租户隔离已通过。
+
 ## 6. 托管版本提升门槛
 
 仓库接收端的双仓用例要求两个夹具配对到不同的仓库，托管实现应将它们放在同一个隔离 PostgreSQL 数据库中的不同租户。两个设备提交相同的登记编号时，各自只能查到自己的回执和余额；日常快照只返回所属仓库的耗材、组织及登记所需的成员信息，默认不返回登录账号。已验证设备显式请求 `accounts=1` 时可返回登录名，不能返回密码、会话或管理权限。不能用两套互不相连的 PostgreSQL 数据库代替这项验收。

@@ -14,9 +14,9 @@ test('warehouse lookups need no history, credentials or other members’ private
     CREATE TABLE warehouse_cards(user_id);
     INSERT INTO users VALUES ('u', 'A', 'a', 'member', 1), ('v', 'B', 'b', 'member', 0);
     INSERT INTO warehouse_cards VALUES ('u');
-    CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active);
-    INSERT INTO materials VALUES ('a','普通','A%','盒',2,'quantity',1),
-      ('b','追踪','','瓶',0,'tracked',1), ('c','归档','','瓶',0,'tracked',0);
+    CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active, category);
+    INSERT INTO materials VALUES ('a','普通','A%','盒',2,'quantity',1,'耗材'),
+      ('b','追踪','','瓶',0,'tracked',1,'试剂'), ('c','归档','','瓶',0,'tracked',0,'隐藏');
     CREATE TABLE inventory_units(id TEXT PRIMARY KEY, material_id, unit_type, label, position_code, active);
     INSERT INTO inventory_units VALUES ('hidden','c','lot','隐藏','',1), ('inactive','b','lot','停用','',0);
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
@@ -34,6 +34,13 @@ test('warehouse lookups need no history, credentials or other members’ private
   const lookup = (options = {}) => warehouseCatalog(db, { userId: 'u', ...options }).items;
   const scan = (id, type = 'unit') => lookup({ target: { type, id } });
   assert.equal(lookup().length, 30);
+  assert.deepEqual(warehouseCatalog(db, { categories: true }).categories, ['耗材', '试剂']);
+  assert.deepEqual(warehouseCatalog(db, { categories: true, quantityOnly: true }).categories, ['耗材']);
+  assert.equal(lookup({ offset: 30 })[0].id, 'u30');
+  assert.equal(lookup({ category: '试剂', offset: 30 })[0].id, 'u31');
+  assert.equal(warehouseCatalog(db, { userId: 'u', category: '试剂', offset: 4970 }).more, false);
+  assert.equal(warehouseCatalog(db, { userId: 'u', target: { type: 'material', id: 'b' } }).more, true);
+  assert.deepEqual(lookup({ category: '隐藏' }), []);
   assert.equal(lookup({ query: 'a%' })[0].id, 'a');
   assert.equal(scan('b', 'material').length, 30);
   assert.deepEqual(scan('hidden'), []);

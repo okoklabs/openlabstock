@@ -12,13 +12,17 @@ const repo = 'okoklabs/openlabstock';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const api = path => JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/actions/' + path], { encoding: 'utf8' }));
 
+export function mainQualityRun(sha, runs) {
+  return runs.find(r => r.event === 'push' && r.head_branch === 'main' && r.head_sha === sha &&
+    r.repository?.full_name === repo && r.head_repository?.full_name === repo &&
+    r.path === '.github/workflows/quality.yml');
+}
+
 export async function locate(sha, get = api, pause = delay) {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('Missing source SHA');
   for (let attempt = 0; attempt <= 48; attempt++) {
     const runs = get('workflows/quality.yml/runs?branch=main&event=push&head_sha=' + sha).workflow_runs;
-    const run = runs.find(r => r.event === 'push' && r.head_branch === 'main' && r.head_sha === sha &&
-      r.repository?.full_name === repo && r.head_repository?.full_name === repo &&
-      r.path === '.github/workflows/quality.yml');
+    const run = mainQualityRun(sha, runs);
     if (!run) return null;
     if (run.status !== 'completed') {
       if (attempt === 48) throw new Error('Quality still running; retry release after it finishes');
