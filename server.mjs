@@ -25,6 +25,10 @@ import { monthlyActivity, recentlyUsedMaterialIds } from './packages/core/src/do
 import { addQuantity, planQuantityMovement } from './packages/core/src/domain/inventory/quantity.mjs';
 import { needsStockAlert } from './packages/core/src/domain/inventory/stock-alert.mjs';
 import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
+import {
+  addUnitQuantity, assertPositionBalance, assertUnitCapacity, balanceIdentity, inventoryAnomaliesForStore,
+  normalizedPositionCode, refreshTrackedMaterialQuantity, totalForUnit, upsertInventoryBalance,
+} from './src/server/inventory-balances.mjs';
 import { readTransactionsResponse } from './src/server/transaction-read.mjs';
 import { stocktakeResponse } from './src/server/stocktake-api.mjs';
 import { effectiveStockTransactions, materialTransactionStats } from './src/server/inventory-export.mjs';
@@ -188,10 +192,6 @@ const mutations = createSqliteMutations(() => storage, requestStorage);
 const { enqueueMutation, withStorageMutation } = mutations;
 const checkWindowsUpdate = workspace ? windowsUpdateChecker(appVersion) : null;
 let changingBackupFolder = false;
-const automaticBackup = workspace ? createPortableBackup({
-  isActiveOwner: id => Boolean(storage.readView.readActiveUser(id)?.isOwner),
-  dataDir, backupDir, enqueueMutation, canRun: () => !maintenanceMode,
-}) : null;
 
 async function backupStatus() {
   const manual = await readLatestBackupStatus(backupDir);
@@ -817,7 +817,7 @@ async function handleDatabaseRestore(request, response, body, authorization) {
     if (warehouseSyncConfig) return sendJson(response, 409, { error: '补传试点数据库需停止服务后按试点恢复流程处理。' });
     const summary = validateBackupDatabase(temporaryPath, { clearSessions: true, allowWarehouseBinding: false });
     await mkdir(backupDir, { recursive: true });
-    const preRestorePath = path.join(backupDir, `pre-restore-${new Date().toISOString().replaceAll(/[-:]/g, '').replace('T', '-').replace(/\.\d{3}Z$/, 'Z')}.sqlite`);
+    const preRestorePath = path.join(backupDir, `pre-restore-${new Date().toISOString().replaceAll(/[-:.]/g, '')}-${randomUUID()}.sqlite`);
     storage.createBackup(preRestorePath);
 
     storage.close();
@@ -839,6 +839,7 @@ async function handleDatabaseRestore(request, response, body, authorization) {
       after: { schemaVersion: summary.schemaVersion, users: summary.users, materials: summary.materials, transactions: summary.transactions },
     }));
     await automaticBackup?.archiveBeforeSwitch();
+    restoreAuthorizations.clear();
     await unlink(rollbackPath).catch(() => undefined);
     return sendJson(response, 200, {
       ok: true,
@@ -853,22 +854,29 @@ async function handleDatabaseRestore(request, response, body, authorization) {
         try { storage.close(); } catch {}
         storage = null;
       }
-      if (temporaryMoved) await unlink(databasePath).catch(() => undefined);
-      await unlink(`${databasePath}-wal`).catch(() => undefined);
-      await unlink(`${databasePath}-shm`).catch(() => undefined);
-      if (previousMoved) await rename(rollbackPath, databasePath).catch(() => undefined);
       try {
+        // Reopen only after a confirmed rollback. Never create a new ledger or
+        // serve the failed upload if the original cannot be put back.
+        if (previousMoved) {
+          if (temporaryMoved) await unlink(databasePath);
+          for (const suffix of ['-wal', '-shm']) {
+            await unlink(databasePath + suffix).catch(failure => {
+              if (failure.code !== 'ENOENT') throw failure;
+            });
+          }
+          await rename(rollbackPath, databasePath);
+        }
         storage = await openStorage({ dataDir, createDefaultStore, normalizeStore, busyTimeoutMs: sqliteBusyTimeoutMs });
       } catch (reopenError) {
         console.error('Failed to reopen database after restore rollback', reopenError);
+        return sendJson(response, 503, { error: '恢复中断，原库未能重新打开，已暂停服务。请保留整个数据目录和恢复前备份，联系管理员离线核对。' });
       }
     }
-    throw Object.assign(new Error(`数据库恢复失败，原数据库已保留：${error.message}`), { statusCode: 400 });
+    const reason = /malformed|not a database/i.test(error.message)
+      ? '备份文件损坏或不完整，请换一份备份。' : error.message;
+    throw Object.assign(new Error(`数据库恢复失败，原数据库已保留：${reason}`), { statusCode: 400 });
   } finally {
     if (!temporaryMoved) await unlink(temporaryPath).catch(() => undefined);
-    if (currentStorageClosed && !storage) {
-      try { storage = await openStorage({ dataDir, createDefaultStore, normalizeStore, busyTimeoutMs: sqliteBusyTimeoutMs }); } catch {}
-    }
   }
 }
 
@@ -1003,37 +1011,6 @@ function ensureDefaultInventoryStatuses(store, materialId) {
   return statuses;
 }
 
-function balanceIdentity({ inventoryUnitId, statusId, accessScope, ownerUserId = '', positionCode = '' }) {
-  return `${inventoryUnitId}|${statusId}|${accessScope}|${ownerUserId}|${positionCode}`;
-}
-
-function addUnitQuantity(current, delta) {
-  const next = addQuantity(current, delta);
-  if (next === null) throw Object.assign(new Error('库存单元数量无法精确记录，请检查数量和小数位数。'), { statusCode: 409 });
-  return next;
-}
-
-function upsertInventoryBalance(store, identity, delta) {
-  const index = store.inventoryUnitBalances.findIndex((balance) => balanceIdentity(balance) === balanceIdentity(identity));
-  const current = index >= 0 ? store.inventoryUnitBalances[index].quantity : 0;
-  const next = addUnitQuantity(current, delta);
-  if (next < 0) throw Object.assign(new Error(`库存单元数量不足，当前仅 ${current}`), { statusCode: 409 });
-  if (next === 0) {
-    if (index >= 0) store.inventoryUnitBalances.splice(index, 1);
-    return 0;
-  }
-  if (index >= 0) store.inventoryUnitBalances[index].quantity = next;
-  else store.inventoryUnitBalances.push({ ...identity, ownerUserId: identity.ownerUserId ?? '', positionCode: identity.positionCode ?? '', quantity: next });
-  return next;
-}
-
-function refreshTrackedMaterialQuantity(store, material) {
-  const summary = inventorySummary(store, material.id);
-  material.quantity = summary.total;
-  material.updatedAt = new Date().toISOString();
-  return summary;
-}
-
 function validInventoryOwner(store, ownerUserId) {
   return store.users.find((candidate) => candidate.id === ownerUserId && candidate.active) ?? null;
 }
@@ -1071,142 +1048,6 @@ function canChangeInventoryAccess(user, sourceBalance, targetAccess) {
   if (user.role === 'admin') return true;
   if (sourceBalance.accessScope === 'shared') return targetAccess.accessScope === 'user' && targetAccess.ownerUserId === user.id;
   return sourceBalance.ownerUserId === user.id && targetAccess.accessScope === 'shared';
-}
-
-function normalizedPositionCode(value) {
-  const positionCode = String(value ?? '').trim();
-  if (positionCode.length > 40) throw Object.assign(new Error('位置编号不能超过 40 个字符'), { statusCode: 400 });
-  return positionCode;
-}
-
-function assertPositionBalance(store, identity, quantity, { ignoreIdentity = null } = {}) {
-  const positionCode = String(identity.positionCode ?? '').trim();
-  if (!positionCode) return;
-  if (Number(quantity) !== 1) {
-    throw Object.assign(new Error('填写位置编号时，每个位置的数量必须为 1'), { statusCode: 400 });
-  }
-  const conflict = store.inventoryUnitBalances.find((balance) => {
-    if (balance.inventoryUnitId !== identity.inventoryUnitId || balance.positionCode !== positionCode || balance.quantity <= 0) return false;
-    return !ignoreIdentity || balanceIdentity(balance) !== balanceIdentity(ignoreIdentity);
-  });
-  if (conflict) {
-    throw Object.assign(new Error(`位置“${positionCode}”已经在该库存单元中占用，请先选择已有明细或调整原位置`), { statusCode: 409 });
-  }
-}
-
-function inventoryAnomaliesForStore(store, { materialId = '' } = {}) {
-  const materialById = new Map(store.materials.map((material) => [material.id, material]));
-  const unitById = new Map(store.inventoryUnits
-    .filter((unit) => !materialId || unit.materialId === materialId)
-    .map((unit) => [unit.id, unit]));
-  const statusById = new Map(store.inventoryStatuses.map((status) => [status.id, status]));
-  const userById = new Map(store.users.map((candidate) => [candidate.id, candidate]));
-  const groups = new Map();
-
-  for (const balance of store.inventoryUnitBalances) {
-    const unit = unitById.get(balance.inventoryUnitId);
-    const positionCode = String(balance.positionCode ?? '').trim();
-    if (!unit || !positionCode || balance.quantity <= 0) continue;
-    const key = `${unit.id}|${positionCode}`;
-    const group = groups.get(key) ?? { unit, positionCode, balances: [] };
-    group.balances.push(balance);
-    groups.set(key, group);
-  }
-
-  const positionAnomalies = [...groups.values()].flatMap(({ unit, positionCode, balances }) => {
-    const duplicate = balances.length > 1;
-    const invalidQuantities = balances.some((balance) => balance.quantity !== 1);
-    if (!duplicate && !invalidQuantities) return [];
-    const material = materialById.get(unit.materialId);
-    return [{
-      id: `${unit.id}|${positionCode}`,
-      type: 'position_conflict',
-      materialId: unit.materialId,
-      materialName: material?.name ?? '未知耗材',
-      materialUnit: material?.unit ?? '件',
-      inventoryUnitId: unit.id,
-      inventoryUnitLabel: inventoryUnitDisplayLabel(unit),
-      positionCode,
-      duplicate,
-      invalidQuantities,
-      totalQuantity: balances.reduce((sum, balance) => sum + balance.quantity, 0),
-      entries: balances.map((balance) => {
-        const status = statusById.get(balance.statusId);
-        const owner = userById.get(balance.ownerUserId);
-        return {
-          statusId: balance.statusId,
-          statusName: status?.name ?? '未知状态',
-          accessScope: balance.accessScope,
-          ownerUserId: balance.ownerUserId,
-          ownerName: balance.accessScope === 'user' ? owner?.name ?? '成员已停用或删除' : '',
-          positionCode,
-          displayCode: inventoryUnitDisplayLabel(unit, positionCode),
-          quantity: balance.quantity,
-          repairable: balance.quantity >= 1 && Number.isSafeInteger(balance.quantity),
-        };
-      }).sort((left, right) => left.statusName.localeCompare(right.statusName, 'zh-CN')
-        || left.ownerName.localeCompare(right.ownerName, 'zh-CN')),
-    }];
-  });
-
-  const capacityAnomalies = [...unitById.values()].flatMap((unit) => {
-    const totalQuantity = totalForUnit(store, unit.id);
-    if (unit.capacity <= 0 || totalQuantity <= unit.capacity + 1e-9) return [];
-    const material = materialById.get(unit.materialId);
-    return [{
-      id: `${unit.id}|capacity`,
-      type: 'capacity_exceeded',
-      materialId: unit.materialId,
-      materialName: material?.name ?? '未知耗材',
-      materialUnit: material?.unit ?? '件',
-      inventoryUnitId: unit.id,
-      inventoryUnitLabel: inventoryUnitDisplayLabel(unit),
-      positionCode: '',
-      duplicate: false,
-      invalidQuantities: false,
-      capacity: unit.capacity,
-      totalQuantity,
-      entries: [],
-    }];
-  });
-
-  const quantityAnomalies = store.materials
-    .filter((material) => !materialId || material.id === materialId)
-    .flatMap((material) => {
-    if (material.trackingMode === 'quantity') return [];
-    const currentTotal = inventorySummary(store, material.id).total;
-    if (Math.abs(material.quantity - currentTotal) <= 1e-9) return [];
-    return [{
-      id: `${material.id}|quantity`,
-      type: 'material_quantity_mismatch',
-      materialId: material.id,
-      materialName: material.name,
-      materialUnit: material.unit,
-      inventoryUnitId: '',
-      inventoryUnitLabel: '',
-      positionCode: '',
-      duplicate: false,
-      invalidQuantities: false,
-      storedQuantity: material.quantity,
-      totalQuantity: currentTotal,
-      entries: [],
-    }];
-  });
-
-  return [...positionAnomalies, ...capacityAnomalies, ...quantityAnomalies]
-    .sort((left, right) => left.materialName.localeCompare(right.materialName, 'zh-CN')
-      || left.inventoryUnitLabel.localeCompare(right.inventoryUnitLabel, 'zh-CN', { numeric: true })
-      || left.positionCode.localeCompare(right.positionCode, 'zh-CN', { numeric: true }));
-}
-
-function totalForUnit(store, unitId) {
-  return balancesForUnit(store, unitId).reduce((sum, balance) => addUnitQuantity(sum, balance.quantity), 0);
-}
-
-function assertUnitCapacity(store, unit, delta) {
-  if (unit.capacity > 0 && addUnitQuantity(totalForUnit(store, unit.id), delta) > unit.capacity) {
-    throw Object.assign(new Error(`操作后数量将超过库存单元容量 ${unit.capacity}`), { statusCode: 409 });
-  }
 }
 
 function inventoryTransactionSnapshot(store, unit, status, access, owner, positionCode = '') {
@@ -1959,7 +1800,7 @@ async function handleWarehouseSettings(request, response) {
     }
   };
   function pairing(config, remote, receipt, pairingMode = 'merge') {
-    const { baseline, revision, reviewVersion, inventoryUnitSync } = remote;
+    const { baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync } = remote;
     const setupOwner = pairingMode === 'download' || (pairingMode === 'merge'
       && !baseline.members.some(member => member.id === actor.id));
     const initialPassword = setupOwner ? hashPassword(randomBytes(32).toString('hex')) : null;
@@ -1970,7 +1811,7 @@ async function handleWarehouseSettings(request, response) {
         bindWarehouseSync(write, config);
         write.warehouseSync.initialize(revision, baseline, setupOwner ? actor.id : null, initialPassword, pairingMode, remote.materialLabels);
         write.warehouseSync.saveSettings(config);
-        write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: readInventoryUnitSync(inventoryUnitSync) });
+        write.warehouseSync.saveCapabilities({ reviewVersion, mixedBatchSync, inventoryUnitSync: readInventoryUnitSync(inventoryUnitSync) });
         write.warehouseSync.markSyncSuccess(new Date().toISOString());
         await appendAuditLog(request, actor, { action: 'warehouse.sync_pair', targetType: 'warehouse_sync',
           targetId: config.deviceId, summary: receipt ? '合并后接续服务器库存' : '连接登记机与中心库存',
@@ -2033,7 +1874,7 @@ async function handleWarehouseSettings(request, response) {
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
   const reviewHistory = action === 'test' && !current && input.reviewHistory === true;
-  let { baseline, revision, reviewVersion, inventoryUnitSync, materialLabels, historyProof, historyIndex, reviewedMerge, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
+  let { baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels, historyProof, historyIndex, reviewedMerge, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
     initialize: !current, afterOperation, history: !current && !view.warehouseSync.canInitialize(),
     reviewHistory,
   });
@@ -2050,13 +1891,13 @@ async function handleWarehouseSettings(request, response) {
       members: snapshot.baseline.members.length, transactions: snapshot.history.transactions.length,
       events: snapshot.history.inventory_events.length };
   }
-  const fingerprint = createHash('sha256').update(JSON.stringify([code, revision, plan, historyProof, inventoryUnitSync, materialLabels])).digest('hex');
+  const fingerprint = createHash('sha256').update(JSON.stringify([code, revision, plan, historyProof, inventoryUnitSync, mixedBatchSync, materialLabels])).digest('hex');
   const supported = readInventoryUnitSync(inventoryUnitSync);
   if (action === 'test') {
     if (current) {
       await withStorageMutation((write) => {
         requireCurrentOwner(write);
-        write.warehouseSync.saveCapabilities({ reviewVersion, inventoryUnitSync: supported });
+        write.warehouseSync.saveCapabilities({ reviewVersion, mixedBatchSync, inventoryUnitSync: supported });
       }, warehouseScheduler.resume);
     }
     if (plan?.mode === 'review') {
@@ -2070,7 +1911,7 @@ async function handleWarehouseSettings(request, response) {
     } else pairingReview.clear();
     return sendJson(response, 200, { origin: new URL(config.destination).origin,
       plan, ...(plan && plan.mode !== 'review' ? { confirmation: fingerprint } : {}),
-      materials: baseline.inventory.materials.length, members: baseline.members.length, inventoryUnitSync: supported }, headers);
+      materials: baseline.inventory.materials.length, members: baseline.members.length, mixedBatchSync: mixedBatchSync === true, inventoryUnitSync: supported }, headers);
   }
   if (plan.mode === 'review') return sendJson(response, 409, { error: '两端数据未核对一致，未更改本机库存。' });
   if (confirmation !== fingerprint) return sendJson(response, 409, { error: '请重新测试连接，核对最新库存后再开启同步。' });
@@ -2091,12 +1932,12 @@ async function handleWarehouseSettings(request, response) {
   });
   delete config.migrationTicket;
   if (plan.mode === 'migrate') {
-    ({ baseline, revision, reviewVersion, inventoryUnitSync, materialLabels, historyProof, migrationReceipt } =
+    ({ baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels, historyProof, migrationReceipt } =
       await checkWarehouseConnection(config, { initialize: true, history: true }));
     plan = view.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt);
     if (plan.mode !== 'adopt') return sendJson(response, 409, { error: '服务器已收到数据，请重新核对两端库存。' });
   }
-  const connection = pairing(config, { baseline, revision, reviewVersion, inventoryUnitSync, materialLabels }, null, plan.mode);
+  const connection = pairing(config, { baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels }, null, plan.mode);
   await withStorageMutation(async (write) => {
     checkPendingMerge();
     if (warehouseSyncConfig || write.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt).mode !== plan.mode) {
@@ -2253,7 +2094,7 @@ async function handleApi(request, response, url) {
     cleanupRestoreAuthorizations();
     const token = randomBytes(32).toString('hex');
     restoreAuthorizations.set(token, { userId: user.id, expiresAt: Date.now() + 5 * 60_000 });
-    return sendJson(response, 200, { token, expiresInSeconds: 300 });
+    return sendJson(response, 200, { token, expiresInSeconds: 300, maxBytes: databaseUploadMaxBytes });
   }
 
   if (url.pathname === '/api/admin/maintenance-status' && request.method === 'GET') {
@@ -2268,6 +2109,13 @@ async function handleApi(request, response, url) {
       } catch {
         return sendJson(response, 503, { error: '无法确认最新版本，请联网后重试。' });
       }
+    }
+    if (url.searchParams.get('scope') === 'protection') {
+      if (automaticBackup) return sendJson(response, 200, await automaticBackup.protection(isOwner(user)));
+      const manual = await readLatestBackupStatus(backupDir);
+      return sendJson(response, 200, { kind: 'manual', location: isOwner(user) ? backupDir : '服务器备份目录',
+        issue: 'unconfigured', snapshotAt: manual.status === 'ok' ? manual.createdAt : null,
+        observedAt: new Date().toISOString() });
     }
     if (url.searchParams.get('scope') === 'automatic-backup') {
       if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以查看自动备份详情' });
@@ -2397,13 +2245,31 @@ async function handleApi(request, response, url) {
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
     const input = await readJsonBody(request);
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return sendJson(response, 400, { error: '请提交有效的登记内容' });
+    }
     if (scopedReceiver && (!view.hasWarehouseBalances() || typeof input?.warehouseId !== 'string' || !input.warehouseId.trim())) {
       return sendJson(response, 409, { error: '请先完成库存分仓并选择登记仓库。' });
     }
     if (scopedReceiver || warehouseSyncConfig?.mode === 'terminal') {
       return registerAndQueueWorkbench(request, response, view, user, 'quantity', input?.materialId, input);
     }
-    return sendJson(response, 201, await registerQuantity(view, user, input));
+    const header = request.headers['x-request-id'];
+    if (header === undefined) return sendJson(response, 201, await registerQuantity(view, user, input));
+
+    // The writer transaction covers both the movement and its receipt. Compare
+    // the original form before resolving names or applying today's stock limits.
+    const id = warehouseRegistrationRequestId(header);
+    const fields = Object.entries(input).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    const hash = createHash('sha256').update(JSON.stringify(['quantity', fields])).digest('hex');
+    const prior = view.findWarehouseReceipt(user.id, id);
+    if (prior) {
+      if (prior.input_hash !== hash) return sendJson(response, 409, { error: '此登记编号已用于不同的内容，请重新打开表单。' });
+      return sendJson(response, 200, JSON.parse(prior.result));
+    }
+    const result = await registerQuantity(view, user, input);
+    view.saveWarehouseReceipt(user.id, id, hash, JSON.stringify(result));
+    return sendJson(response, 201, result);
   }
 
   const directTransactionCorrectionMatch = url.pathname.match(/^\/api\/transactions\/([^/]+)\/correction$/);
@@ -2441,6 +2307,10 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { imported: result.imported, adjustments: result.adjustments });
   }
 
+  // Member changes require current roles, groups and reserved balances, never movement history.
+  const memberActionMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(reset-password|status|group))?$/);
+  const memberWrite = (url.pathname === '/api/users' && request.method === 'POST')
+    || (memberActionMatch && ['PATCH', 'DELETE'].includes(request.method));
   const currentInventoryRequest = (
     url.pathname === '/api/inventory-units'
     || /^\/api\/inventory-units\/[^/]+\/(operation|status)$/.test(url.pathname)
@@ -2453,7 +2323,7 @@ async function handleApi(request, response, url) {
   let observedAtMs = Date.now();
   let bootstrapHistory;
   let store;
-  if (currentInventoryRequest && view?.readCurrentInventoryStore) {
+  if ((currentInventoryRequest || memberWrite) && view?.readCurrentInventoryStore) {
     store = view.readCurrentInventoryStore();
   } else if (view?.readStoreSnapshot) {
     const snapshot = url.pathname === '/api/bootstrap' && request.method === 'GET' && view.readBootstrapSnapshot
@@ -3098,7 +2968,6 @@ async function handleApi(request, response, url) {
     return sendJson(response, 201, { user: publicUser(created) });
   }
 
-  const memberActionMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(reset-password|status|group))?$/);
   if (memberActionMatch && request.method !== 'GET') {
     if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理成员' });
     const targetId = decodePathSegment(memberActionMatch[1]);
@@ -3281,6 +3150,11 @@ if (savedWarehouseSync) {
   }
 }
 await withStorageMutation((view) => bindWarehouseSync(view, warehouseSyncConfig));
+const standaloneBackup = !scopedReceiver && !warehouseSyncConfig && process.env.OPENLABSTOCK_AUTO_BACKUP === '1';
+const automaticBackup = !sharedPostgresRuntime && (workspace || standaloneBackup) ? createPortableBackup({
+  isActiveOwner: id => Boolean(storage.readView.readActiveUser(id)?.isOwner),
+  dataDir, backupDir, enqueueMutation, canRun: () => !maintenanceMode,
+}) : null;
 
 function auditEntitySnapshot(type, value) {
   if (!value) return null;
@@ -3644,20 +3518,27 @@ const server = createServer(async (request, response) => {
       if (!isOwner(user)) return sendJson(response, 403, { error: '只有所有者可管理副本' });
       if (!automaticBackup) return sendJson(response, 404, { error: '仅限 Windows 本机账本' });
       const { action } = await readJsonBody(request);
-      if (!['choose', 'disable', 'retry'].includes(action)) return sendJson(response, 400, { error: '请选择副本操作' });
+      if (!['retry', 'protect'].includes(action) && !(workspace && ['choose', 'network', 'disable'].includes(action))) {
+        return sendJson(response, 400, { error: '请选择副本操作' });
+      }
       if (changingBackupFolder) return sendJson(response, 409, { error: '请先完成上一次操作' });
       changingBackupFolder = true;
       try {
-        if (action === 'retry') await automaticBackup.tick(true);
+        if (action === 'protect' || action === 'retry') {
+          if (maintenanceMode || (action === 'protect' && (await automaticBackup.status()).running)) {
+            return sendJson(response, 409, { error: '请等待当前任务完成' });
+          }
+          await automaticBackup.tick(true, action === 'protect');
+        }
         else {
-          const folder = action === 'choose' ? await selectBackupFolder() : null;
-          if (action === 'choose' && !folder) return sendJson(response, 200, { cancelled: true });
+          const folder = action === 'disable' ? null : await selectBackupFolder(action === 'network');
+          if (action !== 'disable' && !folder) return sendJson(response, 200, { cancelled: true });
           if (getActiveReadUser(request).user?.id !== user.id) return sendJson(response, 401, { error: '请重新登录' });
-          await automaticBackup.configureCopy(folder, user.id);
+          await automaticBackup.configureCopy(folder, user.id, { offsite: action === 'network' });
         }
         return sendJson(response, 200, { ok: true });
       } catch {
-        return sendJson(response, 503, { error: '未能设置副本，请检查磁盘权限并重试。' });
+        return sendJson(response, 503, { error: action === 'network' ? '请先映射异地网络驱动器，再选择其中可写的目录。' : '未能设置副本，请检查磁盘权限并重试。' });
       } finally { changingBackupFolder = false; }
     }
     if (url.pathname === '/api/admin/database-backup' && request.method === 'GET') {
@@ -3691,7 +3572,7 @@ const server = createServer(async (request, response) => {
         await automaticBackup?.drain();
         return await enqueueMutation(() => handleDatabaseRestore(request, response, body, authorization));
       } finally {
-        maintenanceMode = false;
+        maintenanceMode = !storage;
         if (response.statusCode === 200 && response.writableEnded) void automaticBackup?.tick();
       }
     }
@@ -3841,7 +3722,7 @@ server.listen(port, host, () => {
   const address = server.address();
   const listeningPort = address && typeof address === 'object' ? address.port : port;
   console.log(`OpenLabStock is running at http://${host}:${listeningPort}`);
-  automaticBackup?.start({ freshInstall: Boolean(process.env.INITIAL_ADMIN_PASSWORD) });
+  automaticBackup?.start({ freshInstall: Boolean(workspace && process.env.INITIAL_ADMIN_PASSWORD) });
 });
 
 const warehouseScheduler = createWarehouseScheduler({

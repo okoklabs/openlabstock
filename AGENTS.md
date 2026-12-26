@@ -15,6 +15,8 @@
 - OpenLabStock 是独立项目，只修改当前仓库内文件。不得假定同级目录、私有运营仓库或聊天记录属于本项目上下文。
 - 本地默认地址为 `http://127.0.0.1:4388`；不要占用其他项目端口。
 - 前端由 Astro 构建到 `dist/`，Node API 在 `server.mjs`，SQLite 数据层在 `storage.mjs`。
+- 耗材与库存单元的标签预览、下载和打印在 [material-labels.ts](src/scripts/material-labels.ts)，页面入口负责弹窗切换和焦点返回。构建后用 `corepack pnpm run test:e2e --grep @flow-print` 验证打印，扫码登记另看 `@flow-login`。
+- 单元余额、容量与位置异常在 [inventory-balances.mjs](src/server/inventory-balances.mjs)，权限与事务仍由调用方控制。建表和版本迁移在 [sqlite-schema.mjs](src/storage/sqlite-schema.mjs)，版本号与数据库打开顺序由 [storage.mjs](storage.mjs) 维护。
 - 通用 systemd 示例使用 `/opt/openlabstock`、`/var/lib/openlabstock` 和 `openlabstock.service`。发布包绝不能包含或覆盖任何实例的数据库。
 - 项目名称、新部署标识和内部协议统一使用 `OpenLabStock` / `openlabstock`。实例自定义显示名称不得进入协议、数据库关联或权限判断。
 

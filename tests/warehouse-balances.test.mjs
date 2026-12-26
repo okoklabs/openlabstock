@@ -201,6 +201,7 @@ test('offline restore preserves both warehouse balances and the receipt for a di
   await scheduledBackup(dataDir, backups);
   const file = join(backups, (await readdir(backups)).find(name => name.endsWith('.sqlite')));
   assert.throws(() => validateBackupDatabase(file, { allowWarehouseBinding: false }), /分仓备份不能在线恢复/);
+  assert.equal(validateBackupDatabase(file).warehouseRecovery, true);
   const restoredDir = join(dataDir, 'restored');
   await mkdir(restoredDir);
   const target = join(restoredDir, 'labstock.sqlite');

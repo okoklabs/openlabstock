@@ -65,7 +65,7 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
 
   function displayIdentity(view, user, session) {
     return {
-      sessionId: session.id, name: user.name, group: view.readGroup(user.groupId)?.name ?? '',
+      sessionId: session.id, receiptScope: digest('receipt:' + user.id), name: user.name, group: view.readGroup(user.groupId)?.name ?? '',
       expiresInMs: Math.max(0, Math.min(session.idleUntil, session.expiresAt) - Date.now()),
       canExtend: session.idleUntil < session.expiresAt,
     };
@@ -97,7 +97,7 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
         const actor = requireWorkBenchUser(view, request);
         if (actor.role !== 'admin') throw failure(403, '请先在工作台以管理员身份登录。');
         const members = view.readWarehouseMembers().filter((user) => canManageUser(actor, user))
-          .map(({ id, name, username, cardBound }) => ({ id, name, username, cardBound: Boolean(cardBound) }));
+          .map(({ id, name, username, groupName, cardBound }) => ({ id, name, username, groupName, cardBound: Boolean(cardBound) }));
         return sendJson(response, 200, { members });
       }
       case 'GET /api/warehouse/credentials': {
@@ -211,6 +211,14 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
         if (target && !offset && !tracked && !items.length) throw failure(404, '本机找不到此标签。它可能已归档或属于其他仓库。');
         return sendJson(response, 200, more ? { items, more } : { items });
       }
+      case 'GET /api/warehouse/receipt': {
+        const { user } = requireIdentity(view, request);
+        const requestId = url.searchParams.get('requestId') ?? '';
+        if (!materialIdPattern.test(requestId)) throw failure(400, '登记编号无效。');
+        const summary = view.readWarehouseReceipt(user.id, requestId.toLowerCase());
+        if (!summary) throw failure(404, '本机暂未查到这笔登记。');
+        return sendJson(response, 200, summary);
+      }
       case 'POST /api/warehouse/register': {
         const { user } = requireIdentity(view, request, true);
         const input = await readJsonBody(request);
@@ -219,7 +227,8 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
         const previous = view.findWarehouseReceipt(user.id, batch.requestId);
         if (previous) {
           if (previous.input_hash !== hash) throw failure(409, '此登记编号已用于不同的清单，请重新开始。');
-          return sendJson(response, 200, JSON.parse(previous.result));
+          const { count, transactionIds, syncQueued } = JSON.parse(previous.result);
+          return sendJson(response, 200, { count, transactionIds, syncQueued });
         }
         const register = createLineWriter();
         const transactionIds = [];
@@ -229,9 +238,11 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
           const transactionId = await register(view, member, batch, line, occurredAt);
           transactionIds.push(transactionId);
         }
-        const syncQueued = enqueueSync(view, user, batch, occurredAt, transactionIds);
-        const receipt = { count: transactionIds.length, transactionIds, syncQueued: Boolean(syncQueued) };
-        view.saveWarehouseReceipt(user.id, batch.requestId, hash, JSON.stringify(receipt));
+        const operationId = enqueueSync(view, user, batch, occurredAt, transactionIds);
+        const receipt = { count: transactionIds.length, transactionIds, syncQueued: Boolean(operationId) };
+        view.saveWarehouseReceipt(user.id, batch.requestId, hash, JSON.stringify({
+          ...receipt, operationId, occurredAt, direction: batch.type,
+        }));
         return sendJson(response, 201, receipt);
       }
       default:
@@ -252,7 +263,11 @@ export function normalizeBatch(input) {
   const { requestId, type, counterparty, note = '', lines } = input ?? {};
   if (typeof requestId !== 'string' || !materialIdPattern.test(requestId) || !['in', 'out'].includes(type)) throw failure(400, '登记批次或类型无效。');
   if (!Array.isArray(lines) || !lines.length || lines.length > maxLines) throw failure(400, '一次请登记 1 至 50 项物品。');
-  if (typeof counterparty !== 'string' || !counterparty.trim() || counterparty.length > 120) throw failure(400, '请填写来源或去向，最多 120 字。');
+  // Mixed batches have no shared value. Older receivers must reject them rather
+  // than silently discarding line overrides and writing the wrong destinations.
+  const validParty = value => typeof value === 'string' && value.length <= 120 && value.trim() !== '';
+  if (counterparty !== null && !validParty(counterparty)) throw failure(400, '请填写来源或去向，最多 120 字。');
+  const mixed = counterparty === null || lines.some(line => line?.counterparty !== undefined);
   if (typeof note !== 'string' || note.length > 500) throw failure(400, '备注最多 500 字。');
   const seen = new Set();
   const cleanLines = lines.map((line) => {
@@ -261,11 +276,14 @@ export function normalizeBatch(input) {
     const id = line.id.toLowerCase();
     if (seen.has(id)) throw failure(400, '同一标签只登记一行，请调整该行数量。');
     seen.add(id);
-    if (line.kind === 'material') return { id, kind: line.kind, quantity: line.quantity };
+    const party = line.counterparty === undefined ? counterparty : line.counterparty;
+    if (!validParty(party)) throw failure(400, '请核对每项物品的来源或去向，最多 120 字。');
+    const entry = { id, kind: line.kind, quantity: line.quantity, ...(mixed ? { counterparty: party.trim() } : {}) };
+    if (line.kind === 'material') return entry;
     if (typeof line.statusId !== 'string' || !materialIdPattern.test(line.statusId)
       || typeof line.positionCode !== 'string' || line.positionCode.length > 60
       || !['shared', 'user'].includes(line.accessScope)) throw failure(400, '请选择库存单元状态与范围。');
-    return { id, kind: line.kind, quantity: line.quantity, statusId: line.statusId, positionCode: line.positionCode, accessScope: line.accessScope };
+    return { ...entry, statusId: line.statusId, positionCode: line.positionCode, accessScope: line.accessScope };
   });
-  return { requestId: requestId.toLowerCase(), type, counterparty: counterparty.trim(), note: note.trim(), lines: cleanLines };
+  return { requestId: requestId.toLowerCase(), type, counterparty: mixed ? null : counterparty.trim(), note: note.trim(), lines: cleanLines };
 }

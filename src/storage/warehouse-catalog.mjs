@@ -2,8 +2,9 @@ import { inventoryUnitDisplayLabel, statusesForMaterial } from '../../packages/c
 import { resolveMaterialLabel } from './material-labels.mjs';
 
 export function warehouseMembers(db) {
-  return db.prepare(`SELECT u.id, u.username, u.name, u.role, c.user_id IS NOT NULL AS cardBound
-    FROM users u LEFT JOIN warehouse_cards c ON c.user_id = u.id WHERE u.active = 1`).all();
+  return db.prepare(`SELECT u.id, u.username, u.name, u.role, g.name AS groupName, c.user_id IS NOT NULL AS cardBound
+    FROM users u LEFT JOIN groups g ON g.id = u.group_id
+    LEFT JOIN warehouse_cards c ON c.user_id = u.id WHERE u.active = 1`).all();
 }
 
 // Called inside one read snapshot. Stop at the existing result limit before loading

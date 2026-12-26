@@ -93,6 +93,51 @@ warehouseReceiverContract(test, async (t) => {
   };
 });
 
+test('普通登记的原单回执跨进程与重启防重，最后一盒仅一人领到', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-quantity-retry-'));
+  const origins = [`http://127.0.0.1:${await freePort()}`, `http://127.0.0.1:${await freePort()}`];
+  const servers = [];
+  t.after(async () => {
+    await Promise.all(servers.map(stopServer));
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  for (const origin of origins) servers.push(await startServer(origin, dir));
+  const admin = await login('admin', 'admin123', origins[0]);
+  const member = await login('student', 'demo123', origins[1]);
+  const post = (session, body, id, index = 0) => request('/api/transactions', {
+    origin: origins[index], session, body, method: 'POST', requestHeaders: { 'x-request-id': id },
+  });
+  const first = { type: 'in', materialName: '并发登记测试', quantity: 2, unit: '盒' };
+  const key = randomUUID();
+  const created = await post(admin, first, key);
+  assert.equal(created.response.status, 201);
+  const materialId = created.payload.transaction.materialId;
+  const intakeRetry = await post(admin, { quantity: 2, ...first }, key, 1);
+  assert.equal(intakeRetry.response.status, 200);
+  assert.deepEqual(intakeRetry.payload, created.payload);
+  const out = { type: 'out', materialId, quantity: 1, counterparty: '样品室' };
+  const id = randomUUID();
+  const burst = await Promise.all(Array.from({ length: 8 }, (_, i) => post(member, out, id, i % 2)));
+  assert.equal(burst.filter(r => r.response.status === 201).length, 1);
+  assert.equal(burst.filter(r => r.response.status === 200).length, 7);
+  for (const result of burst) assert.deepEqual(result.payload, burst[0].payload);
+  for (const change of [{ quantity: 2 }, { counterparty: '其他位置' }, { type: 'in' }]) {
+    assert.equal((await post(member, { ...out, ...change }, id)).response.status, 409);
+  }
+  const last = await Promise.all([post(member, out, randomUUID()), post(admin, out, randomUUID(), 1)]);
+  assert.deepEqual(last.map(r => r.response.status).sort(), [201, 409]);
+  await Promise.all(servers.map(stopServer));
+  servers.length = 0;
+  servers.push(await startServer(origins[0], dir));
+  const session = await login('student', 'demo123', origins[0]);
+  const retry = await post(session, out, id);
+  assert.equal(retry.response.status, 200);
+  assert.deepEqual(retry.payload, burst[0].payload);
+  const { payload } = await request('/api/transactions?mode=export', { origin: origins[0], session });
+  assert.equal(payload.materials.find(item => item.id === materialId).quantity, 0);
+  assert.equal(payload.transactions.filter(item => item.materialId === materialId).length, 3);
+});
+
 test('团队工作台在登录前后使用同一托管配置，只为授权接收端显示配对', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-profile-'));
   let instance;
@@ -706,6 +751,9 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     ] };
     const rejected = await call('register', batch);
     assert.equal(rejected.response.status, 409, JSON.stringify(rejected.payload));
+    const receiptPath = 'receipt?requestId=' + batch.requestId;
+    assert.equal((await call(receiptPath)).response.status, 404);
+    assert.equal((await call('receipt?requestId=invalid')).response.status, 400);
     assert.equal((await call(label(`material=${basic.id}`))).payload.items[0].quantity, basic.quantity);
     assert.equal((await call('register', { ...batch, lines: [batch.lines[0], batch.lines[0]] })).response.status, 400);
     batch.lines[1].quantity = 1;
@@ -728,6 +776,14 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 201]);
     assert.deepEqual(results[0].payload, results[1].payload);
     assert.equal(results[0].payload.transactionIds.length, 3);
+    const summary = (await call(receiptPath)).payload;
+    assert.ok(Number.isFinite(Date.parse(summary.occurredAt)));
+    assert.deepEqual(summary, { count: 3, direction: 'out', state: 'local', occurredAt: summary.occurredAt });
+    assert.equal((await call(receiptPath, undefined, staleSessionId)).response.status, 401);
+    const otherMember = await call('identify', { username: 'admin', password: 'admin123' });
+    assert.equal(otherMember.response.status, 200);
+    assert.equal((await call(receiptPath, undefined, otherMember.payload.sessionId)).response.status, 404);
+    await identify({ code: card });
     assert.equal((await call(label(`unit=${unitId}`))).payload.items[0].choices[0].quantity, 1);
     assert.equal((await call(label(`unit=${otherId}`))).payload.items[0].choices[0].quantity, 1);
     const after = await request('/api/bootstrap', { session: owner, origin });
@@ -737,6 +793,7 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     process = await startServer(origin, warehouseDataDir, { WAREHOUSE_TERMINAL: '1' });
     assert.equal((await call('register', batch)).response.status, 401);
     await identify({ code: card });
+    assert.deepEqual((await call(receiptPath)).payload, summary);
     assert.equal((await call('touch', {})).response.status, 200);
     await identify({ code: issued.payload.code });
     assert.deepEqual((await manage({ action: 'view' }, member)).payload, issued.payload);
@@ -861,6 +918,7 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const preview = (await send(terminalOrigin, terminalOwner, settings, { action: 'test', code })).payload;
     assert.ok(preview.materials > 0);
     assert.equal(preview.inventoryUnitSync, true);
+    assert.equal(preview.mixedBatchSync, true);
     assert.equal((await send(terminalOrigin, terminalOwner, settings)).payload.configured, false);
     assert.equal(preview.plan.mode, 'download');
     assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code, confirmation: 'stale' })).response.status, 409);
@@ -889,12 +947,14 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal(status.pending, 1);
     assert.equal(status.origin, centerOrigin);
     assert.equal(status.inventoryUnitSync, true);
+    assert.equal(status.mixedBatchSync, true);
     assert.ok(!JSON.stringify(status).includes(code) && !Object.hasOwn(status, 'token'));
     await stopServer(terminal);
     terminal = await startServer(terminalOrigin, terminalDir, env);
     const restarted = (await send(terminalOrigin, terminalOwner, settings)).payload;
     assert.equal(restarted.pending, 1);
     assert.equal(restarted.inventoryUnitSync, true);
+    assert.equal(restarted.mixedBatchSync, true);
     center = await startServer(centerOrigin, centerDir);
     assert.equal((await send(centerOrigin, centerOwner, settings)).payload.configured, true);
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -2099,6 +2159,10 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal((await request(autoStatus)).response.status, 401);
   assert.equal((await request(autoStatus, { session: member })).response.status, 403);
   assert.deepEqual((await request(autoStatus, { session: admin })).payload, { automaticBackup: null });
+  const protection = '/api/admin/maintenance-status?scope=protection';
+  assert.equal((await request(protection)).response.status, 401);
+  assert.equal((await request(protection, { session: member })).response.status, 403);
+  assert.equal((await request(protection, { session: admin })).payload.issue, 'unconfigured');
   const sessionDuration = await request('/api/login', { method: 'POST', body: { username: 'admin', password: 'admin123' } });
   assert.match(sessionDuration.response.headers.get('set-cookie') ?? '', /Max-Age=1296000/);
 

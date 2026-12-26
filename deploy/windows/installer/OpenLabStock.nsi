@@ -40,13 +40,13 @@ UninstallIcon "${PayloadDir}\OpenLabStock.ico"
 LicenseData "${PayloadDir}\app\LICENSE"
 
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "OpenLabStock Windows Setup"
-!define MUI_WELCOMEPAGE_TEXT "This installer sets up OpenLabStock for the current Windows user. Your inventory database remains outside the program folder and is not removed during uninstall."
-!define MUI_FINISHPAGE_TITLE "OpenLabStock is ready"
-!define MUI_FINISHPAGE_TEXT "Start OpenLabStock from the Start menu. Local inventory data is stored under your Windows profile."
+!define MUI_WELCOMEPAGE_TITLE "安装 OpenLabStock"
+!define MUI_WELCOMEPAGE_TEXT "本程序将为当前 Windows 用户安装离线库存工作台。$\r$\n$\r$\n首次安装无需配置数据库。程序和账本分开保存，卸载程序会保留账本及备份。$\r$\n$\r$\n如果正在升级或从便携版切换，请先在「系统设置 → 数据管理」下载备份，再关闭正在运行的旧版。"
+!define MUI_FINISHPAGE_TITLE "OpenLabStock 已安装"
+!define MUI_FINISHPAGE_TEXT "从开始菜单打开 OpenLabStock，工作台会在浏览器中启动。$\r$\n$\r$\n首次使用请设置本机所有者密码。升级后，请先核对实验室名称和库存，再继续登记。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
-!define MUI_FINISHPAGE_RUN_TEXT "Start OpenLabStock now"
+!define MUI_FINISHPAGE_RUN_TEXT "立即打开 OpenLabStock"
 !define MUI_FINISHPAGE_RUN_FUNCTION StartOpenLabStock
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${PayloadDir}\app\LICENSE"
@@ -90,7 +90,7 @@ Function ReplaceExistingInstall
   IfFileExists "$ExistingUninstaller" replacement_failed fresh_install
   replacement_failed:
     SetErrorLevel 1
-    MessageBox MB_ICONSTOP|MB_OK "The existing OpenLabStock installation could not be replaced safely. Close its service and retry." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "暂时无法升级。请从开始菜单运行 Stop OpenLabStock，关闭旧版后重新安装。" /SD IDOK
     Abort
   fresh_install:
 FunctionEnd
@@ -103,6 +103,7 @@ Function StartOpenLabStock
 FunctionEnd
 
 Section "OpenLabStock" MainSection
+  SectionIn RO
   SetShellVarContext current
   Call ReplaceExistingInstall
   SetOutPath "$INSTDIR"
@@ -125,7 +126,7 @@ Section "OpenLabStock" MainSection
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 SectionEnd
 
-Section "Desktop shortcut" DesktopShortcut
+Section "创建桌面快捷方式" DesktopShortcut
   SetShellVarContext current
   CreateShortCut "$DESKTOP\OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Start OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
 SectionEnd
@@ -155,7 +156,7 @@ Function un.StopCurrentInstall
   IntCmp $StopResult 0 done
   stop_failed:
     SetErrorLevel 1
-    MessageBox MB_ICONSTOP|MB_OK "OpenLabStock could not be stopped safely. The program was not uninstalled." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "工作台仍在运行，已取消卸载。请先从开始菜单运行 Stop OpenLabStock。" /SD IDOK
     Abort
   done:
 FunctionEnd

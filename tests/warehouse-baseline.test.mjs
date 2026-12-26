@@ -275,12 +275,15 @@ test('inventory-unit support is explicit even when the snapshot has not changed'
     assert.equal(payload.revision, initial.revision);
     assert.equal(payload.baseline, null);
     assert.equal(payload.inventoryUnitSync, declared);
+    assert.equal(payload.mixedBatchSync, true);
+    if (declared === undefined) delete payload.mixedBatchSync;
     return Response.json(payload);
   });
   for (declared of [false, true, undefined]) {
     let applied = false;
-    assert.equal(await pullWarehouseBaseline(view, config, ({ inventoryUnitSync }) => {
+    assert.equal(await pullWarehouseBaseline(view, config, ({ inventoryUnitSync, mixedBatchSync }) => {
       assert.equal(inventoryUnitSync, declared ?? null);
+      assert.equal(mixedBatchSync, declared !== undefined);
       applied = true;
       return true;
     }), 'online');
@@ -381,6 +384,7 @@ test('idle receiver skips unchanged inventory reads but respects commits, receip
   assert.equal(idle.baseline, null);
   assert.equal(idle.reviewVersion, 2);
   assert.equal(idle.inventoryUnitSync, true);
+  assert.equal(idle.mixedBatchSync, true);
   assert.equal(spy.mock.callCount(), 1);
   assert.ok(poll({ revision, initialize: '1' }).baseline.members[0].username);
   assert.equal(spy.mock.callCount(), 2);

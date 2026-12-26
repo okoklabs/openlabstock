@@ -1,19 +1,20 @@
-import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
+import { inventoryTargetFromQrText, materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { addQuantity, reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncParts, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { createQrFrameRetry, loadZxing } from './qr-reader';
+import { installWarehouseReader } from './warehouse-reader';
 
 type Direction = 'in' | 'out';
 type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; positionCode: string; quantity: number };
 type BaseItem = { id: string; name: string; spec: string; unit: string };
 type Item = BaseItem & ({ kind: 'material'; quantity: number } | { kind: 'unit'; choices: Choice[]; statuses: { id: string; name: string }[] });
-type Line = { item: Item; quantity: number; choice: string };
-type Identity = { sessionId: string; name: string; group: string; expiresInMs: number; canExtend: boolean };
-type Member = { id: string; name: string; username: string; cardBound: boolean };
+type Line = { item: Item; quantity: number; choice: string; counterparty?: string };
+type Identity = { sessionId: string; receiptScope: string; name: string; group: string; expiresInMs: number; canExtend: boolean };
+type Member = { id: string; name: string; username: string; groupName?: string; cardBound: boolean };
 type BadgeStatus = 'ready' | 'active' | 'legacy' | 'revoked';
 type BadgeResult = { badgeStatus: BadgeStatus; code?: string };
 type Credentials = { name: string; badgeStatus: BadgeStatus; cardBound: boolean };
-type SyncStatus = WarehouseSyncProgress & { enabled: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
+type SyncStatus = WarehouseSyncProgress & { enabled: boolean; mixedBatchSync?: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
 type SyncReview = SyncStatus & { warehouseId?: string; deviceId?: string; awaitingReview?: boolean; blocked?: {
   reason: string; operationId: string; attempt?: number; occurredAt: string; direction: string; itemCount: number;
   canReduce: boolean; canVoid: boolean; decimalReview?: boolean;
@@ -50,6 +51,8 @@ const credentialDialog = element<HTMLDialogElement>('credential-dialog');
 const notice = element('notice');
 const rows = new Map<string, Line>();
 const directionDialog = element<HTMLDialogElement>('direction-dialog');
+const partyDialog = element<HTMLDialogElement>('party-dialog');
+const deviceDialog = element<HTMLDialogElement>('device-dialog');
 let direction: Direction = 'out';
 let requestedDirection: Direction | undefined;
 let syncStatus: SyncStatus = { enabled: false };
@@ -64,7 +67,8 @@ let expiry: number | undefined;
 let warningTimer: number | undefined;
 let lastTouch = 0;
 let busy = false;
-let pending: object | null = null;
+type Batch = { requestId: string; type: Direction; counterparty: string | null; note: string; lines: object[] };
+let pending: Batch | null = null;
 const video = element<HTMLVideoElement>('camera-video');
 let cameraControls: { stop: () => void } | null = null;
 let cameraStream: MediaStream | null = null;
@@ -86,6 +90,70 @@ async function api<T>(path: string, body?: object, sessionId = identity?.session
   const payload = await response.json();
   if (!response.ok) throw new RequestError(payload.error ?? '登记服务暂时不可用。', response.status);
   return payload as T;
+}
+
+// Keep only lookup references in this tab. Never reconstruct or resubmit a cart.
+const markerPrefix = 'ols.receipt.';
+const recovered = element('recovered-receipts');
+const receiptStates = {
+  local: '仅保存在本机', pending: '本机已保存，等待同步', applied: '已同步',
+  conflict: '本机已保存，等待管理员核对', voided: '已作废', reduced: '已调减并同步',
+  unknown: '本机已保存，同步状态请到工作台核对',
+};
+type ReceiptSummary = { count: number; direction: Direction | null; occurredAt: string | null; state: keyof typeof receiptStates };
+
+function markSubmission(key: string, keep: boolean) {
+  try {
+    if (keep) sessionStorage.setItem(key, String(Date.now()));
+    else sessionStorage.removeItem(key);
+  } catch { /* Private or full storage must not prevent manual registration. */ }
+}
+
+async function recoverReceipts(member: Identity) {
+  const prefix = markerPrefix + member.receiptScope + '.';
+  const markers: { key: string; age: number }[] = [];
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (!key.startsWith(markerPrefix)) continue;
+      const age = Date.now() - Number(sessionStorage.getItem(key));
+      if (!Number.isFinite(age) || age < 0 || age > 86_400_000) markSubmission(key, false);
+      else if (key.startsWith(prefix) && materialIdPattern.test(key.slice(prefix.length))) markers.push({ key, age });
+    }
+  } catch { return; }
+  if (!markers.length) return;
+  markers.sort((a, b) => a.age - b.age);
+  recovered.textContent = '正在核对上次登记，请勿重复提交。';
+  recovered.scrollIntoView({ block: 'nearest' });
+  const messages = await Promise.all(markers.slice(0, 5).map(async ({ key }) => {
+    const requestId = key.slice(prefix.length);
+    try {
+      const receipt = await api<ReceiptSummary>('receipt?requestId=' + encodeURIComponent(requestId), undefined, member.sessionId);
+      const time = receipt.occurredAt ? new Date(receipt.occurredAt).toLocaleString('zh-CN', { hour12: false }) : '上次';
+      const action = receipt.direction === 'in' ? '入库' : receipt.direction === 'out' ? '出库' : '登记';
+      return { key, text: `${time} · ${receipt.count} 项${action}，${receiptStates[receipt.state]}。` };
+    } catch {
+      return { key, unresolved: true, text: '暂未查到上次登记结果。请到工作台核对流水，避免重复登记。' };
+    }
+  }));
+  if (identity?.sessionId !== member.sessionId) return;
+  recovered.replaceChildren();
+  for (const { key, text, unresolved } of messages) {
+    const line = document.createElement('p');
+    line.textContent = text;
+    recovered.append(line);
+    if (!unresolved) markSubmission(key, false);
+  }
+  if (messages.some(item => item.unresolved)) {
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.textContent = '已核对流水，清除此提示';
+    dismiss.addEventListener('click', () => {
+      for (const item of messages) markSubmission(item.key, false);
+      recovered.replaceChildren();
+      focusScanner(scan);
+    });
+    recovered.append(dismiss);
+  }
 }
 
 let receiptTimer: number | undefined;
@@ -115,6 +183,28 @@ function focusScanner(field: HTMLInputElement) {
   if (window.matchMedia('(pointer: fine)').matches) field.focus();
 }
 
+const clearItemKeys = installWarehouseReader(element('register'), queueLabel, () => {
+  message('未添加物品。换人请先结束登记；手动填写后可按 Tab 切换。', true);
+});
+
+document.addEventListener('keydown', (event) => {
+  if (identity || document.hidden || busy || pending || event.defaultPrevented || event.isComposing ||
+      event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target.isContentEditable ||
+      target.closest('input, textarea, select, dialog, [role="textbox"]') ||
+      document.querySelector('dialog[open]')) return;
+  if (!/^[a-z0-9]$/i.test(event.key)) return;
+  const binding = !element('setup').hidden && !ownCredentials && !element('card-section').hidden
+    && !element('member-credentials').hidden && membersById.has(selectedMemberId) && !card.disabled;
+  const field = binding ? card : !element('identify').hidden ? badge : null;
+  if (!field) return;
+  event.preventDefault();
+  field.focus({ preventScroll: !binding });
+  field.value = event.key;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+});
+
 function setCameraStatus(text: string, error = false) {
   const status = element('camera-status');
   status.textContent = text;
@@ -137,11 +227,12 @@ function stopCamera(feedback = '') {
   element('camera-preview').hidden = true;
   updateCameraReview();
   element('camera-tools-panel').hidden = !feedback;
-  for (const id of ['camera-toggle', 'badge-camera']) {
+  for (const id of ['camera-toggle', 'badge-camera', 'test-camera']) {
     button(id).setAttribute('aria-expanded', String(Boolean(feedback) && !button(id).closest('[hidden]')));
   }
   element('badge-camera-label').textContent = '用摄像头扫个人码';
   element('camera-toggle-label').textContent = '用摄像头扫码';
+  element('test-camera-label').textContent = '测试摄像头';
   setCameraStatus(feedback, Boolean(feedback));
 }
 
@@ -154,8 +245,10 @@ video.addEventListener('resize', () => {
 
 async function startCamera() {
   if (pending || busy || cameraOpening || cameraControls || document.hidden) return;
-  const readingBadge = !identity;
-  const fallback = readingBadge ? '可用扫码枪、刷卡或输入账号密码。' : '可用扫码枪或输入物品名称查找。';
+  const testing = deviceDialog.open;
+  const readingBadge = !testing && !identity;
+  const fallback = testing ? '请检查摄像头和浏览器权限后重试。'
+    : readingBadge ? '可用扫码枪、刷卡或输入账号密码。' : '可用扫码枪或输入物品名称查找。';
   if (readingBadge && element('identify').hidden) return;
   if (readingBadge) {
     element<HTMLDetailsElement>('manual-login').open = false;
@@ -163,11 +256,11 @@ async function startCamera() {
     badge.value = '';
   }
   const generation = ++cameraGeneration;
-  const toggle = button(readingBadge ? 'badge-camera' : 'camera-toggle');
-  const toggleLabel = element(readingBadge ? 'badge-camera-label' : 'camera-toggle-label');
+  const toggle = button(testing ? 'test-camera' : readingBadge ? 'badge-camera' : 'camera-toggle');
+  const toggleLabel = element(testing ? 'test-camera-label' : readingBadge ? 'badge-camera-label' : 'camera-toggle-label');
   const panel = element('camera-tools-panel');
   const preview = element('camera-preview');
-  element(readingBadge ? 'badge-camera-slot' : 'item-camera-slot').append(panel);
+  element(testing ? 'test-camera-slot' : readingBadge ? 'badge-camera-slot' : 'item-camera-slot').append(panel);
   panel.hidden = false;
   toggle.setAttribute('aria-expanded', 'true');
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -192,10 +285,15 @@ async function startCamera() {
     const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 180, delayBetweenScanSuccess: 700 });
     const retryFrame = createQrFrameRetry(reader, video);
     let lastCode = '';
-    setCameraStatus(readingBadge ? '将个人码对准取景框。' : '将物品二维码对准取景框。');
+    setCameraStatus(testing ? '摄像头已连接，请对准二维码。' : readingBadge ? '将个人码对准取景框。' : '将物品二维码对准取景框。');
     const controls = await reader.decodeFromVideoElement(video, (result) => {
-      if (generation !== cameraGeneration || readingBadge !== !identity || busy || pending || directionDialog.open) return;
+      if (generation !== cameraGeneration || testing !== deviceDialog.open || busy || pending || directionDialog.open) return;
       const code = (result?.getText() ?? retryFrame()).trim();
+      if (testing) {
+        if (code) setCameraStatus('摄像头已成功读取二维码。');
+        return;
+      }
+      if (readingBadge !== !identity) return;
       const target = inventoryTargetFromQrText(code);
       const key = target ? `${target.type}:${target.id.toLowerCase()}` : code;
       if (!key || key === lastCode) return;
@@ -235,7 +333,7 @@ element('manual-login').addEventListener('toggle', () => {
     stopCamera();
   }
 });
-for (const id of ['camera-toggle', 'badge-camera']) button(id).addEventListener('click', () => {
+for (const id of ['camera-toggle', 'badge-camera', 'test-camera']) button(id).addEventListener('click', () => {
   if (cameraOpening || cameraControls) stopCamera();
   else void startCamera();
 });
@@ -243,7 +341,40 @@ button('camera-review').addEventListener('click', () => {
   stopCamera();
   element('cart-title').focus();
 });
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); });
+let testLength = 0;
+let lastTestKey = 0;
+button('test-devices').addEventListener('click', () => {
+  if (busy) return;
+  hideBadge();
+  card.value = '';
+  updateCardControls();
+  testLength = 0;
+  element('device-status').textContent = '等待读卡器或扫码枪输入，请使用回车结尾。';
+  deviceDialog.showModal();
+});
+deviceDialog.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+  if (event.timeStamp - lastTestKey > 500) testLength = 0;
+  lastTestKey = event.timeStamp;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    element('device-status').textContent = testLength
+      ? `已收到 ${testLength} 个字符和回车。键盘输入正常。` : '只收到回车，请检查读卡器输出。';
+    testLength = 0;
+  } else if (/^[!-~]$/.test(event.key)) {
+    event.preventDefault();
+    testLength++;
+    if (testLength === 1) element('device-status').textContent = '已收到字符，等待回车…';
+  }
+});
+for (const id of ['device-close', 'device-done']) button(id).addEventListener('click', () => deviceDialog.close());
+deviceDialog.addEventListener('close', () => stopCamera());
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  stopCamera();
+  card.value = '';
+  updateCardControls();
+});
 window.addEventListener('pagehide', () => stopCamera());
 
 let searchTimer: number | undefined;
@@ -267,7 +398,12 @@ function clearResults() {
 
 function waitForMember(text = '', error = false) {
   const previous = identity;
+  labelQueue.length = 0;
+  missedLabels = 0;
+  forgetRemoval();
   identity = null;
+  clearItemKeys();
+  recovered.replaceChildren();
   window.clearTimeout(expiry);
   clearIdleWarning();
   if (credentialDialog.open) credentialDialog.close('cancel');
@@ -279,6 +415,8 @@ function waitForMember(text = '', error = false) {
   element('member-group').textContent = '';
   requestedDirection = undefined;
   if (directionDialog.open) directionDialog.close();
+  partyDialog.close();
+  element('party-list').replaceChildren();
   for (const id of ['badge-form', 'login-form', 'scan-form', 'confirm-form']) form(id).reset();
   updateSearchAction();
   element<HTMLDetailsElement>('manual-login').open = false;
@@ -341,15 +479,16 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement, repor
     busy = false;
     if (trigger) trigger.disabled = false;
     handoffTerminal.disabled = false;
-    confirm.disabled = !rows.size;
+    confirm.disabled = !rows.size || readingLabels;
     updateBadgeControls();
     if (restoreTrigger && trigger && !trigger.disabled && document.activeElement === document.body) trigger.focus();
+    if (labelQueue.length && !readingLabels) drainLabels();
   }
 }
 
 function updateControls() {
   const frozen = pending !== null;
-  element('counterparty-label').textContent = direction === 'out' ? '去向' : '来源';
+  updateDefaultParty();
   element('cart-next').textContent = direction === 'out'
     ? '核对数量、填写去向，确认出库后才扣库存。'
     : '核对数量、填写来源，确认入库后才增加库存。';
@@ -357,7 +496,7 @@ function updateControls() {
   confirm.textContent = frozen ? '重试提交' : `确认${direction === 'out' ? '出库' : '入库'}${rows.size ? ` · ${rows.size} 项` : ''}`;
   for (const control of document.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
     '[name="direction"], #scan-form input, #scan-form button, #camera-toggle, #counterparty, #note, #search-results button',
-  )) control.disabled = frozen;
+  )) control.disabled = frozen || (readingLabels && control !== scan && control !== searchButton);
   confirm.disabled = !rows.size || busy;
   updateCameraReview();
 }
@@ -389,6 +528,90 @@ function buildChoices(line: Line, changed: () => void) {
   return label;
 }
 
+function partyName() { return direction === 'out' ? '去向' : '来源'; }
+
+function updateDefaultParty() {
+  const allCustom = rows.size > 0 && [...rows.values()].every(line => line.counterparty !== undefined);
+  const field = input('counterparty');
+  field.required = !allCustom;
+  element('counterparty-label').textContent = (rows.size > 1 || allCustom ? '默认' : '') + partyName()
+    + (allCustom ? '（未使用）' : '');
+}
+
+function requiresSeparateBatches() {
+  return syncStatus.enabled && syncStatus.mixedBatchSync !== true;
+}
+
+function showPartyScope() {
+  const hint = element('party-sync-hint');
+  hint.hidden = !requiresSeparateBatches() || rows.size < 2;
+  hint.textContent = hint.hidden ? '' : `尚未确认服务器支持多个${partyName()}，请按${partyName()}分单登记。`;
+  // Preserve existing edits and reset buttons when the server changes mid-session.
+  cart.toggleAttribute('data-single-party', requiresSeparateBatches());
+}
+
+function addPartyControls(line: Line, title: HTMLElement, row: HTMLElement) {
+  if (rows.size < 2 && line.counterparty === undefined) return;
+  const fragment = element<HTMLTemplateElement>('line-party-controls').content.cloneNode(true) as DocumentFragment;
+  const [change, reset] = fragment.querySelectorAll('button');
+  const editor = fragment.querySelector('div')!;
+  const field = editor.querySelector('input')!;
+  const label = partyName();
+  change.querySelector('span')!.textContent = '修改' + label;
+  change.setAttribute('aria-label', `修改${label}：${line.item.name}`);
+  reset.setAttribute('aria-label', `恢复默认${label}：${line.item.name}`);
+  editor.querySelector('span')!.textContent = '单独' + label;
+  field.setAttribute('aria-label', line.item.name + label);
+  field.placeholder = input('counterparty').placeholder;
+  field.value = line.counterparty ?? '';
+  field.addEventListener('input', () => { line.counterparty = field.value; });
+  const show = (custom: boolean) => {
+    change.hidden = custom;
+    editor.hidden = !custom;
+    field.disabled = !custom || !!pending;
+    change.disabled = reset.disabled = !!pending;
+  };
+  show(line.counterparty !== undefined);
+  change.addEventListener('click', () => {
+    line.counterparty = field.value = '';
+    show(true);
+    updateDefaultParty();
+    field.focus();
+  });
+  reset.addEventListener('click', () => {
+    delete line.counterparty;
+    show(false);
+    updateDefaultParty();
+    change.focus();
+  });
+  title.append(change);
+  row.append(editor);
+}
+
+const undoRemove = button('undo-remove');
+let removed: { line: Line; index: number } | undefined;
+let removeTimer: number | undefined;
+function forgetRemoval() {
+  window.clearTimeout(removeTimer);
+  removed = undefined;
+  if (document.activeElement === undoRemove) element('cart-title').focus();
+  undoRemove.hidden = true;
+}
+undoRemove.addEventListener('click', () => {
+  if (!removed || !identity || pending || rows.size >= 50) return;
+  const { line, index } = removed;
+  forgetRemoval();
+  const entries = [...rows];
+  entries.splice(index, 0, [line.item.id, line]);
+  rows.clear();
+  for (const [id, entry] of entries) rows.set(id, entry);
+  drawCart();
+  const restored = cart.children[index];
+  restored.setAttribute('data-highlighted', '');
+  restored.querySelector<HTMLInputElement>('input[type="number"]')?.focus();
+  message(`已恢复「${line.item.name}」和原填写内容。`);
+});
+
 function drawCart() {
   cart.replaceChildren();
   for (const line of rows.values()) {
@@ -417,6 +640,10 @@ function drawCart() {
     hint.setAttribute('role', 'status');
     quantity.setAttribute('aria-describedby', hint.id);
     title.append(hint);
+    const useAvailable = document.createElement('button');
+    useAvailable.type = 'button';
+    useAvailable.className = 'use-available';
+    title.append(useAvailable);
     const updateStep = () => {
       line.quantity = quantity.valueAsNumber;
       minus.disabled = pending !== null || !(line.quantity > 1) || addQuantity(line.quantity, -1) === null;
@@ -429,6 +656,15 @@ function drawCart() {
       hint.hidden = !hint.textContent;
       row.toggleAttribute('data-invalid', !hint.hidden);
       quantity.setCustomValidity(hint.textContent);
+      useAvailable.hidden = !shortage || !available || pending !== null;
+      if (!useAvailable.hidden) {
+        useAvailable.textContent = `改为 ${available} ${item.unit}`;
+        useAvailable.onclick = () => {
+          quantity.value = String(available);
+          updateStep();
+          quantity.focus();
+        };
+      }
     };
     quantity.addEventListener('input', updateStep);
     updateStep();
@@ -447,16 +683,31 @@ function drawCart() {
     remove.setAttribute('aria-label', `移除${item.name}`);
     remove.title = '移除';
     remove.disabled = pending !== null;
-    remove.addEventListener('click', () => { rows.delete(item.id); drawCart(); focusScanner(scan); });
+    remove.addEventListener('click', () => {
+      forgetRemoval();
+      removed = { line, index: [...rows.keys()].indexOf(item.id) };
+      undoRemove.hidden = false;
+      rows.delete(item.id);
+      drawCart();
+      const feedback = `已移除「${item.name}」，10 秒内可撤销。`;
+      message(feedback);
+      removeTimer = window.setTimeout(() => {
+        forgetRemoval();
+        if (notice.textContent === feedback) message();
+      }, 10_000);
+      focusScanner(scan);
+    });
     row.append(title);
     const choices = buildChoices(line, updateStep);
     if (choices) updateStep();
     if (choices) row.append(choices);
     row.append(controls);
+    addPartyControls(line, title, row);
     cart.append(row);
   }
   element('cart-count').textContent = `${rows.size} 项`;
   element('cart-empty').hidden = rows.size > 0;
+  showPartyScope();
   updateControls();
 }
 
@@ -479,6 +730,7 @@ function addItem(item: Item, viaCamera = false) {
     report('一张清单最多 50 项，请先完成当前登记。', true);
   } else {
     rows.set(item.id, { item, quantity: 1, choice: '' });
+    if (removed?.line.item.id === item.id || rows.size >= 50) forgetRemoval();
     drawCart();
     const newest = cart.lastElementChild;
     newest?.setAttribute('data-highlighted', '');
@@ -486,7 +738,7 @@ function addItem(item: Item, viaCamera = false) {
     if (list.scrollHeight > list.clientHeight) list.scrollTop = list.scrollHeight;
     report(`已添加 ${[item.name, item.spec].filter(Boolean).join(' · ')} × 1 ${item.unit}`);
   }
-  if (!viaCamera) {
+  if (!viaCamera && !readingLabels) {
     scan.value = '';
     updateSearchAction();
     focusScanner(scan);
@@ -608,7 +860,9 @@ async function identify(payload: { code: string } | { username: FormDataEntryVal
     if ('code' in payload) {
       message('未识别到成员。请重扫个人码或刷已绑定的卡，也可改用账号密码。', true);
     } else {
-      message('账号或密码不正确。请重新输入，或点「忘记密码？」查看重置方法。', true);
+      message(element('local-login-help').hidden
+        ? '账号或密码不正确。请重新输入，或点「忘记密码？」查看重置方法。'
+        : '请核对个人账号和登记机密码，也可以刷卡或扫个人码。', true);
       form('login-form').querySelector<HTMLInputElement>('[name="username"]')!.focus();
     }
     return;
@@ -622,6 +876,7 @@ async function identify(payload: { code: string } | { username: FormDataEntryVal
   element('register').hidden = false;
   message();
   focusScanner(scan);
+  void recoverReceipts(next);
 }
 
 function onSubmit(id: string, action: (event: SubmitEvent) => Promise<void>, settled?: () => void) {
@@ -661,7 +916,7 @@ async function loadCatalog(params: URLSearchParams, auto = false, viaCamera = fa
     }
   } catch (error) {
     if (!current()) return;
-    if (!viaCamera && !auto) scan.select();
+    if (!viaCamera && !auto && !readingLabels) scan.select();
     if (!auto) throw error;
     if (error instanceof RequestError && error.status === 401) waitForMember(error.message, true);
     else message('暂时无法自动查找，请点「查找」重试。', true);
@@ -689,15 +944,77 @@ async function lookupItem(value: string, viaCamera = false) {
   }
   await loadCatalog(new URLSearchParams(label ? { code: value } : { q: value }), false, viaCamera);
 }
-onSubmit('scan-form', async () => {
+const labelQueue: string[] = [];
+let readingLabels = false;
+let missedLabels = 0;
+function queueLabel(label: string) {
+  if (!identity || pending || document.querySelector('dialog[open]')) return;
   stopCamera();
+  if (labelQueue.length >= 50) {
+    missedLabels++;
+    message('待识别标签过多，请等清单更新后重扫。', true);
+    return;
+  }
+  labelQueue.push(label);
+  if (!busy) drainLabels();
+}
+
+function drainLabels() {
+  const session = identity?.sessionId;
+  if (!session || pending || !labelQueue.length || readingLabels) return;
+  readingLabels = true;
   clearResults();
-  await lookupItem(scan.value.trim());
+  void run(async () => {
+    updateControls();
+    let lastError = '';
+    try {
+      while (labelQueue.length && identity?.sessionId === session) {
+        const code = labelQueue.shift()!;
+        message(`正在识别物品…${labelQueue.length ? ' 另有 ' + labelQueue.length + ' 项等待识别' : ''}`);
+        try {
+          await lookupItem(code);
+        } catch (error) {
+          if (error instanceof RequestError && error.status === 401) throw error;
+          missedLabels++;
+          lastError = error instanceof RequestError ? error.message : '未收到本机服务响应。';
+          if (!(error instanceof RequestError) || error.status >= 500) {
+            missedLabels += labelQueue.length;
+            labelQueue.length = 0;
+            break;
+          }
+        }
+      }
+      if (missedLabels && identity?.sessionId === session) {
+        message(`${missedLabels} 个标签未添加，请核对清单后重扫。${lastError}`, true);
+      }
+    } finally {
+      missedLabels = 0;
+      readingLabels = false;
+      updateControls();
+    }
+  });
+}
+
+form('scan-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const value = scan.value.trim();
+  if (inventoryTargetFromQrText(value)) {
+    scan.value = '';
+    updateSearchAction();
+    queueLabel(value);
+    return;
+  }
+  stopCamera();
+  if (!busy) {
+    clearResults();
+    void run(() => lookupItem(value), searchButton);
+  }
 });
 scan.addEventListener('input', (event) => {
   stopCamera();
-  clearResults();
   updateSearchAction();
+  if (readingLabels) return;
+  clearResults();
   const value = scan.value.trim();
   if (!value || (event as InputEvent).isComposing || value.length > 120 ||
     /^(?:OLS1|https?:|[0-9]+$)/i.test(value) || inventoryTargetFromQrText(value)) return;
@@ -719,10 +1036,11 @@ button('end-session').addEventListener('click', async () => {
   waitForMember(pending ? '上一次提交结果未知，请在工作台流水中核对。' : '已结束，下一位成员可以开始。');
 });
 function applyDirection(next: Direction) {
+  forgetRemoval();
   direction = next;
   document.querySelector<HTMLInputElement>(`[name="direction"][value="${direction}"]`)!.checked = true;
   input('counterparty').value = '';
-  rows.forEach((line) => { line.choice = ''; });
+  rows.forEach((line) => { line.choice = ''; delete line.counterparty; });
   drawCart();
 }
 
@@ -772,8 +1090,41 @@ form('confirm-form').addEventListener('keydown', (event) => {
   }
 });
 
+function reviewParties(groups: Map<string, Line[]>, batch: Batch) {
+  const list = element('party-list');
+  list.replaceChildren();
+  element('party-title').textContent = `核对 ${groups.size} 个${partyName()}`;
+  for (const [party, lines] of groups) {
+    const heading = document.createElement('h3');
+    heading.textContent = party;
+    list.append(heading);
+    for (const { item, quantity } of lines) {
+      const detail = document.createElement('p');
+      detail.textContent = `${item.name} × ${quantity} ${item.unit}`;
+      list.append(detail);
+    }
+  }
+  const accept = button('party-submit');
+  accept.textContent = confirm.textContent;
+  accept.onclick = () => {
+    if (!identity || !partyDialog.open || busy) return;
+    partyDialog.close();
+    void run(() => submitBatch(batch));
+  };
+  partyDialog.insertBefore(element('idle-warning'), list);
+  partyDialog.showModal();
+  list.scrollTop = 0;
+}
+for (const id of ['party-back', 'party-close']) button(id).addEventListener('click', () => partyDialog.close());
+partyDialog.addEventListener('close', () => {
+  if (partyDialog.open) return;
+  button('end-session').before(element('idle-warning'));
+  button('party-submit').onclick = null;
+  element('party-list').replaceChildren();
+});
+
 onSubmit('confirm-form', async (event) => {
-  if (event.submitter !== confirm) return;
+  if (event.submitter !== confirm || !identity) return;
   stopCamera();
   if (!pending) {
     clearResults();
@@ -781,10 +1132,25 @@ onSubmit('confirm-form', async (event) => {
       message('请填写大于零的数量，并为库存单元选择明细。', true);
       return;
     }
-    pending = {
-      requestId: crypto.randomUUID(), type: direction, counterparty: input('counterparty').value, note: input('note').value,
-      lines: [...rows.values()].map(({ item, quantity, choice }) => {
-        const base = { id: item.id, kind: item.kind, quantity };
+    const groups = new Map<string, Line[]>();
+    const defaultParty = input('counterparty').value.trim();
+    for (const line of rows.values()) {
+      const party = line.counterparty?.trim() ?? defaultParty;
+      if (!party) {
+        message(`请填写「${line.item.name}」的${partyName()}。`, true);
+        (line.counterparty === undefined ? input('counterparty')
+          : cart.querySelector<HTMLInputElement>(`[data-item-id="${line.item.id}"] .line-party input`))?.focus();
+        return;
+      }
+      if (!groups.has(party)) groups.set(party, []);
+      groups.get(party)!.push(line);
+    }
+    const mixed = groups.size > 1;
+    if (mixed && requiresSeparateBatches()) return message(element('party-sync-hint').textContent!, true);
+    const batch = {
+      requestId: crypto.randomUUID(), type: direction, counterparty: mixed ? null : groups.keys().next().value ?? defaultParty, note: input('note').value,
+      lines: [...rows.values()].map(({ item, quantity, choice, counterparty }) => {
+        const base = { id: item.id, kind: item.kind, quantity, ...(mixed ? { counterparty: counterparty?.trim() ?? defaultParty } : {}) };
         if (item.kind === 'material') return base;
         if (direction === 'out') {
           const { statusId, accessScope, positionCode } = item.choices[Number(choice)];
@@ -794,11 +1160,23 @@ onSubmit('confirm-form', async (event) => {
         return { ...base, statusId, accessScope, positionCode: '' };
       }),
     };
-    drawCart();
+    if (mixed) return reviewParties(groups, batch);
+    return submitBatch(batch);
   }
+  return submitBatch(pending);
+});
+
+async function submitBatch(batch: Batch) {
+  if (!identity) return;
+  forgetRemoval();
+  pending = batch;
+  drawCart();
+  const marker = markerPrefix + identity.receiptScope + '.' + batch.requestId;
+  markSubmission(marker, true);
   try {
     confirm.textContent = '正在提交…';
     const receipt = await api<{ count: number; syncQueued?: boolean }>('register', pending);
+    markSubmission(marker, false);
     const subject = `${receipt.count} 项${direction === 'out' ? '出库' : '入库'}登记`;
     const title = direction === 'out' ? '出库登记成功' : '入库登记成功';
     waitForMember(receipt.syncQueued ? `${subject}${warehouseQueuedReceipt}` : `${subject}已保存在这台电脑。`);
@@ -806,18 +1184,19 @@ onSubmit('confirm-form', async (event) => {
     if (receipt.syncQueued) void refreshSync();
   } catch (error) {
     if (error instanceof RequestError && error.status < 500) {
+      if (error.status !== 401) markSubmission(marker, false);
       pending = null;
       drawCart();
       throw error;
     }
     updateControls();
-    message('还未收到本次提交结果。请点「重试提交」，系统会按原登记编号确认。', true);
+    message('还未收到本次提交结果。请点「重试提交」按原编号确认。若已刷新，请在此标签页重新识别并核对流水。', true);
   }
-});
+}
 
 // Typing and operating the page extend the idle timer, background tabs do not.
 function touchSession() {
-  if (!identity || busy || Date.now() - lastTouch < 20_000) return;
+  if (!identity || (busy && !readingLabels) || Date.now() - lastTouch < 20_000) return;
   const key = identity.sessionId;
   const attempt = Date.now();
   lastTouch = attempt;
@@ -831,11 +1210,14 @@ function touchSession() {
   });
 }
 element('register').addEventListener('input', touchSession);
-element('register').addEventListener('pointerdown', (event) => {
-  if (event.target !== button('stay-active')) touchSession();
-});
+for (const surface of [element('register'), partyDialog]) {
+  surface.addEventListener('pointerdown', event => {
+    if (event.target !== button('stay-active')) touchSession();
+  });
+  surface.addEventListener('keydown', touchSession);
+}
+element('party-list').addEventListener('scroll', touchSession);
 button('stay-active').addEventListener('click', touchSession);
-element('register').addEventListener('keydown', touchSession);
 
 function hideBadge() {
   badgeVisibilityVersion += 1;
@@ -887,6 +1269,7 @@ handoffTerminal.addEventListener('click', () => {
   void run(async () => {
     hideBadge();
     card.value = '';
+    updateCardControls();
     message();
     const label = element('handoff-terminal-label');
     label.textContent = '正在退出…';
@@ -930,6 +1313,10 @@ function confirmWarehouseAction(title: string, description: string, label: strin
 function updateCardControls() {
   const member = membersById.get(selectedMemberId);
   element('card-status').textContent = !member ? '先选择成员。' : member.cardBound ? '已绑定一张卡。保存新卡会替换原绑定。' : '尚未绑定卡片。';
+  const preview = element('card-preview');
+  preview.hidden = !member || !card.value.trim();
+  preview.textContent = member && !preview.hidden
+    ? `待绑定：${member.name}（${member.username}）。核对无误后选择「保存绑定」。` : '';
   card.disabled = !member;
   bindCard.disabled = !member || !card.value.trim();
   unbindCard.disabled = !member?.cardBound;
@@ -946,7 +1333,7 @@ function selectMember(member?: Member) {
   memberSelection.hidden = !member;
   element('member-credentials').hidden = !member;
   element('selected-member-name').textContent = member?.name ?? '';
-  element('selected-member-account').textContent = member ? '账号：' + member.username : '';
+  element('selected-member-account').textContent = member ? ['账号：' + member.username, member.groupName].filter(Boolean).join(' · ') : '';
   updateCardControls();
   if (member) void api<Credentials>('credentials?userId=' + encodeURIComponent(member.id)).then((credentials) => {
     if (selection !== memberSelectionVersion) return;
@@ -967,7 +1354,7 @@ const memberSearchKey = (text: string) => text.normalize('NFKC').trim().toLowerC
 function renderMemberMatches(open = false) {
   const terms = memberSearchKey(memberSearch.value).split(/\s+/u).filter(Boolean);
   const matches = [...membersById.values()].filter((member) => {
-    const text = memberSearchKey(member.name + ' ' + member.username);
+    const text = memberSearchKey([member.name, member.username, member.groupName].join(' '));
     return terms.every((term) => text.includes(term));
   });
   memberMatches.hidden = !matches.length;
@@ -975,7 +1362,7 @@ function renderMemberMatches(open = false) {
   element('member-count').textContent = terms.length ? matches.length + ' 位匹配成员' : '浏览 ' + matches.length + ' 位成员';
   const empty = element('member-empty');
   empty.hidden = Boolean(matches.length);
-  empty.textContent = matches.length ? '' : membersById.size ? '没有匹配的成员。试试其他姓名或账号。' : '本机暂无可选成员。';
+  empty.textContent = matches.length ? '' : membersById.size ? '没有匹配的成员。试试其他姓名、账号或课题组。' : '本机暂无可选成员。';
   const items = document.createDocumentFragment();
   for (const member of matches) {
     const li = document.createElement('li');
@@ -987,6 +1374,11 @@ function renderMemberMatches(open = false) {
     const account = document.createElement('small');
     account.textContent = member.username;
     choice.append(name, account);
+    if (member.groupName) {
+      const group = document.createElement('small');
+      group.textContent = member.groupName;
+      choice.append(group);
+    }
     choice.addEventListener('click', () => {
       selectMember(member);
       renderMemberMatches();
@@ -1021,20 +1413,27 @@ memberResults.addEventListener('keydown', (event) => {
   event.preventDefault();
   choices[index + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
 });
-card.addEventListener('input', updateCardControls);
+card.addEventListener('input', () => {
+  if (notice.textContent) message();
+  updateCardControls();
+});
 card.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.isComposing) return;
   event.preventDefault();
   card.select();
+  if (card.value) bindCard.scrollIntoView({ block: 'nearest' });
 });
 onSubmit('card-form', async (event) => {
-  const action = (event.submitter as HTMLButtonElement).value;
+  if (event.submitter !== bindCard && event.submitter !== unbindCard) return;
+  const action = event.submitter === bindCard ? 'bind' : 'unbind';
   const member = membersById.get(selectedMemberId);
   if (!member) return;
   const selection = memberSelectionVersion;
+  const value = card.value;
   if (action === 'unbind' && !await confirmWarehouseAction('解绑卡片？', `${member.name} 将无法再用这张卡登记，个人码和账号密码不受影响。`, '确认解绑')) return;
   if (action === 'bind' && member.cardBound && !await confirmWarehouseAction('更换绑定的卡片？', `${member.name} 此前绑定的卡将不能再在这台电脑登记。`, '确认更换')) return;
-  const { cardBound } = await api<{ cardBound: boolean }>('card', { action, userId: member.id, card: card.value });
+  if (selection !== memberSelectionVersion || value !== card.value) return;
+  const { cardBound } = await api<{ cardBound: boolean }>('card', { action, userId: member.id, card: value });
   member.cardBound = cardBound;
   if (selection === memberSelectionVersion) {
     card.value = '';
@@ -1075,7 +1474,9 @@ onSubmit('personal-code-form', async (event) => {
 });
 
 function displaySync(status: SyncStatus) {
+  const previousScope = requiresSeparateBatches();
   syncStatus = status;
+  if (previousScope !== requiresSeparateBatches()) showPartyScope();
   const indicator = element('sync-indicator');
   indicator.hidden = false;
   indicator.toggleAttribute('data-attention', Boolean(status.conflict || (status.connection && !['online', 'checking'].includes(status.connection))));
@@ -1306,7 +1707,9 @@ void run(async () => {
   const status = await initialStatus();
   displaySync(status.sync);
   if (status.sync.enabled) {
-    element('manual-login').querySelector('summary')!.textContent = '使用本机账号密码';
+    element('manual-login').querySelector('summary')!.textContent = '用个人账号登记';
+    element('account-label').textContent = '个人账号';
+    element('password-label').textContent = '登记机密码';
     element('local-login-help').hidden = false;
     form('login-form').querySelector('input[name="password"]')!.setAttribute('aria-describedby', 'local-login-help');
   }
@@ -1318,6 +1721,7 @@ void run(async () => {
     element('setup-title').textContent = '我的仓库个人码';
     element('badge-heading').textContent = credentials.name;
     element('member-picker').hidden = true;
+    button('test-devices').hidden = true;
     element('card-section').hidden = true;
     element('setup').hidden = false;
     element('member-credentials').hidden = false;

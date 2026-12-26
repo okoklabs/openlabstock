@@ -20,7 +20,8 @@ if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 365
 await stat(sourcePath);
 await mkdir(backupDir, { recursive: true });
 
-const timestamp = new Date().toISOString().replace(/[-:.]/g, '');
+const createdAt = new Date().toISOString();
+const timestamp = createdAt.replace(/[-:.]/g, '');
 const backupPath = path.join(backupDir, `openlabstock-database-${timestamp}.sqlite`);
 const temporaryPath = `${backupPath}.partial-${process.pid}-${randomUUID()}`;
 const manifestPath = `${backupPath}.json`;
@@ -52,7 +53,7 @@ try {
     const sha256 = await backupDigest(temporaryPath);
     manifest = {
       format: 1,
-      createdAt: new Date().toISOString(),
+      createdAt,
       database: path.basename(backupPath),
       bytes,
       sha256,

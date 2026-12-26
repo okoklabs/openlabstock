@@ -239,10 +239,10 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await expect(restore).toBeFocused();
     expect((await readBootstrap(page)).transactionTotal).toBe(0);
     const longName = 'backup-' + 'a'.repeat(128) + '.sqlite';
-    await file.setInputFiles({ name: longName, mimeType: 'application/vnd.sqlite3', buffer: Buffer.from('invalid') });
+    await file.setInputFiles({ name: longName, mimeType: 'application/vnd.sqlite3', buffer: await readFile(backupPath) });
     await expect(restore).toBeHidden();
     await expect(password).toBeEnabled();
-    await expect(status).toBeEmpty();
+    await expect(status).toContainText('已识别 SQLite 格式');
     await verifyPassword(newPassword);
     await restore.click();
     await expect(confirmation).toContainText(longName);
@@ -256,11 +256,15 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await expect(restore).toBeHidden();
 
     await file.setInputFiles({ name: 'invalid-test.sqlite', mimeType: 'application/vnd.sqlite3', buffer: Buffer.from('not a sqlite database') });
-    await verifyPassword(newPassword);
-    await confirmRestore(400);
     await expect(status).toContainText('文件不是有效的 SQLite 数据库');
     await expect(restore).toBeHidden();
-    await expect(password).toBeEnabled();
+    await expect(password).toBeDisabled();
+    await expect(authorize).toBeDisabled();
+    await file.setInputFiles({ name: 'truncated.sqlite', mimeType: 'application/vnd.sqlite3', buffer: (await readFile(backupPath)).subarray(0, 128) });
+    await verifyPassword(newPassword);
+    await confirmRestore(400);
+    await expect(status).toContainText('原数据库已保留');
+    await expect(restore).toBeHidden();
     expect((await readBootstrap(page)).transactionTotal).toBe(0);
 
     await file.setInputFiles(backupPath);
@@ -299,6 +303,150 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
   } finally {
     await Promise.all([source.stop(), target?.stop()]);
   }
+});
+
+test('空账本首次入库后可添加成员、打印标签，成员扫码确认前库存不变', { tag: '@flow-first-ledger' }, async ({ page, browser }) => {
+  const password = 'local-first-stock';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
+    INITIAL_ADMIN_PASSWORD: password });
+  const member = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const login = async (tab, username) => {
+      await tab.locator('#login-username').fill(username);
+      await tab.locator('#login-password').fill(password);
+      await tab.locator('[data-login-form] button[type=submit]').click();
+      await expect(tab.locator('body')).toHaveClass(/auth-ready/);
+    };
+    await page.goto(app.url);
+    await login(page, 'warehouse-admin');
+    await page.locator('[data-first-inbound]').click();
+    await page.locator('#material-name').fill('样品瓶');
+    await page.locator('#material-category').fill('容器');
+    await page.locator('#material-unit').fill('盒');
+    await page.locator('#material-quantity').fill('12');
+    await page.locator('[data-transaction-form] button[type=submit]').click();
+    await expect(page.locator('[data-first-summary]')).toContainText('12 盒');
+    await page.locator('[data-first-member]').click();
+    await page.locator('#member-name').fill('测试成员');
+    await page.locator('#member-username').fill('first-member');
+    await page.locator('#member-password').fill(password);
+    await page.locator('[data-member-form] button[type=submit]').click();
+    await expect(page.locator('[data-modal="member"]')).toBeHidden();
+    await expect(page.locator('[data-first-member]')).toBeHidden();
+    await page.locator('[data-first-label]').click();
+    await expect(page.locator('[data-material-label-preview-image]')).toBeVisible();
+    await expect(page.locator('[data-modal="material-qr"]')).toContainText('本机地址');
+    const read = async () => (await page.request.get(app.url + '/api/bootstrap')).json();
+    const before = await read();
+    expect(before.materials).toHaveLength(1);
+    await member.goto(app.url + '/?material=' + before.materials[0].id);
+    await expect(member.locator('[data-qr-login-note]')).toBeVisible();
+    await expect(member.locator('#login-username')).toHaveValue('');
+    await login(member, 'first-member');
+    await expect(member.locator('#material-name')).toHaveValue('样品瓶');
+    await member.locator('#material-quantity').fill('2');
+    await member.locator('#material-person').fill('样品室');
+    expect((await read()).materials[0].quantity).toBe(12);
+    await member.locator('[data-transaction-form] button[type=submit]').click();
+    await expect(member.locator('[data-toast-detail]')).toContainText('当前可用 10 盒');
+    const after = await read();
+    expect(after.transactionTotal).toBe(2);
+    expect(after.materials[0].quantity).toBe(10);
+    expect(after.transactions[0]).toMatchObject({ type: 'out', quantity: 2, counterparty: '样品室', userName: '测试成员' });
+  } finally { await member.close(); await app.stop(); }
+});
+
+test('两人领用冲突时刷新余量，丢回执后重试原单，保存后刷新失败不误报', { tag: '@flow-login' }, async ({ page, request }) => {
+  const app = await startApp();
+  try {
+    const post = (path, data) => request.post(app.url + path, { data });
+    expect((await post('/api/login', { username: 'admin', password: 'admin123' })).ok()).toBe(true);
+    const create = await post('/api/transactions', { type: 'in', materialName: '样品瓶并发测试', quantity: 3, unit: '盒' });
+    const materialId = (await create.json()).transaction.materialId;
+    await page.goto(app.url + '/?material=' + materialId);
+    await page.locator('#login-username').fill('student');
+    await page.locator('#login-password').fill('demo123');
+    await page.locator('[data-login-form] button[type=submit]').click();
+    const submit = page.locator('[data-transaction-form] button[type=submit]');
+    const feedback = page.locator('[data-registration-feedback]');
+    const quantity = page.locator('#material-quantity');
+    await quantity.fill('3');
+    await page.locator('#material-person').fill('样品室');
+    expect((await post('/api/transactions', { type: 'out', materialId, quantity: 1 })).ok()).toBe(true);
+    await submit.click();
+    await expect(feedback).toContainText('库存不足');
+    await expect(page.locator('[data-material-hint]')).toContainText('当前库存 2 盒');
+    await expect(quantity).toHaveValue('3');
+    await expect(page.locator('#material-person')).toHaveValue('样品室');
+    const before = (await readBootstrap(page)).transactionTotal;
+    const requests = [];
+    await page.route('**/api/transactions', async route => {
+      requests.push(route.request().headers()['x-request-id']);
+      if (requests.length > 1) return route.continue();
+      const saved = await route.fetch();
+      expect(saved.status()).toBe(201);
+      await route.abort('connectionreset');
+    });
+    await quantity.fill('1');
+    await submit.click();
+    await expect(feedback).toContainText('重试原单');
+    await expect(submit).toBeInViewport({ ratio: 0.95 });
+    await quantity.fill('2');
+    await submit.click();
+    await expect(page.locator('[data-confirm-message]')).toContainText('避免重复记账');
+    await page.locator('[data-modal=confirm] .modal-footer [data-confirm-cancel]').click();
+    expect(requests).toHaveLength(1);
+    await quantity.fill('1');
+    await page.route('**/api/bootstrap', route => route.abort('internetdisconnected'), { times: 1 });
+    await submit.click();
+    await expect(page.locator('[data-toast].show')).toContainText('已保存');
+    await expect(page.locator('[data-toast-detail]')).toContainText('勿重复登记');
+    expect(requests[0]).toBeTruthy();
+    expect(requests).toEqual([requests[0], requests[0]]);
+    const after = await readBootstrap(page);
+    expect(after.materials.find(item => item.id === materialId).quantity).toBe(1);
+    expect(after.transactionTotal).toBe(before + 1);
+  } finally { await app.stop(); }
+});
+
+test('空账本可从故障通知进入数据管理，重试后回到简洁的备份摘要', { tag: '@flow-restore' }, async ({ page }) => {
+  const password = 'local-protection-test';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
+    INITIAL_ADMIN_PASSWORD: password });
+  try {
+    const response = await page.request.post(app.url + '/api/login', {
+      data: { username: 'warehouse-admin', password }, headers: { Origin: app.url },
+    });
+    expect(response.ok()).toBe(true);
+    let fault = 'drive';
+    await page.route('**/api/admin/maintenance-status?scope=protection', route => fault
+      ? route.fulfill({ json: { kind: 'offsite', issue: fault, canRetry: true, location: '测试网络盘' } })
+      : route.continue());
+    await page.goto(app.url);
+    await expect(page.locator('[data-first-ledger]')).toBeVisible();
+    await expect(page.locator('[data-protection-alert]')).toBeVisible();
+    await page.locator('[data-open-notifications]').click();
+    await page.locator('[data-protection-notice]').click();
+    await expect(page.locator('[data-modal="notifications"]')).toBeHidden();
+    await expect(page.locator('[data-settings-tab=protection]')).toHaveCount(0);
+    await expect(page.locator('[data-settings-panel=data]')).toBeVisible();
+    await expect(page.locator('[data-protection-advice]')).toContainText('恢复网络连接');
+    await expect(page.locator('[data-protection-loss]')).toBeHidden();
+    fault = 'verify';
+    await page.locator('[data-protection-refresh]').click();
+    await expect(page.locator('[data-protection-status]')).toHaveText('还不能确认这份备份能否恢复');
+    await expect(page.locator('[data-protection-advice]')).toContainText('没有改动当前账本');
+    await expect(page.locator('[data-protection-run]')).toHaveText('立即备份');
+    fault = '';
+    await page.locator('[data-protection-run]').click();
+    await expect(page.locator('[data-protection-status]')).toContainText('数据已自动备份');
+    await expect(page.locator('[data-protection-result]')).toHaveText('已通过');
+    await expect(page.locator('[data-protection-notice]')).toBeHidden();
+    await expect(page.locator('[data-protection-alert]')).toBeHidden();
+    await expect(page.locator('[data-protection-loss]')).toBeHidden();
+    await page.getByText('查看备份详情').click();
+    await expect(page.locator('[data-protection-loss]')).toContainText('本机和备份同时损坏');
+  } finally { await app.stop(); }
 });
 
 test('空账本引导直达入库、配对和恢复，浏览各入口不会写入库存', { tag: '@flow-first-ledger' }, async ({ page }, testInfo) => {
@@ -383,6 +531,7 @@ test('已有本机库存不提供新建或切换入口，保留已有登记', { 
     const settings = await openSystemSettings(page, testInfo);
     await selectSettingsCategory(settings, 'data');
     await expect(settings.locator('[data-automatic-backup]')).toContainText('保留 14 天');
+    await settings.getByText('备份设置', { exact: true }).click();
     const choose = settings.getByRole('button', { name: '选择文件夹' });
     await expect(choose).toBeVisible();
     expect((await post('/api/admin/backup-copy', { action: 'set', path: 'ignored' })).status()).toBe(400);
@@ -429,10 +578,21 @@ test('已有本机库存不提供新建或切换入口，保留已有登记', { 
     await expect(message).toContainText('预览版 20301223-r10');
     await expect(download).toBeVisible();
     await expect(download).toHaveAttribute('href', 'https://github.com/okoklabs/openlabstock/releases/tag/20301223-r10');
+    await expect(settings.locator('[data-update-setup]')).toHaveAttribute('href',
+      'https://github.com/okoklabs/openlabstock/releases/download/20301223-r10/OpenLabStock-Setup-windows-x64-20301223-r10.exe');
     await settings.locator('.modal').screenshot({ path: testInfo.outputPath('windows-update.png') });
     await check.click();
     await expect(message).toContainText('当前没有更新');
     await expect(download).toBeHidden();
+    const automatic = settings.getByRole('checkbox', { name: '每天自动检查更新' });
+    await expect(automatic).not.toBeChecked();
+    expect(attempts).toBe(3);
+    await automatic.check();
+    await expect.poll(() => attempts).toBe(4);
+    await expect(check).toBeEnabled();
+    await automatic.uncheck();
+    await expect(message).toContainText('已关闭自动检查');
+    expect(attempts).toBe(4);
     expect((await readBootstrap(page)).startupPage).toBe('warehouse');
     await page.route('**/api/logout', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
     await page.goto(app.url + '/launch');
@@ -875,6 +1035,101 @@ test('小数出入库保留微量库存并拒绝零数量', async ({ page }, tes
   }
 });
 
+test('耗材标签预览、下载和单张打印一致，批量打印按所选耗材生成 A4', { tag: '@flow-print' }, async ({ page }, testInfo) => {
+  const checkPaper = async (width, height) => {
+    await expect(page.locator('body')).toHaveClass(/printing-material-label/);
+    const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
+    const boxes = [...pdf.toString('latin1').matchAll(/\/MediaBox\s*\[0 0 ([\d.]+) ([\d.]+)\]/g)];
+    expect(boxes).toHaveLength(1);
+    // Chromium rounds the CSS paper size to fractional PDF points.
+    expect(Math.abs(Number(boxes[0][1]) * 25.4 / 72 - width)).toBeLessThan(0.5);
+    expect(Math.abs(Number(boxes[0][2]) * 25.4 / 72 - height)).toBeLessThan(0.5);
+    await expect(page.locator('body')).not.toHaveClass(/printing-material-label/);
+    await expect(page.locator('[data-material-print-page-style]')).toHaveCount(0);
+  };
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  await page.goto(baseUrl);
+  await page.evaluate(() => {
+    window.print = () => {
+      const root = document.querySelector('[data-material-label-print-root]');
+      root.dataset.printed = root.dataset.printLayout;
+    };
+  });
+  const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
+  await page.locator(nav + ' [data-view-target="inventory"]').click();
+  await page.locator('[data-inventory-body] [data-material-info]:visible').first().click();
+  await page.locator('[data-material-info-qr]').click();
+  const modal = page.locator('[data-modal="material-qr"]');
+  const image = modal.locator('[data-material-label-preview-image]');
+  await expect(image).toBeVisible();
+  const preview = await image.getAttribute('src');
+  expect(preview).toMatch(/^data:image\/png;base64,/);
+  const download = page.waitForEvent('download');
+  await modal.locator('[data-download-material-label]').click();
+  const file = await download;
+  expect(await readFile(await file.path(), 'base64')).toBe(preview.split(',')[1]);
+  await modal.locator('[data-print-material-qr]').click();
+  const root = page.locator('[data-material-label-print-root]');
+  await expect(root).toHaveAttribute('data-printed', 'single');
+  expect(await root.locator('img').getAttribute('src')).toBe(preview);
+  await checkPaper(86, 54);
+  await modal.locator('[data-close-modal]').first().click();
+
+  await page.locator('[data-inventory-more]').click();
+  await page.locator('[data-inventory-action="batch"]').click();
+  const choices = page.locator('[data-batch-label-material]');
+  await choices.nth(0).check();
+  await choices.nth(1).check();
+  await page.locator('[data-batch-label-copies]').fill('2');
+  await page.locator('[data-print-batch-labels]').click();
+  await expect(root).toHaveAttribute('data-printed', 'a4');
+  const labels = await root.locator('img').evaluateAll(images => images.map(image => image.src));
+  expect(labels).toHaveLength(4);
+  expect(labels[0]).toBe(labels[1]);
+  expect(labels[2]).toBe(labels[3]);
+  expect(labels[0]).not.toBe(labels[2]);
+  await checkPaper(210, 297);
+});
+
+test('库存分页先匹配全库，搜索与切换状态回到第一页', { tag: '@flow-login' }, async ({ page }, testInfo) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  await page.route('**/api/bootstrap', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const sample = data.materials.find(item => item.active && item.trackingMode === 'quantity');
+    data.materials = Array.from({ length: 122 }, (_, i) => ({
+      ...sample, id: crypto.randomUUID(), name: '样品瓶 ' + (i + 1), active: i < 121,
+    }));
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(baseUrl);
+  const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
+  await page.locator(nav + ' [data-view-target="inventory"]').click();
+  const rows = page.locator('[data-inventory-body] tr');
+  await expect(rows).toHaveCount(50);
+  await expect(page.locator('[data-inventory-range]')).toHaveText('第 1–50 种，共 121 种');
+  await expect(page.locator('[data-inventory-previous]')).toBeDisabled();
+  const next = page.locator('[data-inventory-next]');
+  await next.click();
+  await next.click();
+  await expect(next).toBeDisabled();
+  await expect(rows).toHaveCount(21);
+  await page.locator('[data-inventory-previous]').click();
+  const search = page.locator('#inventory-search');
+  await search.fill('样品瓶 121');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('样品瓶 121');
+  await expect(page.locator('[data-inventory-pagination]')).toBeHidden();
+  await search.clear();
+  await expect(page.locator('[data-inventory-page]')).toHaveText('第 1 / 3 页');
+  await next.click();
+  await page.locator('[data-filter-select="stock"]').selectOption('archived', { force: true });
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('样品瓶 122');
+  await search.fill('无匹配');
+  await expect(page.locator('[data-inventory-empty]')).toBeVisible();
+});
+
 test('登录、二维码定位与确认登记只产生一次库存写入', { tag: '@flow-login' }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -956,6 +1211,31 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
 });
 
+test('图片扫码换采样比例识别后仍检查耗材归属，不自动写入', { tag: '@flow-login' }, async ({ page }) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'student', password: 'demo123' } });
+  await page.goto(baseUrl);
+  const before = await readBootstrap(page);
+  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  const scanner = page.getByRole('dialog', { name: '扫描耗材二维码' });
+  // Both are synthetic. The second pattern also misses at 75% until rotated.
+  const upload = page.locator('[data-scanner-image]');
+  for (const [url, width] of [
+    ['https://stock.example.test/?material=00000000-0000-4000-8000-000000000008', 258],
+    ['http://127.0.0.1:60522/?material=adb6f81e-e35b-4489-b099-dbb7f06f297e', 400],
+  ]) {
+    const buffer = await QRCode.toBuffer(url, { width, margin: 4, errorCorrectionLevel: 'M' });
+    await upload.setInputFiles({ name: 'label.png', mimeType: 'image/png', buffer });
+    await expect(upload).toHaveValue('');
+    await expect(scanner.getByRole('status')).toContainText('不在当前系统中');
+  }
+  const target = before.materials.find(item => item.active && item.trackingMode === 'quantity');
+  const label = await QRCode.toBuffer(baseUrl + '/?material=' + target.id, { width: 400 });
+  await upload.setInputFiles({ name: 'own.png', mimeType: 'image/png', buffer: label });
+  await expect(page.locator('#material-name')).toHaveValue(target.name);
+  await expect(page.locator('[data-modal="transaction"]')).toHaveClass(/open/);
+  expect((await readBootstrap(page)).transactionTotal).toBe(before.transactionTotal);
+});
+
 test('键盘扫码重试与旧域名标签只定位，不提交库存', { tag: '@flow-hid' }, async ({ page }, testInfo) => {
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
@@ -1031,7 +1311,7 @@ test('首次读取登记机状态失败会自动恢复，不重复换人或提�
   await expect(page.locator('#identify')).toBeVisible();
   await expect(page.locator('#notice')).toBeEmpty();
   await expect(page.locator('#sync-indicator')).toHaveText('2 笔待上传');
-  await page.getByText('使用本机账号密码').click();
+  await page.getByText('用个人账号登记').click();
   await expect(page.locator('#login-form')).toBeVisible();
   expect(writes).toEqual([]);
 });
@@ -1438,6 +1718,119 @@ test('同步详情忽略提交前的慢响应，丢失确认时只查状态不�
   expect(writes).toBe(1);
 });
 
+test('未确认接收端支持时提示分单，仍可登记统一去向', { tag: '@flow-manual' }, async ({ page }) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  const { materials } = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  const items = materials.filter(item => item.trackingMode === 'quantity' && item.quantity > 2).slice(0, 2);
+  await page.route('**/api/warehouse/status', route => route.fulfill({ json: {
+    sync: { enabled: true, connection: 'online', pending: 0, conflict: 0 },
+  } }));
+  await page.goto(baseUrl + '/warehouse/');
+  await page.getByText('用个人账号登记', { exact: true }).click();
+  await page.getByLabel('个人账号', { exact: true }).fill('student');
+  await page.getByLabel('登记机密码', { exact: true }).fill('demo123');
+  await page.getByRole('button', { name: '开始登记' }).click();
+  const field = page.getByLabel('扫码或查找物品');
+  for (const item of items) {
+    await field.fill(baseUrl + '/?material=' + item.id);
+    await field.press('Enter');
+    await expect(page.locator('[data-item-id="' + item.id + '"]')).toBeVisible();
+  }
+  await expect(page.locator('#party-sync-hint')).toContainText('按去向分单');
+  await expect(page.getByRole('button', { name: /修改去向/ })).toHaveCount(0);
+  await page.locator('#counterparty').fill('A302');
+  await expect(page.getByRole('button', { name: '确认出库' })).toBeEnabled();
+});
+
+test('多去向登记丢失响应后刷新只查本人回执，不重发清单', { tag: '@flow-manual' }, async ({ page }) => {
+  const login = async (username, password) => {
+    await page.getByText('使用账号密码', { exact: true }).click();
+    await page.getByLabel('账号', { exact: true }).fill(username);
+    await page.getByLabel('密码', { exact: true }).fill(password);
+    await page.getByRole('button', { name: '开始登记' }).click();
+    await expect(page.locator('#register')).toBeVisible();
+  };
+  const bootstrap = async () => (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  const before = await bootstrap();
+  const materials = before.materials.filter(item => item.trackingMode === 'quantity' && item.quantity > 2).slice(0, 2);
+  expect(materials).toHaveLength(2);
+  await page.goto(baseUrl + '/warehouse/');
+  await login('student', 'demo123');
+  const scan = async item => {
+    const field = page.getByLabel('扫码或查找物品');
+    await field.fill(`${baseUrl}/?material=${item.id}`);
+    await field.press('Enter');
+    await expect(page.locator(`[data-item-id="${item.id}"]`)).toBeVisible();
+  };
+  for (const item of materials) await scan(item);
+  await page.locator('#counterparty').fill('A302');
+  const second = page.locator(`[data-item-id="${materials[1].id}"]`);
+  await second.locator('.change-party').click();
+  await second.locator('.line-party input').fill('B305');
+  await page.locator('#confirm').click();
+  const markers = () => page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('ols.receipt.')));
+  await expect(page.locator('#party-dialog')).toBeVisible();
+  expect(await markers()).toHaveLength(0);
+  await page.route('**/api/warehouse/register', async route => {
+    expect((await route.fetch()).status()).toBe(201);
+    await route.abort();
+  }, { times: 1 });
+  await page.locator('#party-submit').click();
+  await expect(page.locator('#notice')).toContainText('还未收到');
+  const pendingKeys = await markers();
+  expect(pendingKeys).toHaveLength(1);
+  let reads = 0, writes = 0;
+  page.on('request', request => {
+    if (request.url().includes('/api/warehouse/receipt?')) reads++;
+    if (request.url().endsWith('/api/warehouse/register')) writes++;
+  });
+  await page.reload();
+  await login('admin', 'admin123');
+  const recovered = page.locator('#recovered-receipts');
+  await expect(recovered).toBeEmpty();
+  expect(reads).toBe(0);
+  await page.locator('#end-session').click();
+  await login('student', 'demo123');
+  await expect(recovered).toContainText('2 项出库，仅保存在本机');
+  await expect(recovered).toBeInViewport({ ratio: 0.99 });
+  if (page.viewportSize().width >= 960) {
+    await expect(page.locator('#scan-text')).toBeInViewport({ ratio: 0.99 });
+    await expect(page.locator('#confirm')).toBeInViewport({ ratio: 0.99 });
+  }
+  await expect(page.locator('#cart li')).toHaveCount(0);
+  expect(await markers()).toHaveLength(0);
+  expect([reads, writes]).toEqual([1, 0]);
+  const after = await bootstrap();
+  expect(after.transactionTotal).toBe(before.transactionTotal + 2);
+  for (const [index, item] of materials.entries()) {
+    expect(after.materials.find(row => row.id === item.id).quantity).toBe(item.quantity - 1);
+    expect(after.transactions.slice(0, 2).find(row => row.materialId === item.id)?.counterparty).toBe(['A302', 'B305'][index]);
+  }
+  await page.locator('#end-session').click();
+  await expect(recovered).toBeEmpty();
+  await page.evaluate(key => {
+    const scope = key.slice(0, key.lastIndexOf('.') + 1);
+    sessionStorage.setItem(scope + crypto.randomUUID(), String(Date.now() - 86_500_000));
+    sessionStorage.setItem(scope + crypto.randomUUID(), String(Date.now()));
+  }, pendingKeys[0]);
+  await login('student', 'demo123');
+  await expect(recovered).toContainText('暂未查到');
+  expect([reads, writes]).toEqual([2, 0]);
+  expect(await markers()).toHaveLength(1);
+  await recovered.getByRole('button', { name: '已核对流水，清除此提示' }).click();
+  expect(await markers()).toHaveLength(0);
+  await page.locator('#end-session').click();
+  await page.evaluate(() => Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('disabled'); } }));
+  await login('student', 'demo123');
+  await page.getByText('入库', { exact: true }).click();
+  await scan(materials[0]);
+  await page.getByLabel('来源', { exact: true }).fill('回执核对夹具');
+  await page.locator('#confirm').click();
+  await expect(page.locator('#receipt-title')).toHaveText('入库登记成功');
+  expect((await bootstrap()).transactionTotal).toBe(after.transactionTotal + 1);
+});
+
 test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', { tag: '@flow-manual' }, async ({ page }, testInfo) => {
   await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
   await page.addInitScript(() => {
@@ -1557,6 +1950,9 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await amount.fill(String(material.quantity + 1));
   await expect(page.locator('#cart')).toContainText('库存不足');
   expect(await amount.evaluate((field) => field.validity.customError)).toBe(true);
+  await page.locator('.use-available').click();
+  await expect(amount).toHaveValue(String(material.quantity));
+  await expect(page.locator('.use-available')).toBeHidden();
   await amount.fill('1');
   await expect(page.locator('#cart')).not.toContainText('库存不足');
   await page.getByLabel('去向', { exact: true }).fill('仓库试点工位');
@@ -1649,6 +2045,36 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   await expect(page.locator('#cart li')).toHaveCount(0);
   const afterIdle = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   expect(afterIdle.transactionTotal).toBe(afterIn.transactionTotal);
+
+  await badge.fill(code);
+  await badge.press('Enter');
+  const second = before.materials.find(entry => entry.trackingMode === 'quantity' && entry.id !== material.id && entry.quantity >= 1);
+  for (const item of [material, second]) {
+    await scanner.fill(`https://previous.example.test/?material=${item.id}`);
+    await scanner.press('Enter');
+    await expect(page.locator(`[data-item-id="${item.id}"]`)).toBeVisible();
+  }
+  await page.locator('#counterparty').fill('A302');
+  await page.locator('.change-party').first().click();
+  await page.locator('.line-party input').first().fill('B305');
+  await amount.fill('2');
+  await page.locator('.remove-line').first().click();
+  await expect(page.locator('#cart li')).toHaveCount(1);
+  if (testInfo.project.name === 'desktop') await page.locator('#undo-remove').click();
+  else await page.locator('#undo-remove').tap();
+  await expect(amount).toHaveValue('2');
+  await expect(page.locator('.line-party input').first()).toHaveValue('B305');
+  await page.locator('#confirm').click();
+  const dialog = page.locator('#party-dialog');
+  await expect(dialog).toBeVisible();
+  await page.clock.fastForward(102_000);
+  await dialog.getByRole('button', { name: '继续登记' }).click();
+  await expect(dialog.locator('#idle-warning')).toBeHidden();
+  await page.clock.fastForward(21_000);
+  await expect(dialog).toContainText('B305');
+  await page.locator('#party-back').click();
+  await expect(amount).toHaveValue('2');
+  expect((await (await page.request.get(`${baseUrl}/api/bootstrap`)).json()).transactionTotal).toBe(afterIdle.transactionTotal);
 });
 
 test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存', { tag: '@flow-camera' }, async ({ page }, testInfo) => {
@@ -1681,6 +2107,25 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   const { show, lastTrack, setSize } = await installTestCamera(page);
   await page.goto(`${baseUrl}/warehouse/?setup=1`);
   await selectWarehouseMember(page, member.username);
+  const deviceWrites = [];
+  const trackWrite = request => {
+    if (request.method() === 'POST') deviceWrites.push(new URL(request.url()).pathname);
+  };
+  page.on('request', trackWrite);
+  await page.locator('#test-devices').click();
+  await page.keyboard.type(memberCard);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#device-status')).toContainText('8 个字符和回车');
+  await expect(page.locator('#device-dialog')).not.toContainText(memberCard);
+  await page.locator('#test-camera').click();
+  await expect(page.locator('#camera-preview')).toBeVisible();
+  await show(`https://old.example.test/?material=${material.id}`);
+  await expect(page.locator('#camera-status')).toContainText('已成功读取二维码');
+  await page.locator('#device-done').click();
+  await expect.poll(lastTrack).toBe('ended');
+  await expect(page.locator('#card')).toHaveValue('');
+  expect(deviceWrites).toEqual([]);
+  page.off('request', trackWrite);
   await page.getByLabel('读取卡号').fill(memberCard);
   await page.getByRole('button', { name: '保存绑定' }).click();
   await expect(page.locator('#card-status')).toContainText('已绑定一张卡');
@@ -1785,11 +2230,29 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   await expect(rows).toHaveCount(2);
   const afterReview = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   expect(afterReview.transactionTotal).toBe(before.transactionTotal);
-  await rows.last().locator('input').fill('4');
+  await rows.last().locator('input[type=number]').fill('4');
   await expect(rows.last()).toContainText('库存不足，可用 3 盒');
-  await rows.last().locator('input').fill('1');
-  await page.getByLabel('去向', { exact: true }).fill('摄像头登记测试工位');
+  await rows.last().locator('input[type=number]').fill('1');
+  const defaultParty = page.getByLabel('默认去向', { exact: true });
+  await defaultParty.fill('A301');
+  const unitRow = rows.last();
+  await unitRow.getByRole('button', { name: /修改去向/ }).click();
+  const override = unitRow.locator('.line-party input');
+  await override.fill('B305');
+  await unitRow.getByRole('button', { name: /恢复默认/ }).click();
+  await expect(override).toBeHidden();
+  await unitRow.getByRole('button', { name: /修改去向/ }).click();
+  await override.fill('B305');
+  await defaultParty.fill('A302');
+  await expect(override).toHaveValue('B305');
+  await page.locator('#confirm').click();
+  const reviewParties = page.getByRole('dialog', { name: '核对 2 个去向' });
+  await expect(reviewParties).toContainText('A302');
+  await expect(reviewParties).toContainText('B305');
+  await reviewParties.getByRole('button', { name: '返回修改' }).click();
+  expect((await (await page.request.get(`${baseUrl}/api/bootstrap`)).json()).transactionTotal).toBe(before.transactionTotal);
   await page.getByRole('button', { name: '确认出库' }).click();
+  await reviewParties.getByRole('button', { name: '确认出库' }).click();
   await expect(page.locator('#notice')).toHaveText('2 项出库登记已保存在这台电脑。');
   const after = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   expect(after.transactionTotal).toBe(before.transactionTotal + 2);
@@ -1797,6 +2260,7 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   const afterUnit = await (await page.request.get(`${baseUrl}/api/inventory-units?unitId=${unit.id}`)).json();
   expect(afterUnit.units[0].quantity).toBe(2);
   expect(after.transactions.slice(0, 2).map((record) => record.userId)).toEqual([member.id, member.id]);
+  expect(after.transactions.slice(0, 2).map(record => record.counterparty).sort()).toEqual(['A302', 'B305']);
 
   await authenticate();
   await setSize(960, 540);
@@ -1918,9 +2382,11 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     await expect.poll(status, { timeout: 15_000 }).toMatchObject({ connection: 'unreachable', pending: 0 });
 
     await page.goto(`${terminal.url}/warehouse/`);
-    const manual = page.getByText('使用本机账号密码', { exact: true });
+    const manual = page.getByText('用个人账号登记', { exact: true });
     await manual.click();
-    await expect(page.locator('#local-login-help')).toContainText('不是服务器登录密码');
+    await expect(page.getByLabel('个人账号', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('登记机密码', { exact: true })).toBeVisible();
+    await expect(page.locator('#local-login-help')).toContainText('和网页登录密码分开');
     await manual.click();
     const badge = page.getByLabel('个人码或卡号');
     await badge.fill(card);
@@ -1970,21 +2436,45 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await page.goto(`${baseUrl}/warehouse/?setup=1`);
   await selectWarehouseMember(page, member.username);
   const cardField = page.getByLabel('读取卡号');
-  await cardField.focus();
+  const cardWrites = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/warehouse/card') cardWrites.push(request.method());
+  });
+  await expect(page.locator('#member-selection')).toBeFocused();
+  await page.keyboard.type('0000AB:12');
+  await page.keyboard.press('Enter');
+  await expect(cardField).toHaveValue('0000AB:12');
+  await page.locator('#card-section h3').click();
+  await expect(cardField).not.toBeFocused();
   await page.keyboard.type(memberCard);
   await page.keyboard.press('Enter');
+  await expect(cardField).toHaveValue(memberCard);
+  await expect(page.locator('#card-preview')).toContainText(member.username);
+  expect(cardWrites).toEqual([]);
   await expect(page.locator('#card-status')).toHaveText('尚未绑定卡片。');
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: '保存绑定' })).toBeFocused();
   await page.keyboard.press('Space');
   await expect(page.locator('#card-status')).toContainText('已绑定一张卡');
+  expect(cardWrites).toEqual(['POST']);
+  await expect(page.locator('#card-preview')).toBeHidden();
   await expect(cardField).toHaveValue('');
+  await cardField.fill('00008236');
+  await page.locator('#bind-card').click();
+  await page.locator('#confirm-credential').focus();
+  await page.keyboard.type('00001234');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#credential-dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(cardWrites).toEqual(['POST']);
   await page.goto(`${baseUrl}/warehouse/`);
   const badge = page.getByLabel('个人码或卡号', { exact: true });
   const scanner = page.getByLabel('扫码或查找物品');
   await expect(badge).toBeFocused();
-  await badge.focus();
+  await page.locator('#identify-title').click();
+  await expect(badge).not.toBeFocused();
   await page.keyboard.type(memberCard);
+  await expect(badge).toHaveValue(memberCard);
   await page.keyboard.press('Enter');
   await expect(page.locator('#member-name')).toHaveText(member.name);
   await expect(page.locator('#member-group')).not.toHaveText('');
@@ -2063,11 +2553,21 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await page.keyboard.type(memberCard);
   await page.keyboard.press('Enter');
   await expect(page.locator('#member-name')).toHaveText(member.name);
-  await scanner.focus();
+  await page.locator('#cart-title').click();
   await page.keyboard.type(`https://former.example.test/?material=${material.id}`);
   await page.keyboard.press('Enter');
   await expect(page.getByLabel(`${material.name}数量`)).toHaveValue('1');
   const destination = page.getByLabel('去向', { exact: true });
+  for (const field of [quantity, destination, page.locator('#note')]) {
+    const original = field === quantity ? '1' : 'A302';
+    await field.fill(original);
+    await field.press('End');
+    await page.keyboard.type(memberCard);
+    await page.keyboard.press('Enter');
+    await expect(field).toHaveValue(original);
+    await expect(field).toBeFocused();
+  }
+  await destination.fill('');
   await destination.focus();
   await page.keyboard.insertText('仓库试点');
   await page.keyboard.press('Enter');
@@ -2087,7 +2587,24 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await expect(page.getByRole('radio', { name: '入库' })).toBeChecked();
   await page.keyboard.press('Tab');
   const longCart = extraMaterials.slice(0, 10);
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/warehouse/items?*', async route => {
+    await paused;
+    await route.continue();
+  }, { times: 1 });
+  for (const id of [longCart[0].id, '17c8971b-caf2-4d27-a0a8-d9843e91477d', longCart[1].id]) {
+    await page.keyboard.type(`https://former.example.test/?material=${id}`);
+    await page.keyboard.press('Enter');
+  }
+  await expect(page.locator('#confirm')).toBeDisabled();
+  release();
+  await expect(page.locator('#cart li')).toHaveCount(2);
+  await expect(page.locator('#notice')).toContainText('1 个标签未添加');
+  await expect(scanner).toHaveValue('');
+  expect(await page.locator('#cart li').evaluateAll(rows => rows.map(row => row.dataset.itemId))).toEqual(longCart.slice(0, 2).map(item => item.id));
   for (const [index, item] of longCart.entries()) {
+    if (index < 2) continue;
     await scanner.fill(`https://former.example.test/?material=${item.id}`);
     await scanner.press('Enter');
     await expect(page.locator('#cart li')).toHaveCount(index + 1);
@@ -2117,6 +2634,8 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   await expect(page.locator('#warehouse-recovery p').last()).toContainText('Reset Password.cmd');
   await help.click();
   await badge.focus();
+  await expect(page.getByRole('button', { name: '识别成员' })).toBeHidden();
+  await badge.fill('1234');
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: '识别成员' })).toBeFocused();
   await page.keyboard.press('Tab');
@@ -2158,6 +2677,37 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   expect(manual.transactions.find(({ counterparty }) => counterparty === '纯键盘领用')).toMatchObject({
     type: 'out', userId: member.id, materialId: extraMaterials[0].id, quantity: 1,
   });
+
+  // No shared source is required if each line already has one.
+  await page.locator('#identify-title').click();
+  await page.keyboard.type(memberCard);
+  await page.keyboard.press('Enter');
+  await expect(scanner).toBeFocused();
+  await page.getByRole('radio', { name: '入库' }).check();
+  for (const item of extraMaterials.slice(0, 2)) {
+    await scanner.fill(`https://former.example.test/?material=${item.id}`);
+    await scanner.press('Enter');
+    await expect(page.getByLabel(`${item.name}数量`, { exact: true })).toBeVisible();
+  }
+  for (const [index, source] of ['甲供应商', '乙供应商'].entries()) {
+    const row = page.locator('#cart li').nth(index);
+    await row.getByRole('button', { name: /修改来源/ }).click();
+    await row.locator('.line-party input').fill(source);
+  }
+  await page.locator('#confirm').click();
+  const dialog = page.getByRole('dialog', { name: '核对 2 个来源' });
+  const accept = dialog.getByRole('button', { name: '确认入库' });
+  await accept.press('Enter');
+  await expect(dialog).toBeVisible();
+  await accept.press('Space');
+  await expect(page.locator('#notice')).toHaveText('2 项入库登记已保存在这台电脑。');
+  const received = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
+  expect(received.transactionTotal).toBe(manual.transactionTotal + 2);
+  for (const [index, source] of ['甲供应商', '乙供应商'].entries()) {
+    expect(received.transactions.find(record => record.counterparty === source)).toMatchObject({
+      type: 'in', materialId: extraMaterials[index].id, quantity: 1,
+    });
+  }
 });
 
 test('桌面端仅右侧内容区滚动，导航与退出入口保持可见', { tag: '@flow-sidebar' }, async ({ page }, testInfo) => {
@@ -2613,7 +3163,17 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   await expect(search).toBeVisible();
   await expect(selected).toContainText('王明');
   await expect(view).toBeEnabled();
+  const card = page.getByLabel('读取卡号');
+  await page.keyboard.type('0000ABC');
+  await page.keyboard.press('Enter');
+  await expect(card).toHaveValue('0000ABC');
+  await expect(page.locator('#card-preview')).toContainText('王明');
+  await search.fill(groups[0].name + ' card_fixture_a');
+  await expect(choices).toHaveCount(1);
+  await expect(choices.first()).toContainText(groups[0].name);
   await search.fill('王明');
+  await expect(card).toHaveValue('');
+  await expect(page.locator('#card-preview')).toBeHidden();
   await expect(page.locator('#member-count')).toHaveText('2 位匹配成员');
   await search.press('ArrowDown');
   await expect(choices.nth(0)).toBeFocused();
@@ -2622,12 +3182,15 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   if (process.env.WAREHOUSE_QA_SCREENSHOTS) await page.screenshot({ path: testInfo.outputPath('warehouse-member-search.png') });
   await page.keyboard.press('Enter');
   await expect(selected).toContainText('账号：card_fixture_b');
-  const card = page.getByLabel('读取卡号');
-  await card.fill('00001847');
+  await page.keyboard.type('00001847');
+  await page.keyboard.press('Enter');
+  await expect(card).toHaveValue('00001847');
+  await expect(page.locator('#card-preview')).toContainText('card_fixture_b');
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) await page.screenshot({ path: testInfo.outputPath('warehouse-card-ready.png'), fullPage: true });
   await view.click();
   await expect(page.locator('#issued')).toBeVisible();
   await search.fill('no-such-member');
-  await expect(page.locator('#member-empty')).toHaveText('没有匹配的成员。试试其他姓名或账号。');
+  await expect(page.locator('#member-empty')).toHaveText('没有匹配的成员。试试其他姓名、账号或课题组。');
   await expect(page.locator('#issued')).toBeHidden();
   await expect(card).toHaveValue('');
   await expect(view).toBeHidden();

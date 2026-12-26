@@ -1,6 +1,16 @@
 import { effectiveMovements } from '../../packages/core/src/domain/inventory/activity.mjs';
 import { addReportedQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 
+export function transactionLabels(record) {
+  if (record.sourceType === 'inventory_adjustment') {
+    if (record.counterparty === '盘点差异复核' || record.counterparty === 'stocktake') return { badge: '盘点', source: '盘点调整' };
+    if (record.counterparty === 'Excel 批量导入') return { badge: '导入', source: 'Excel 库存调整' };
+    return { badge: '调整', source: '库存调整' };
+  }
+  const badge = record.correctionOfId ? '冲销' : record.operation === 'dispose' ? '处置' : record.type === 'in' ? '入库' : '领用';
+  return { badge, source: '手工登记' };
+}
+
 export function effectiveManualOutboundTransactions(transactions) {
   const outbound = [];
   for (const { record, remaining } of effectiveMovements(transactions)) {

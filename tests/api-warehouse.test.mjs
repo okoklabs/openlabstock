@@ -292,6 +292,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     let droppedReceipt;
     const delivered = [];
     let allowBaseline = false;
+    let allowProbe = false;
     let legacyReceiver = true;
     let unitSupport = true;
     let pauseUploads = true;
@@ -304,7 +305,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     relay = createHttpServer(async (incoming, outgoing) => {
       try {
         const upload = incoming.method === 'POST';
-        if (upload ? pauseUploads : !allowBaseline) return outgoing.writeHead(503).end();
+        if (upload ? pauseUploads : !allowBaseline && (!allowProbe || incoming.url.includes('accounts=1'))) return outgoing.writeHead(503).end();
         if (upload && failuresAt[0] === delivered.length) {
           failuresAt.shift();
           return outgoing.writeHead(503).end();
@@ -322,6 +323,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
         if (!upload && upstream.ok) {
           const snapshot = JSON.parse(body);
           snapshot.inventoryUnitSync = unitSupport;
+          if (unitSupport !== true) snapshot.mixedBatchSync = unitSupport;
           body = JSON.stringify(snapshot);
           pulls.push(snapshot);
         }
@@ -359,6 +361,8 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       const requestHeaders = { 'X-Warehouse-Session': identity.payload.sessionId };
       const submit = (batch) => request('/api/warehouse/register', { origin, session, method: 'POST', body: batch, requestHeaders });
       submit.items = (query) => request('/api/warehouse/items?' + query, { origin, session, requestHeaders });
+      submit.receipt = async ({ requestId }) => (await request('/api/warehouse/receipt?requestId=' + requestId,
+        { origin, session, requestHeaders })).payload.state;
       return submit;
     };
     const batch = (...lines) => ({ requestId: randomUUID(), type: 'out', counterparty: '补传测试', note: '', lines });
@@ -368,6 +372,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await putA(batch(material(first, 1), material(second, second.quantity + 1)))).response.status, 409);
     assert.equal((await putA(firstBatch)).response.status, 201);
     assert.equal((await putA(firstBatch)).response.status, 200);
+    assert.equal(await putA.receipt(firstBatch), 'pending');
     const direct = (origin, session, pathname, body, id = randomUUID()) => request(pathname, {
       origin, session, method: 'POST', body, requestHeaders: { 'X-Request-Id': id },
     });
@@ -468,9 +473,30 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
 
     assert.equal((await request('/api/transactions', { origin: receiverA, session: centerA, method: 'POST', body: { materialId: second.id, quantity: second.quantity, type: 'out' } })).response.status, 201);
     putA = await register(terminalA);
-    assert.equal((await putA(batch(material(first, 1), material(second, 1)))).response.status, 201);
+    const mixed = { ...batch(material(first, 1), { ...material(second, 1), counterparty: ' B305 ' }),
+      note: '多去向补传', counterparty: 'A302' };
+    for (const invalid of ['', '   ', '房'.repeat(121), 42, null]) {
+      assert.equal((await putA(batch({ ...material(first, 1), counterparty: invalid }))).response.status, 400);
+    }
+    assert.equal((await putA({ ...mixed, counterparty: null })).response.status, 400);
+    const initial = await status(terminalA, ownerA);
+    assert.equal(initial.mixedBatchSync, false);
+    const balance = await read(terminalA, ownerA, first);
+    const rejected = await putA(mixed);
+    assert.equal(rejected.response.status, 409);
+    assert.match(rejected.payload.error, /分单/);
+    assert.equal(await read(terminalA, ownerA, first), balance);
+    assert.equal((await status(terminalA, ownerA)).pending, initial.pending);
+    allowProbe = true;
+    const probe = await direct(terminalA, ownerA, '/api/warehouse-sync/settings', { action: 'test' });
+    allowProbe = false;
+    assert.equal(probe.payload.mixedBatchSync, true, JSON.stringify(probe.payload));
+    assert.equal((await putA(mixed)).response.status, 201);
+    assert.equal((await putA(mixed)).response.status, 200);
+    assert.equal((await putA({ ...mixed, counterparty: 'A303' })).response.status, 409);
     assert.equal((await putA(batch(material(first, 1)))).response.status, 201);
     await poll(() => status(terminalA, ownerA), (value) => value.conflict === 1 && value.pending === 1);
+    assert.equal(await putA.receipt(mixed), 'conflict');
     assert.match((await status(terminalA, ownerA)).blocked.reason, /库存不足/);
     assert.equal(await read(receiverA, centerA, first), first.quantity);
     assert.equal(await read(receiverA, centerA, second), 0);
@@ -489,8 +515,16 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await retry(ownerA, retryInput)).response.status, 200);
     assert.equal((await retry(ownerA, retryInput)).response.status, 409);
     await poll(() => status(terminalA, ownerA), (value) => value.applied === queued + 2 && !value.conflict && !value.pending);
+    assert.equal(await putA.receipt(mixed), 'applied');
     assert.equal(await read(receiverA, centerA, first), first.quantity - 2);
     assert.equal(await read(receiverA, centerA, second), 1);
+    for (const [origin, session] of [[terminalA, ownerA], [receiverA, centerA]]) {
+      const { payload } = await request('/api/transactions?mode=export', { origin, session });
+      const records = payload.transactions.filter(record => record.note === mixed.note);
+      assert.equal(records.length, 2);
+      assert.equal(records.find(record => record.materialId === first.id).counterparty, 'A302');
+      assert.equal(records.find(record => record.materialId === second.id).counterparty, 'B305');
+    }
     const audit = await request('/api/audit-logs?mode=export', { origin: terminalA, session: ownerA });
     assert.match(JSON.stringify(audit.payload), /warehouse\.sync_retry/);
     assert.match(JSON.stringify(audit.payload), /中心补货后核对原单/);
@@ -594,6 +628,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       assert.equal(refreshed.response.status, 200, JSON.stringify(refreshed.payload));
       const saved = await status(terminalA, ownerA);
       assert.equal(saved.inventoryUnitSync, unitSupport ?? null);
+      assert.equal(saved.mixedBatchSync, unitSupport === true);
       assert.equal(saved.lastSyncAt, beforeRefresh.lastSyncAt);
       assert.equal(saved.blocked.operationId, reduceConflict.operationId);
       assert.equal(saved.blocked.attempt, reduceConflict.attempt);
@@ -647,6 +682,9 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await putA(nextBatch)).response.status, 201);
     await poll(() => status(terminalA, ownerA), (value) => value.blocked?.canVoid && !value.pending && value.applied === queued + 5);
     const voidConflict = (await status(terminalA, ownerA)).blocked;
+    assert.equal(await putA.receipt(firstBatch), 'applied');
+    assert.equal(await putA.receipt(reduceBatch), 'reduced');
+    assert.equal(await putA.receipt(voidBatch), 'conflict');
     const centerBeforeVoid = await movements(receiverA, centerA);
     assert.equal(centerBeforeVoid.filter(record => record.note === nextBatch.note).length, 1);
     dropReviewReceipt = true;
@@ -654,6 +692,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       action: 'void', note: '实物未领用，作废原单' })).response.status, 200);
     await poll(() => status(terminalA, ownerA), (value) => value.voided === 1 && value.applied === queued + 5 && !value.pending);
     assert.equal(droppedReviewReceipts, 2);
+    assert.equal(await putA.receipt(voidBatch), 'voided');
     assert.ok(transmittedReviews.length >= 4);
     assert.ok(transmittedReviews.every((review) => !('localGroup' in review)));
     const knownCenterRecords = new Set(centerBeforeVoid.map((record) => record.id));

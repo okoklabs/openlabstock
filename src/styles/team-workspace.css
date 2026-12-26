@@ -307,7 +307,7 @@
 
 [data-team-workspace] .team-login-guide li::marker { color: var(--team-accent); }
 
-[data-team-workspace] .team-qr-instructions {
+.team-qr-instructions {
   display: flex;
   align-items: flex-start;
   gap: 11px;
@@ -319,10 +319,10 @@
   background: #edf2d7;
 }
 
-[data-team-workspace] .team-qr-instructions svg { flex: 0 0 auto; }
-[data-team-workspace] .team-qr-instructions strong { font-size: 14px; }
+.team-qr-instructions svg { flex: 0 0 auto; }
+.team-qr-instructions strong { font-size: 14px; }
 
-[data-team-workspace] .team-qr-instructions p {
+.team-qr-instructions p {
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 13px;

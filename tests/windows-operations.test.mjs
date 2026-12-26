@@ -45,6 +45,14 @@ test('Windows installer runs per-user and keeps inventory data outside the unins
   assert.match(script, /Section "OpenLabStock" MainSection[\s\S]*Call ReplaceExistingInstall/);
 });
 
+test('optional signing checks the signer and timestamp before hashing and publishing setup', () => {
+  const build = readFileSync(path.join(installerDirectory, 'build.ps1'), 'utf8');
+  assert.match(build, /\$sign = \$RequireSignature -or/);
+  assert.match(build, /-CodeSigningCert[\s\S]+HasPrivateKey/);
+  assert.match(build, /sign \/sha1 \$SigningThumbprint \/fd SHA256 \/tr \$TimestampUrl \/td SHA256/);
+  assert.match(build, /verify \/pa \/all \/tw[\s\S]+TimeStamperCertificate[\s\S]+SignerCertificate.Thumbprint[\s\S]+Get-FileHash -LiteralPath \$stagedInstaller[\s\S]+Copy\(\$stagedInstaller/);
+});
+
 test('Windows Setup EXE smoke covers install, upgrade, restart and preserved data', () => {
   const smoke = readFileSync(path.join(installerDirectory, 'smoke.ps1'), 'utf8');
   assert.match(smoke, /OpenLabStock 安装路径 with spaces/);

@@ -4,7 +4,12 @@ import { mkdtemp, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from
 import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { createPortableBackup } from '../src/server/portable-backup.mjs';
+import { makeStore } from './contracts/warehouse-store.mjs';
+import { openStorage } from '../storage.mjs';
 
 async function fixture(t) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'ols-auto-backup-'));
@@ -16,6 +21,73 @@ async function fixture(t) {
   db.close();
   return { dataDir, backupDir, enqueueMutation: (task) => task(), canRun: () => true };
 }
+
+test('登记机备份可以在临时副本中检查，不能直接恢复或跳过文件校验', async t => {
+  const options = await fixture(t);
+  const live = path.join(options.dataDir, 'labstock.sqlite');
+  await rm(live);
+  const app = await openStorage({ dataDir: options.dataDir, createDefaultStore: () => makeStore(false), normalizeStore: s => s });
+  app.close();
+  const db = new DatabaseSync(live);
+  db.exec("INSERT INTO metadata VALUES ('warehouse_sync_binding','fixture')");
+  db.close();
+  const service = createPortableBackup(options);
+  t.after(() => service.stop());
+  await service.tick();
+  const report = await service.protection(true);
+  assert.equal(report.issue, '');
+  assert.equal(report.warehouseRecovery, true);
+  assert.ok(report.verifiedAt);
+  assert.equal(report.verifiedSnapshotAt, report.snapshotAt);
+  const file = path.join(report.location, (await readdir(report.location)).find(f => f.endsWith('.sqlite')));
+  const original = await readFile(file);
+  const script = fileURLToPath(new URL('../scripts/restore-backup.mjs', import.meta.url));
+  const restore = (...args) => promisify(execFile)(process.execPath, [script, file, ...args]);
+  assert.match((await restore('--check')).stdout, /待上传记录/);
+  await assert.rejects(restore('--into', path.join(options.dataDir, 'recovered')), /绑定了仓库同步/);
+  assert.deepEqual(await readFile(file), original);
+  assert.ok(!(await readdir(options.dataDir)).includes('recovered'));
+  await writeFile(file, original.subarray(0, 128));
+  await assert.rejects(restore('--check'), /不一致/);
+});
+
+test('a verified replica advances the recovery point only after isolated restore and survives a disconnect', async t => {
+  const options = await fixture(t);
+  await rm(path.join(options.dataDir, 'labstock.sqlite'));
+  const db = await openStorage({ dataDir: options.dataDir, createDefaultStore: () => makeStore(false), normalizeStore: s => s });
+  db.close();
+  const drive = path.join(options.dataDir, 'replica');
+  await mkdir(drive);
+  let now = Date.now();
+  const scheduler = createPortableBackup({ ...options, isActiveOwner: id => id === 'owner-1', now: () => Math.max(now, Date.now()) });
+  await scheduler.configureCopy(drive, 'owner-1', { offsite: true });
+  const first = await scheduler.protection(true);
+  assert.equal(first.kind, 'offsite');
+  assert.equal(first.issue, '');
+  assert.ok(first.verifiedAt);
+  assert.equal(first.verifiedSnapshotAt, first.snapshotAt);
+  assert.ok(first.location.startsWith(drive));
+  assert.equal(JSON.stringify(await scheduler.protection(false)).includes(drive), false);
+  assert.equal((await scheduler.protection(false)).canRetry, false);
+  await scheduler.tick();
+  assert.equal((await scheduler.protection(true)).verifiedAt, first.verifiedAt);
+  await rename(drive, drive + '-out');
+  await scheduler.tick(true, true);
+  const offline = await scheduler.protection(true);
+  assert.equal(offline.issue, 'drive');
+  assert.equal(offline.verifiedSnapshotAt, first.verifiedSnapshotAt);
+  assert.notEqual(offline.snapshotAt, first.snapshotAt);
+  await rename(drive + '-out', drive);
+  await scheduler.tick();
+  const recovered = await scheduler.protection(true);
+  assert.equal(recovered.issue, '');
+  assert.equal(recovered.verifiedSnapshotAt, offline.snapshotAt);
+  now += 27 * 3600000;
+  assert.equal((await scheduler.protection(true)).issue, 'stale');
+  await rename(path.join(options.backupDir, 'automatic'), path.join(options.backupDir, 'moved'));
+  assert.equal((await scheduler.protection(true)).issue, 'backup');
+  await scheduler.stop();
+});
 
 test('external copy survives disconnect, rejects reused drive, and resumes without replacing local backups', async t => {
   const options = await fixture(t);
@@ -37,6 +109,7 @@ test('external copy survives disconnect, rejects reused drive, and resumes witho
   await writeFile(db, Buffer.alloc(bytes.length));
   await first.tick(true);
   assert.equal((await first.copyStatus()).failure, 'integrity');
+  assert.equal((await first.protection(true)).issue, 'integrity');
   await writeFile(db, bytes);
   await first.stop();
   await rename(drive, drive + '-removed');
@@ -105,6 +178,8 @@ test('automatic snapshots coalesce, survive restart, and expire only in their ow
   const snapshot = await first.status();
   assert.equal(snapshot.status, 'ok');
   assert.equal(snapshot.failed, false);
+  assert.equal((await first.protection(true)).issue, 'verify');
+  assert.equal((await first.protection(true)).verifiedSnapshotAt, undefined);
   await first.stop();
   const restarted = createPortableBackup(options);
   await restarted.tick();
@@ -125,6 +200,7 @@ test('failed automatic backup retries and shutdown waits for queued work without
   assert.equal((await scheduler.status()).running, false);
   await scheduler.tick();
   assert.equal((await scheduler.status()).failed, true);
+  assert.equal((await scheduler.protection(true)).issue, 'backup');
   await rm(folder);
   await scheduler.tick();
   assert.equal((await scheduler.status()).failed, false);

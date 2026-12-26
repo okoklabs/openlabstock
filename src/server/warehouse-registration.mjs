@@ -4,7 +4,7 @@ export function createWarehouseRegistration({ registerQuantity, registerInventor
   function createWarehouseLineWriter() {
     let store;
     return async (view, user, batch, line, occurredAt) => {
-      const input = { type: batch.type, quantity: line.quantity, counterparty: batch.counterparty, note: batch.note, occurredAt };
+      const input = { type: batch.type, quantity: line.quantity, counterparty: line.counterparty ?? batch.counterparty, note: batch.note, occurredAt };
       let result;
       if (line.kind === 'material') {
         result = await registerQuantity(view, user, { ...input, materialId: line.id });

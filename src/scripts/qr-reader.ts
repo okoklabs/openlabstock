@@ -10,9 +10,61 @@ export function loadZxing() {
   });
 }
 
+export async function readQrImage(dataUrl: string) {
+  const { BrowserQRCodeReader } = await loadZxing();
+  const reader = new BrowserQRCodeReader();
+  const image = new Image();
+  image.src = dataUrl;
+  await image.decode();
+  try {
+    return (await reader.decodeFromImageElement(image)).getText();
+  } catch (error) {
+    // Printed labels can land on a pixel grid that hides a finder pattern.
+    const canvas = document.createElement('canvas');
+    const { naturalWidth: width, naturalHeight: height } = image;
+    const scale = Math.min(0.75, 1600 / Math.max(width, height));
+    const text = readQrVariant(reader, canvas, image, width, height, 0, scale)
+      || readQrVariant(reader, canvas, image, width, height, 15, scale);
+    if (!text) throw error;
+    return text;
+  }
+}
+
+type CanvasReader = Pick<BrowserQRCodeReader, 'decodeFromCanvas'>;
+
+function readQrVariant(reader: CanvasReader, canvas: HTMLCanvasElement, source: HTMLVideoElement | HTMLImageElement,
+  sourceWidth: number, sourceHeight: number, degrees: number, sampling: number) {
+  const radians = degrees * Math.PI / 180;
+  const frameWidth = Math.max(1, Math.round(sourceWidth * sampling));
+  const frameHeight = Math.max(1, Math.round(sourceHeight * sampling));
+  const cos = Math.abs(Math.cos(radians));
+  const sin = Math.abs(Math.sin(radians));
+  const width = Math.round(frameWidth * cos + frameHeight * sin);
+  const height = Math.round(frameHeight * cos + frameWidth * sin);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return '';
+  try {
+    context.resetTransform();
+    if (degrees % 90) {
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, width, height);
+    }
+    context.translate(width / 2, height / 2);
+    context.rotate(radians);
+    context.translate(-frameWidth / 2, -frameHeight / 2);
+    context.imageSmoothingEnabled = source instanceof HTMLImageElement;
+    context.drawImage(source, 0, 0, frameWidth, frameHeight);
+    return reader.decodeFromCanvas(canvas).getText();
+  } catch {
+    return '';
+  }
+}
+
 // The finder can miss valid labels in a particular orientation or at an exact
 // pixel scale. Retry one alternate sampling of the live frame per interval.
-export function createQrFrameRetry(reader: Pick<BrowserQRCodeReader, 'decodeFromCanvas'>, video: HTMLVideoElement) {
+export function createQrFrameRetry(reader: CanvasReader, video: HTMLVideoElement) {
   let canvas: HTMLCanvasElement | undefined;
   let nextAttempt = 0;
   let turn = 0;
@@ -26,32 +78,7 @@ export function createQrFrameRetry(reader: Pick<BrowserQRCodeReader, 'decodeFrom
     // Some patterns fool the finder along both axes even after a quarter turn.
     // Change its scan lines early and keep just one extra decode per interval.
     const [degrees, sampling] = variants[turn++ % variants.length];
-    const radians = degrees * Math.PI / 180;
-    const frameWidth = Math.max(1, Math.round(videoWidth * sampling));
-    const frameHeight = Math.max(1, Math.round(videoHeight * sampling));
-    const cos = Math.abs(Math.cos(radians));
-    const sin = Math.abs(Math.sin(radians));
-    const width = Math.round(frameWidth * cos + frameHeight * sin);
-    const height = Math.round(frameHeight * cos + frameWidth * sin);
     canvas ??= document.createElement('canvas');
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) return '';
-    try {
-      context.resetTransform();
-      if (degrees % 90) {
-        context.fillStyle = '#fff';
-        context.fillRect(0, 0, width, height);
-      }
-      context.translate(width / 2, height / 2);
-      context.rotate(radians);
-      context.translate(-frameWidth / 2, -frameHeight / 2);
-      context.imageSmoothingEnabled = false;
-      context.drawImage(video, 0, 0, frameWidth, frameHeight);
-      return reader.decodeFromCanvas(canvas).getText();
-    } catch {
-      return '';
-    }
+    return readQrVariant(reader, canvas, video, videoWidth, videoHeight, degrees, sampling);
   };
 }

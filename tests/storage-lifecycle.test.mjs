@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -86,6 +86,78 @@ test('read snapshots expose one consistent, timestamped SQLite view', async () =
     storage.close();
   } finally {
     await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('deactivating a member from the current inventory snapshot preserves omitted history', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-inactive-'));
+  const storage = await open(dataDir);
+  t.after(async () => {
+    storage.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  storage.beginWrite();
+  const current = storage.writeView.readStore();
+  current.users.push({ ...current.users[0], id: 'former', username: 'former', name: '原成员', role: 'member', isOwner: false });
+  current.transactions.push({
+    id: 'prior', type: 'out', materialId: 'test', materialName: '样品瓶', quantity: 1, unit: '盒',
+    userId: 'former', userName: '原成员', groupId: 'group-1', groupName: '默认组',
+    sourceType: 'manual', counterparty: '测试', note: '', occurredAt: '2026-01-01T12:00:00.000Z',
+  });
+  storage.writeView.writeStore({ operation: 'syncStore', store: current });
+  storage.commitWrite();
+  const original = storage.readView.readStoreSnapshot().store.transactions;
+  assert.equal(original.length, 1);
+  storage.beginWrite();
+  const store = storage.writeView.readCurrentInventoryStore();
+  assert.deepEqual(store.transactions, []);
+  store.users.find(user => user.id === 'former').active = false;
+  storage.writeView.writeStore({ operation: 'syncStore', store });
+  storage.commitWrite();
+  const after = storage.readView.readStoreSnapshot().store;
+  assert.equal(after.users.find(user => user.id === 'former').active, false);
+  assert.deepEqual(after.transactions, original);
+});
+
+test('record search keeps tied rows ordered across the page boundary, including a literal wildcard', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-search-'));
+  const storage = await open(dataDir);
+  t.after(async () => {
+    storage.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  storage.beginWrite();
+  const store = storage.writeView.readStore();
+  store.transactions = ['a', 'd', 'b', 'c'].map(id => ({
+    id, type: 'in', materialId: 'test', materialName: '样品瓶', quantity: 1, unit: '盒',
+    userId: 'owner-1', userName: '系统所有者', groupId: 'group-1', groupName: '默认组',
+    sourceType: 'manual', counterparty: '测试', note: id === 'd' ? '10x' : '10%', occurredAt: '2026-01-01T12:00:00.000Z',
+  }));
+  storage.writeView.writeStore({ operation: 'syncStore', store });
+  storage.commitWrite();
+  const page = (query, cursor) => storage.readView.queryRecordPage({ query, pageSize: 2, cursor });
+  const ids = p => p.items.map(item => item.record.id);
+  assert.deepEqual(ids(page('样品瓶')), ['d', 'c']);
+  const first = page('10%');
+  assert.deepEqual(ids(first), ['c', 'b']);
+  assert.equal(first.total, 3);
+  assert.ok(first.hasMore);
+  const last = page('10%', first.nextCursor);
+  assert.deepEqual(ids(last), ['a']);
+  assert.equal(last.total, 3);
+  assert.equal(last.hasMore, false);
+  assert.deepEqual(page('无匹配'), { items: [], total: 0, hasMore: false, nextCursor: null });
+});
+
+test('a torn restore, orphaned journal or zero-byte database cannot silently start a new ledger', async t => {
+  for (const file of ['.restore-rollback-test.sqlite', 'labstock.sqlite-wal', 'labstock.sqlite-shm', 'labstock.sqlite-journal', 'labstock.sqlite']) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-guard-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const marker = file === 'labstock.sqlite' ? '' : 'do not overwrite';
+    await writeFile(path.join(dir, file), marker);
+    await assert.rejects(open(dir), /主数据库缺失|主数据库为零字节/);
+    assert.deepEqual(await readdir(dir), [file]);
+    assert.equal(await readFile(path.join(dir, file), 'utf8'), marker);
   }
 });
 

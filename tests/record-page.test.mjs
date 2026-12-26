@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildRecordPageUrl, createRecordPageState, recordRangeStart } from '../src/scripts/record-page.mjs';
+import { buildRecordPageUrl, createRecordPageState, currentMonthRange, recordRangeStart } from '../src/scripts/record-page.mjs';
+
+test('本月按本地自然月筛选，含闰日与月末最后一毫秒', () => {
+  for (const [year, month, last] of [[2024, 1, 29], [2026, 11, 31], [2026, 3, 30]]) {
+    assert.deepEqual(currentMonthRange(new Date(year, month, last, 13)), {
+      from: new Date(year, month, 1).toISOString(),
+      to: new Date(year, month, last, 23, 59, 59, 999).toISOString(),
+    });
+  }
+});
 
 test('记录页 URL 只携带当前筛选、时间范围与游标', () => {
   const url = buildRecordPageUrl({

@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { effectiveManualOutboundTransactions, groupConsumptionRows } from '../src/scripts/inventory-export.mjs';
+import { effectiveManualOutboundTransactions, groupConsumptionRows, transactionLabels } from '../src/scripts/inventory-export.mjs';
+
+test('流水导出区分盘点、批量导入、未标明来源的调整和手工登记', () => {
+  const adjustment = (counterparty) => transactionLabels({ sourceType: 'inventory_adjustment', counterparty });
+  assert.deepEqual(adjustment('盘点差异复核'), { badge: '盘点', source: '盘点调整' });
+  assert.deepEqual(adjustment('stocktake'), adjustment('盘点差异复核'));
+  assert.deepEqual(adjustment('Excel 批量导入'), { badge: '导入', source: 'Excel 库存调整' });
+  assert.deepEqual(adjustment(''), { badge: '调整', source: '库存调整' });
+  const manual = { sourceType: 'manual', type: 'out', counterparty: '盘点差异复核' };
+  assert.deepEqual(transactionLabels(manual), { badge: '领用', source: '手工登记' });
+  assert.equal(transactionLabels({ ...manual, type: 'in' }).badge, '入库');
+  assert.equal(transactionLabels({ ...manual, correctionOfId: 'prior' }).badge, '冲销');
+  assert.equal(transactionLabels({ ...manual, operation: 'dispose' }).badge, '处置');
+});
 
 const material = { id: 'material-1', name: '探针', category: '测试耗材', spec: 'A 型' };
 

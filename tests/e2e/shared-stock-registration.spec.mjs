@@ -132,6 +132,23 @@ test('首次连接前保留仓库同步入口，登记入口仍受终端能力�
   await expect(page.locator('.database-backup-panel')).toHaveCount(1);
 });
 
+for (const build of [local, hosted]) {
+  test((build === hosted ? '托管' : '本机') + '管理员只读备份摘要，不能下载或替换账本', async ({ page }) => {
+    await page.route('**/api/admin/maintenance-status?scope=protection', route => route.fulfill({
+      json: { kind: build === hosted ? 'service' : 'local', issue: 'verify', location: '内部目录', canRetry: false },
+    }));
+    await serveWorkspace(page, { build, role: 'admin', owner: false });
+    await page.locator('[data-protection-alert]').click();
+    const panel = page.locator('[data-settings-panel=data]');
+    await expect(panel).toBeVisible();
+    await expect(panel.locator('[data-protection-advice]')).toContainText(build === hosted ? '平台支持' : '账本所有者');
+    await expect(panel.locator('[data-download-database], [data-restore-database], [data-copy-panel]')).toHaveCount(0);
+    await expect(panel.locator('[data-protection-run]')).toBeHidden();
+    await panel.locator('.protection-more summary').click();
+    await expect(panel.locator('[data-protection-location]')).toBeHidden();
+  });
+}
+
 test('托管所有者不展示本机工具，切换账号后重新核对会话', async ({ page }) => {
   await serveWorkspace(page, { role: 'admin', owner: true });
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
@@ -144,6 +161,62 @@ test('托管所有者不展示本机工具，切换账号后重新核对会话',
   });
   await reload;
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
+});
+
+test('窄屏能核对规格和完整的安全库存，仍可打开耗材详情', async ({ page }, testInfo) => {
+  const spec = '20 mL/个';
+  const writes = await serveWorkspace(page, {
+    build: testInfo.project.name === 'desktop' ? local : hosted,
+    materials: [{ ...existingMaterial, spec, safetyStock: 30 }],
+  });
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  await page.locator('[data-view-target="inventory"]:visible').first().click();
+  const row = page.locator('[data-inventory-body] tr').first();
+  for (const width of [320, 360, 390, 420]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(row.locator('[data-spec-value]')).toBeVisible();
+    await expect(row.locator('[data-inventory-safety]')).toHaveText('30');
+    expect(await row.locator('[data-inventory-safety]').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await expect(row.locator('button.stock-item')).toHaveAccessibleName(/无菌移液管.*20 mL/);
+  }
+  await row.locator('button.stock-item').click();
+  await expect(page.locator('[data-material-info-spec]')).toHaveText(spec);
+  expect(writes).toHaveLength(0);
+});
+
+test('只读成员可扫码查库存，不能进入出入库表单', async ({ page }) => {
+  const writes = await serveWorkspace(page, { role: 'viewer', materials: [existingMaterial] });
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  await expect(page.locator('[data-current-role]').first()).toContainText('只读成员');
+  await expect(page.locator('[data-open-modal="in"]:visible, [data-open-modal="out"]:visible')).toHaveCount(0);
+  await expect(page.locator('#member-action-role option[value="viewer"]')).toHaveText('只读成员');
+  await page.goto(workspaceUrl + '/?material=' + existingMaterial.id);
+  await expect(page.locator('[data-material-info-title]')).toHaveText(existingMaterial.name);
+  await expect(page.locator('[data-modal="transaction"]')).toBeHidden();
+  expect(writes).toHaveLength(0);
+});
+
+test('空白自托管服务器可直接入库或导入，无需连接另一台服务器', async ({ page }) => {
+  const writes = await serveWorkspace(page, { build: local, role: 'admin', owner: true, warehouseSettings: 'receiver' });
+  const guide = page.locator('[data-first-ledger]');
+  await expect(guide.locator('[data-first-inbound]')).toHaveAccessibleName(/登记第一笔入库/);
+  await expect(guide.locator('[data-first-inbound]')).toBeVisible();
+  await expect(guide.locator('[data-first-import]')).toBeVisible();
+  await expect(guide.locator('[data-first-pair]')).toBeHidden();
+  expect(writes).toHaveLength(0);
+});
+
+test('空白团队仅向负责人显示首次入库，不显示本地恢复、导入和配对', async ({ page }) => {
+  const writes = await serveWorkspace(page, { role: 'admin', owner: true });
+  const guide = page.locator('[data-first-ledger]');
+  await expect(guide).toBeVisible();
+  await expect(guide.locator('[data-first-pair], [data-first-import], [data-first-restore]').filter({ visible: true })).toHaveCount(0);
+  await guide.getByRole('button', { name: /登记第一笔入库/ }).click();
+  await expect(page.getByRole('dialog', { name: '登记入库' })).toBeVisible();
+  await page.getByRole('button', { name: '取消', exact: true }).filter({ visible: true }).first().click();
+  await guide.locator('[data-first-skip]').click();
+  await expect(page.locator('.dashboard-heading')).toBeVisible();
+  expect(writes).toHaveLength(0);
 });
 
 async function openSharedRegistration(page, options) {

@@ -189,6 +189,38 @@ export function warehouseReceiverContract(test, openFixture) {
     assert.equal((await baseline(warehouse, operation.operationId)).status, 200);
   });
 
+  test('warehouse receiver contract: mixed destinations survive replay and cannot be reassigned', async t => {
+    const warehouse = await openFixture(t);
+    const first = await warehouse.seedMaterial(3);
+    const second = await warehouse.seedMaterial(4);
+    const setup = await baseline(warehouse, '', undefined, { initialize: '1' });
+    assert.equal(setup.body.mixedBatchSync, true);
+    const current = await baseline(warehouse, '');
+    const unchanged = await baseline(warehouse, '', undefined, { revision: current.body.revision });
+    assert.equal(unchanged.body.baseline, null);
+    assert.equal(unchanged.body.mixedBatchSync, true);
+    const lines = [
+      { kind: 'material', id: first, quantity: 1, counterparty: 'A302' },
+      { kind: 'material', id: second, quantity: 2, counterparty: 'B305' },
+    ];
+    const batch = { requestId: randomUUID(), type: 'out', counterparty: null, lines };
+    const operation = upload(warehouse, { batch });
+    const receipt = await send(warehouse, operation);
+    assert.equal(receipt.status, 200);
+    assert.equal(receipt.body.state, 'applied');
+    assert.equal(receipt.body.transactionIds.length, 2);
+    assert.deepEqual(await send(warehouse, operation), receipt);
+    const changed = { ...batch, lines: [lines[0], { ...lines[1], counterparty: 'C407' }] };
+    assert.equal((await send(warehouse, { ...operation, batch: changed })).status, 409);
+    for (const [index, line] of lines.entries()) {
+      const records = await warehouse.readLedger(line.id);
+      const record = records.find(row => row.id === receipt.body.transactionIds[index]);
+      assert.equal(record?.counterparty, line.counterparty);
+      assert.equal(record.userId, warehouse.member.id);
+      assert.equal(await warehouse.readBalance(line.id), 2);
+    }
+  });
+
   test('warehouse receiver contract: competing reviews commit only the winning decision', async (t) => {
     const warehouse = await openFixture(t);
     const id = await warehouse.seedMaterial(1);

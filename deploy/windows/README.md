@@ -8,6 +8,18 @@ Windows x64 安装器和免安装便携版都从 [GitHub Releases](https://githu
 
 安装包的可重复构建和隔离安装/升级/卸载验收脚本见 [`installer/`](./installer/)。
 
+在「系统设置 → 数据管理」核对备份时间并下载完整备份，停止旧版后再升级。「系统设置 → 系统状态」可手动检查更新，或在当前浏览器选择每天检查。默认关闭。开启后仅在 Windows 本地工作台的管理员会话中查询 GitHub 发行信息，失败后可手动重试。程序不会自动下载、执行安装器或更改账本。
+
+### 安装包签名
+
+默认构建沿用未签名发布流程。需要签名时，在受控 Windows 签名机上调用 `installer/build.ps1`，为现有命令追加以下参数。证书由本机 Windows 证书库或硬件提供程序管理，不在仓库保存私钥。仅提供签名参数之一也会开启强制检查。
+
+```powershell
+-RequireSignature -SigningThumbprint $thumbprint -TimestampUrl $timestampUrl -SignToolPath $signToolPath
+```
+
+选择当前用户个人证书库中有私钥的有效代码签名证书，指定受信任的 HTTPS 时间戳服务和 Windows SDK 的 signtool.exe。安装器使用 SHA-256 签名和时间戳，验签并核对签名者后再计算分发摘要。若失败，停止生成安装包。生效范围为 Setup EXE，便携 ZIP 仍由摘要校验。正式启用前，须将发布任务接至受控签名机，验证下载后的签名、升级及卸载行为。
+
 `OpenLabStock-Operations.cmd` 是面向 Windows 维护者的双击入口，用于连接一台已经安装好 OpenLabStock 的 Linux/systemd 实例。它把常用操作收敛为一个菜单：
 
 1. **更新 VPS 应用**：选择或生成生产包，先备份数据库，再安全切换程序并检查健康；不更新 GitHub 或公开官网。
