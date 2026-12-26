@@ -19,6 +19,20 @@ test('Windows check compares numeric revisions and requires both complete distri
   assert.throws(() => availableWindowsRelease(releases, '2026.12.23-r1'), /Incomplete/);
 });
 
+test('from 20261227-r2 a compatibility ZIP cannot replace the standalone EXE or checksum', () => {
+  const old = '20261227-r1';
+  const current = release('20261227-r2');
+  assert.equal(availableWindowsRelease([release(old)], old).available, false);
+  assert.throws(() => availableWindowsRelease([current], old), /Incomplete/);
+  const name = 'OpenLabStock-Portable-windows-x64-20261227-r2.exe';
+  current.assets.push({ name, state: 'uploaded', size: 123 });
+  assert.throws(() => availableWindowsRelease([current], old), /Incomplete/);
+  current.assets.push({ name: name + '.sha256', state: 'uploaded', size: 64 });
+  assert.equal(availableWindowsRelease([current], old).available, true);
+  current.assets = current.assets.filter(a => !a.name.includes('.zip'));
+  assert.equal(availableWindowsRelease([current], old).available, true);
+});
+
 test('checks are manual, coalesce, retry errors, and expire without sending local state', async () => {
   let calls = 0;
   let now = 0;

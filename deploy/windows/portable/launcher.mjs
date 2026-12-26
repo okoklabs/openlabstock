@@ -16,10 +16,13 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const url = `http://${host}:${port}/`;
 const app = new URL('./app/', import.meta.url);
 const noBrowser = process.argv.includes('--no-browser') || process.env.OPENLABSTOCK_NO_BROWSER === '1';
+const tray = process.argv.includes('--portable-ui');
+let reopen;
+let cancelSetup;
 
 function openBrowser(address) {
   const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', address], { stdio: 'ignore', windowsHide: true });
-  browser.on('error', () => console.log(`无法打开默认浏览器，请确认 Windows 默认浏览器已设置后重新启动。`));
+  browser.on('error', () => console.log(tray ? 'OPENLABSTOCK_BROWSER_ERROR' : '无法打开默认浏览器，请确认 Windows 默认浏览器已设置后重新启动。'));
   browser.unref();
 }
 
@@ -79,14 +82,14 @@ async function initialized(databasePath) {
   }
 }
 
-async function firstPassword() {
+async function firstPassword(shouldStop) {
   // Used for automated setup. The value is never persisted by the launcher.
   const supplied = process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD;
   if (supplied !== undefined) {
     if (supplied.length < 8 || supplied.length > 128) throw new Error('管理员密码须为 8–128 位。');
     return supplied;
   }
-  if (noBrowser) throw new Error('首次启动请双击 Start OpenLabStock.cmd 完成浏览器设置。');
+  if (noBrowser && !tray) throw new Error('首次启动请双击启动程序完成浏览器设置。');
   const token = randomBytes(32).toString('hex');
   const origin = new URL(url).origin;
   let accepted = false;
@@ -111,6 +114,7 @@ async function firstPassword() {
         if (typeof password !== 'string' || password.length < 8 || password.length > 128) return json(400, { error: '管理员密码须为 8–128 位。' });
         if (accepted) return json(409, { error: '已经完成设置。' });
         accepted = true;
+        cancelSetup = reopen = undefined;
         json(200, { ok: true });
         setup.close(() => resolve(password));
       } catch {
@@ -119,6 +123,15 @@ async function firstPassword() {
     });
     setup.once('error', reject);
     setup.listen(port, host, () => {
+      if (tray) {
+        cancelSetup = () => {
+          accepted = true;
+          setup.close(() => process.exit(0));
+          setup.closeAllConnections();
+        };
+        reopen = () => { if (!noBrowser) openBrowser(`${url}setup#${token}`); };
+        if (shouldStop()) return cancelSetup();
+      }
       if (!noBrowser) openBrowser(`${url}setup#${token}`);
     });
   });
@@ -235,7 +248,7 @@ async function main() {
             break;
           }
         }
-        if (!stopped) throw new Error('未确认安全停止，未重置密码。请从开始菜单运行 Stop OpenLabStock，便携版在启动窗口按 Ctrl+C，再重试。');
+        if (!stopped) throw new Error('未确认安全停止，未重置密码。请从通知区退出便携版，安装版从开始菜单运行 Stop OpenLabStock，再重试。');
       }
       await checkPort();
       if (workspace.status().active !== slot || !await initialized(workspace.paths(slot).databasePath)) throw new Error('工作区已变化，请重新打开恢复工具。');
@@ -246,7 +259,7 @@ async function main() {
     }
     return;
   }
-  if (!acquired) throw new Error(`OpenLabStock 已经启动或正在启动。请返回原窗口，或在浏览器打开 ${url}launch`);
+  if (!acquired) throw new Error('OpenLabStock 已经启动或正在启动。请返回原窗口，切换版本前请先退出正在运行的程序。');
   await checkPort();
   try { unlinkSync(stopFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   try { unlinkSync(stopCompleteFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -259,6 +272,7 @@ async function main() {
     if (stopPromise) return stopPromise;
     if (!stopServer) {
       stopRequestedBeforeReady = true;
+      cancelSetup?.();
       return undefined;
     }
     clearInterval(stopWatcher);
@@ -304,13 +318,23 @@ async function main() {
   const needsSetup = !await initialized(databasePath);
   if (needsSetup && start.slot === 'connected') throw new Error('未找到旧版库存，请先检查备份。');
   const browserIsSettingUp = needsSetup && process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD === undefined;
+  if (tray) {
+    // This pipe belongs to the current launcher. Never expose lifecycle controls over HTTP.
+    const commands = createInterface({ input: process.stdin, terminal: false });
+    const stop = () => { void requestGracefulStop()?.catch(() => process.exit(1)); };
+    commands.on('line', command => {
+      if (command === 'open') reopen?.();
+      if (command === 'stop') stop();
+    });
+    commands.once('close', stop);
+  }
   Object.assign(process.env, {
     NODE_ENV: 'production', HOST: host, PORT: String(port), APP_VERSION: appVersion,
     OPENLABSTOCK_PORTABLE: '1', WAREHOUSE_TERMINAL: '1',
     TRUST_PROXY: 'false', COOKIE_SECURE: 'false', HEALTH_DETAIL_TOKEN: token, INSTANCE_EXPIRES_AT: '',
     OPENLABSTOCK_WORKSPACE: start.slot,
     OPENLABSTOCK_SWITCH_BLOCKED: start.blocked ? '1' : '0',
-    INITIAL_ADMIN_PASSWORD: needsSetup ? await firstPassword() : '',
+    INITIAL_ADMIN_PASSWORD: needsSetup ? await firstPassword(() => stopRequestedBeforeReady) : '',
   });
   delete process.env.OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD;
   const serverRuntime = await import(new URL('server.mjs', app));
@@ -321,6 +345,10 @@ async function main() {
   await waitForApp(appVersion, token);
   start.commit();
   const openUrl = `${url}launch${openWarehouse ? '?warehouse=1' : ''}`;
+  if (tray) {
+    reopen = () => { if (!noBrowser) openBrowser(openUrl); };
+    console.log('OPENLABSTOCK_READY');
+  }
   console.log(`在浏览器打开 ${openUrl}。保持此窗口运行，按 Ctrl+C 停止服务。`);
   if (!browserIsSettingUp && !noBrowser) openBrowser(openUrl);
 }

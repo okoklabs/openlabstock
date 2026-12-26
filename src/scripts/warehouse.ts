@@ -474,7 +474,7 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement, repor
   try {
     await work();
   } catch (error) {
-    const text = error instanceof RequestError ? error.message : '未收到本机服务响应，请检查启动窗口后重试。';
+    const text = error instanceof RequestError ? error.message : '未收到本机服务响应，请确认 OpenLabStock 正在运行后重试。';
     if (error instanceof RequestError && error.status === 401 && identity) waitForMember(text, true);
     else report(text, true);
   } finally {

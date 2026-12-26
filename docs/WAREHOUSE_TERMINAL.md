@@ -1,6 +1,10 @@
 # 仓库单机登记
 
-Windows 安装包和便携 ZIP 都内置 Node.js。安装包按当前 Windows 用户安装，从开始菜单启动；便携版完整解压后双击 `Start OpenLabStock.cmd`。两种方式都会在浏览器引导首次启动的用户设置本机管理员 `warehouse-admin` 的密码，旧版已经创建的管理员账号保持不变。登录后用工作台原有的「入库登记」和「领用 / 使用登记」。断开 Wi-Fi 后仍可手工登记，流水记在当前成员名下。SQLite 与备份位于 `%LOCALAPPDATA%\OpenLabStock\Warehouse`，安装、升级和卸载不会删除该目录；重要数据仍应定期复制备份到另一台设备。便携 ZIP 继续作为免安装选项。安装包当前未进行代码签名，Windows 可能显示未知发布者或 SmartScreen 警告；只从项目的 GitHub Release 下载，并先核对随包 `.sha256` 文件。
+在 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 选择 Windows x64 的 **Portable EXE**，下载后直接双击即可打开工作台。关闭浏览器后服务仍在运行。双击任务栏通知区的 OpenLabStock 图标可重新打开，右键可备份、重置本机管理员密码或退出。需要开始菜单快捷方式时，下载 **Setup EXE** 按当前 Windows 用户安装。
+
+升级前先在「数据管理」下载完整备份。退出旧程序（旧版启动窗口按 Ctrl+C），再用同一个 Windows 账号双击新 EXE。兼容 ZIP 里也只有该 EXE。复制 EXE 到另一台电脑不会带走库存，换机请使用备份恢复。
+
+两种方式都会在浏览器引导首次启动的用户设置本机管理员 `warehouse-admin` 的密码，旧版已经创建的管理员账号保持不变。登录后用工作台原有的「入库登记」和「领用 / 使用登记」。断开 Wi-Fi 后仍可手工登记，流水记在当前成员名下。SQLite 与备份位于 `%LOCALAPPDATA%\OpenLabStock\Warehouse`，安装、升级和卸载不会删除该目录；重要数据仍应定期复制备份到另一台设备。两个 EXE 当前均未进行代码签名，Windows 可能显示未知发布者或 SmartScreen 警告；只从项目的 GitHub Release 下载，并先核对随包 `.sha256` 文件。
 
 首次登录空白 Windows 账本后，库存总览会显示开始选项。仅在本机使用可直接入库或从 Excel 导入；已有服务器请先配对，再登记；换电脑请选择「从备份恢复」。点「先看库存总览」只隐藏本次页面的引导，不改变数据。已绑定或已有数据的账本保留原总览。
 

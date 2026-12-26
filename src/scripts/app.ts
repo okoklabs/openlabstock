@@ -4989,7 +4989,7 @@ function ensureWarehouseSyncModal() {
       '打开旧版库存';
     help.textContent = current.next
       ? '重启后打开旧版库存。' +
-        '请在开始菜单运行 Stop OpenLabStock，便携版在启动窗口按 Ctrl+C，然后重新打开软件。仅关闭浏览器不会切换。'
+        '请先退出软件。便携版可右键点击任务栏通知区的 OpenLabStock 图标，选择「退出」。安装版请在开始菜单运行 Stop OpenLabStock。重新打开软件后即会切换。'
       : current.blocked ? '请先完成待上传和需核对的登记，再切换数据。'
       : (current.cancelled ? '上次重启时仍有未同步登记，已取消切换。' : '') +
         '检测到旧版保留的另一份库存。仅在需要找回原数据时打开，不会合并库存。';

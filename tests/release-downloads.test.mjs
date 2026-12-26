@@ -14,11 +14,13 @@ const tag = '20260101-r1';
 const archive = 'OpenLabStock-production-' + tag + '.tar.gz';
 const manifest = archive.replace('.tar.gz', '.manifest.txt');
 const installer = 'OpenLabStock-Setup-windows-x64-' + tag + '.exe';
+const standalone = 'OpenLabStock-Portable-windows-x64-' + tag + '.exe';
 const zip = 'OpenLabStock-windows-x64-portable-' + tag + '.zip';
 
 function assets() {
   return {
     [archive]: 'server', [installer]: 'setup', [zip]: 'portable',
+    [standalone]: 'exe', [standalone + '.sha256']: hash('exe') + '  ' + standalone + '\n',
     [manifest]: [
       'package: openlabstock', 'version: ' + build.version, 'release: ' + tag, 'archive: ' + archive,
       'sha256: ' + hash('server'), 'source-sha256: ' + build.source, 'source-commit: ' + build.commit,
@@ -62,15 +64,15 @@ function check(files, expected = build) {
   });
 }
 
-test('published downloads match the source checkout and all three checksum declarations', async () => {
+test('published downloads match the source checkout and all four checksum declarations', async () => {
   const results = await check(assets());
-  assert.deepEqual(results.map(item => item.bytes), [6, 8, 5]);
+  assert.deepEqual(results.map(item => item.bytes), [6, 8, 3, 5]);
   for (const name of Object.keys(assets())) {
     const missing = assets();
     delete missing[name];
     await assert.rejects(check(missing), /HTTP 404/);
   }
-  for (const name of [archive, installer, zip]) {
+  for (const name of [archive, installer, standalone, zip]) {
     await assert.rejects(check({ ...assets(), [name]: 'truncated' }), /Invalid download/);
   }
 });
