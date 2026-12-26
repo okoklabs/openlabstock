@@ -159,6 +159,8 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
 .terminal-brand span { font-weight: 500; color: var(--muted); padding-left: .8rem; border-left: 1px solid var(--line); }
 .warehouse-header, .header-actions { flex-wrap: wrap; }
 .warehouse-header { padding-block: .875rem; }
+#personal-brand { min-width: 0; font-size: .95rem; overflow-wrap: anywhere; }
+#personal-brand svg { flex: none; }
 .header-actions { font-size: .9rem; }
 .sync-indicator::before { content: ''; display: inline-block; width: .5rem; height: .5rem; background: currentColor; border-radius: 50%; margin-right: .5rem; }
 :is(#identify, #register) { border-radius: .5rem; }
@@ -372,6 +374,23 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
 #issued { margin-top: .85rem; }
 #badge-qr { display: block; width: 192px; max-width: 100%; height: auto; margin-block-end: .6rem; }
 #issued p { max-width: 34rem; }
+#badge-management:has(button:not([hidden])) { margin-top: 1rem; }
+#badge-management:not(:has(button:not([hidden]))) { display: none; }
+#setup.personal { max-width: 30rem; margin-inline: auto; }
+#setup.personal #code-section { text-align: center; }
+#setup.personal :is(.actions, .credentials-heading) { justify-content: center; gap: .65rem; }
+#setup.personal .credentials-heading h2 { margin-right: 0; }
+#setup.personal #badge-qr { margin-inline: auto; }
+#setup.personal #issued p { text-align: left; margin-top: .8rem; }
+#setup.personal #badge-management { border-top: 1px solid var(--line); padding-top: 1rem; }
+@media print {
+  body:has(#issued:not([hidden])) :is(header, #notice, .credentials-heading, #member-picker,
+      #card-section, #personal-code-form, #badge-management, #badge-status, #issued .actions, #issued p, #warehouse-intro) { display: none !important; }
+  body:has(#issued:not([hidden])) :is(main, #setup, #member-credentials, .credential-section) {
+    color: #000; background: #fff; padding: 0; border: 0; box-shadow: none; margin: 0;
+  }
+  #badge-qr { width: 38mm; }
+}
 @media (max-width: 34rem) {
   #sync-conflict-details .review-material, #sync-conflict-details .review-material + dd { grid-column: 1 / -1; }
   #sync-conflict-details .review-material { border-top: 1px solid var(--line); padding-top: .65rem; margin-top: .25rem; }

@@ -1517,7 +1517,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
         recordQuantityTransaction(writeDatabase, command);
         transactionSnapshot = null;
       }),
-      warehouseSync: warehouseSyncWriter(writeDatabase, () => { transactionSnapshot = null; }),
+      warehouseSync: warehouseSyncWriter(writeDatabase, () => { transactionSnapshot = null; }, dataDir),
       readStore: () => {
         const current = rowsToStore(writeDatabase);
         transactionSnapshot = structuredClone(current);

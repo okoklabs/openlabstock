@@ -1,5 +1,7 @@
 // The wire schema carries current inventory and directory data only.
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { hashPassword } from '../../password.mjs';
 import { checkMigrationBalances } from '../../packages/core/src/domain/inventory/migration.mjs';
 import { inventoryTables, ledgerColumns } from '../../packages/contracts/src/warehouse/migration.mjs';
@@ -290,8 +292,30 @@ function installMigration(database, snapshot, ownerId) {
   }
 }
 
+const loginKey = 'warehouse_login:';
+const accessKey = 'warehouse_access_epoch';
+const badgePrefix = 'member_badge:';
+const badgeDirectory = 'warehouse_badge_directory';
+const logins = db => db.prepare("SELECT value FROM metadata WHERE key GLOB 'warehouse_login:*'").all()
+  .map(row => JSON.parse(row.value));
+
+function revokeLogin(db, id) {
+  db.prepare('DELETE FROM metadata WHERE key = ?').run(loginKey + id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+}
+
 export function warehouseSyncReader(database) {
   return {
+    memberBadge: id => JSON.parse(database.prepare('SELECT value FROM metadata WHERE key = ?').get(badgePrefix + id)?.value ?? 'null'),
+    memberBadgeDirectory: () => Object.fromEntries(database.prepare(`SELECT u.id, json_extract(m.value, '$.hash') AS hash
+      FROM metadata m JOIN users u ON m.key = 'member_badge:' || u.id
+      WHERE m.key GLOB 'member_badge:*' AND u.active = 1 AND json_extract(m.value, '$.hash') IS NOT NULL`)
+      .all().map(row => [row.hash, row.id])),
+    badgeMember: hash => JSON.parse(database.prepare('SELECT value FROM metadata WHERE key = ?').get(badgeDirectory)?.value ?? '{}')[hash],
+    accessEpoch: () => database.prepare('SELECT value FROM metadata WHERE key = ?').get(accessKey)?.value,
+    loginFor: id => JSON.parse(database.prepare('SELECT value FROM metadata WHERE key = ?').get(loginKey + id)?.value ?? 'null'),
+    findLogin: username => logins(database).find(row => row.username === username),
+    activeAccounts: () => database.prepare('SELECT id, username, salt FROM users WHERE active = 1 ORDER BY id').all(),
     conflictBalances: (ids) => ids.length ? database.prepare(`
       SELECT id, quantity FROM materials WHERE active = 1 AND id IN (SELECT value FROM json_each(?))
     `).all(JSON.stringify(ids)) : [],
@@ -385,9 +409,64 @@ export function warehouseSyncReader(database) {
   };
 }
 
-export function warehouseSyncWriter(database, clearSnapshot) {
+export function warehouseSyncWriter(database, clearSnapshot, dataDir) {
+  // A restored SQLite snapshot must not re-enable a code revoked since that snapshot.
+  // Keep only a digest outside the database, never the badge or a second member list.
+  const checkpoint = dataDir && path.join(dataDir, 'warehouse-badges.sha256');
+  const checksum = value => createHash('sha256').update(value).digest('hex');
+  const savedDirectory = () => database.prepare('SELECT value FROM metadata WHERE key = ?').get(badgeDirectory)?.value;
   return {
     ...warehouseSyncReader(database),
+    saveMemberBadge(id, record) {
+      database.prepare('INSERT OR REPLACE INTO metadata (key,value) VALUES (?,?)').run(badgePrefix + id, JSON.stringify(record));
+    },
+    checkBadgeDirectory() {
+      const stored = savedDirectory();
+      if (!checkpoint || !stored) return;
+      try {
+        if (readFileSync(checkpoint, 'utf8') === checksum(stored)) return;
+      } catch {
+        // Missing or unreadable after a device change. Wait for a fresh server response.
+      }
+      database.prepare('DELETE FROM metadata WHERE key = ?').run(badgeDirectory);
+    },
+    saveBadgeDirectory(directory) {
+      const value = JSON.stringify(directory);
+      const previous = savedDirectory();
+      if (value !== previous) {
+        // Publish first. An interrupted commit fails closed on the next startup.
+        if (checkpoint) {
+          writeFileSync(checkpoint + '.tmp', checksum(value), { mode: 0o600, flush: true });
+          renameSync(checkpoint + '.tmp', checkpoint);
+        }
+        database.prepare('INSERT OR REPLACE INTO metadata (key,value) VALUES (?,?)').run(badgeDirectory, value);
+      }
+    },
+    rememberLogin(grant) {
+      // Do not reactivate a cookie that predates pairing or the offline window.
+      const previous = this.loginFor(grant.id);
+      if (!previous || previous.expiresAt <= grant.checkedAt) revokeLogin(database, grant.id);
+      for (const old of logins(database)) {
+        if ((old.username === grant.username && old.id !== grant.id) || (old.id === grant.id && old.stamp !== grant.stamp)) {
+          revokeLogin(database, old.id);
+        }
+      }
+      database.prepare('INSERT OR REPLACE INTO metadata (key,value) VALUES (?,?)').run(loginKey + grant.id, JSON.stringify(grant));
+    },
+    forgetLogin(grant) {
+      const current = this.loginFor(grant.id);
+      if (current?.stamp === grant.stamp && current.checkedAt === grant.checkedAt) revokeLogin(database, grant.id);
+    },
+    reconcileLogins(versions) {
+      if (!Object.keys(versions).length) this.saveBadgeDirectory({});
+      const epoch = createHash('sha256').update(JSON.stringify(versions)).digest('hex');
+      if (this.accessEpoch() !== epoch) {
+        database.prepare('INSERT OR REPLACE INTO metadata (key,value) VALUES (?,?)').run(accessKey, epoch);
+      }
+      for (const grant of logins(database)) {
+        if (versions[grant.id] !== grant.stamp || Date.now() >= grant.expiresAt) revokeLogin(database, grant.id);
+      }
+    },
     approveMerge(attempt, digest, scope) {
       database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(
         'warehouse_merge_attempt:' + attempt, JSON.stringify({ digest, scope }));
@@ -419,7 +498,10 @@ export function warehouseSyncWriter(database, clearSnapshot) {
       checkMaterialLabels(database, labels, { save: true });
       const save = database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
       save.run('warehouse_sync_baseline', revision);
-      if (localOwner) save.run('warehouse_sync_local_owner', localOwner);
+      // Migration deliberately excludes password material. Keep the source
+      // owner for maintenance only, including when adopting a lost receipt.
+      const maintenanceOwner = mode === 'adopt' ? this.ownerId() : localOwner;
+      if (maintenanceOwner) save.run('warehouse_sync_local_owner', maintenanceOwner);
       save.run('warehouse_sync_member_directory', '1');
       clearSnapshot();
     },

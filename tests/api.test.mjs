@@ -57,8 +57,13 @@ warehouseReceiverContract(test, async (t) => {
   const pairing = JSON.parse(Buffer.from(settings.payload.code.slice(5), 'base64url').toString());
   const member = (await admin('/api/bootstrap')).payload.members.find(({ username }) => username === 'student');
   assert.ok(member);
+  const self = await login('student', 'demo123', origin);
   return {
-    pairing, member,
+    pairing, member, memberPassword: 'demo123',
+    async myBadge(body) {
+      const result = await request('/api/member-badge', { origin, session: self, method: 'POST', body });
+      return { status: result.response.status, body: result.payload };
+    },
     async updateMember({ name, active }) {
       const statusChange = active !== undefined;
       const body = statusChange ? { active } : { username: member.username, role: 'member', name, groupId: member.groupId };
@@ -909,6 +914,9 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal(pairCode.response.status, 200, JSON.stringify(pairCode.payload));
     assert.match(pairCode.payload.code, /^OLS1\./);
     const { code } = pairCode.payload;
+    const firstCode = await send(centerOrigin, centerMember, '/api/member-badge', { action: 'view' });
+    assert.equal(firstCode.response.status, 200);
+    assert.match(firstCode.payload.code, /^OLS2[A-F0-9]{32}$/);
     assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'test', code: 'invalid' })).response.status, 400);
     const invalidToken = JSON.parse(Buffer.from(code.slice(5), 'base64url').toString());
     invalidToken.token = 'f'.repeat(64);
@@ -929,14 +937,25 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal(terminalData.warehouseSettings, 'terminal');
     assert.equal(terminalData.transactionTotal, 0);
     assert.deepEqual(terminalData.materials.map(({ id }) => id).sort(), centerData.materials.map(({ id }) => id).sort());
-    assert.equal((await send(terminalOrigin, {}, '/api/login', { username: 'student', password: 'demo123' })).response.status, 401);
+    const credentials = { username: 'student', password: 'demo123' };
+    const identify = body => send(terminalOrigin, {}, '/api/warehouse/identify', body);
+    assert.equal((await identify({ code: firstCode.payload.code })).response.status, 200);
+    const old = await identify({ code: 'OLS1' + 'A'.repeat(32) });
+    assert.equal(old.response.status, 401);
+    assert.match(old.payload.error, /我的个人码/);
+    assert.equal((await identify(credentials)).response.status, 200);
     const member = terminalData.members.find(({ username }) => username === 'student');
     const reset = await send(terminalOrigin, terminalOwner, `/api/users/${member.id}/reset-password`, { newPassword: 'offline-member-password' });
-    assert.equal(reset.response.status, 200, JSON.stringify(reset.payload));
-    const memberSession = await login('student', 'offline-member-password', terminalOrigin);
+    assert.equal(reset.response.status, 403);
+    const memberSession = await login('student', credentials.password, terminalOrigin);
+    assert.equal((await send(terminalOrigin, memberSession, '/api/password', {
+      currentPassword: credentials.password, newPassword: 'different-password',
+    })).response.status, 403);
     assert.equal((await send(terminalOrigin, memberSession, settings)).response.status, 403);
 
     await stopServer(center);
+    assert.equal((await identify(credentials)).response.status, 200);
+    assert.equal((await identify({ ...credentials, password: 'offline-member-password' })).response.status, 401);
     const material = terminalData.materials.find(({ trackingMode, quantity }) => trackingMode === 'quantity' && quantity > 1);
     const added = await send(terminalOrigin, memberSession, '/api/transactions', {
       type: 'out', materialId: material.id, quantity: 1, counterparty: '离线试点',
@@ -952,6 +971,7 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     await stopServer(terminal);
     terminal = await startServer(terminalOrigin, terminalDir, env);
     const restarted = (await send(terminalOrigin, terminalOwner, settings)).payload;
+    assert.equal((await identify(credentials)).response.status, 200);
     assert.equal(restarted.pending, 1);
     assert.equal(restarted.inventoryUnitSync, true);
     assert.equal(restarted.mixedBatchSync, true);
@@ -965,6 +985,36 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const updated = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
     assert.equal(updated.materials.find(({ id }) => id === material.id).quantity, material.quantity - 1);
     assert.equal(updated.transactionTotal, centerData.transactionTotal + 1);
+
+    // A password-only change must invalidate both kinds of session even if
+    // the inventory and directory revisions themselves have not changed.
+    const kiosk = {};
+    assert.equal((await send(terminalOrigin, kiosk, '/api/warehouse/identify', credentials)).response.status, 200);
+    assert.equal((await identify({ ...credentials, password: 'typo' })).response.status, 401);
+    assert.equal((await send(terminalOrigin, memberSession, '/api/bootstrap')).response.status, 200);
+    const changed = { username: credentials.username, password: 'one-password-after-reset' };
+    const centralReset = await send(centerOrigin, centerOwner, `/api/users/${member.id}/reset-password`, {
+      newPassword: changed.password,
+    });
+    assert.equal(centralReset.response.status, 200, JSON.stringify(centralReset.payload));
+    const waitForLogout = async session => {
+      for (let retry = 0; retry < 70; retry++) {
+        if ((await send(terminalOrigin, session, '/api/bootstrap')).response.status === 401) return;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      assert.fail('The terminal retained the previous password session');
+    };
+    await waitForLogout(memberSession);
+    assert.equal((await send(terminalOrigin, kiosk, '/api/warehouse/touch', {})).response.status, 401);
+    assert.equal((await identify(credentials)).response.status, 401);
+    assert.equal((await identify(changed)).response.status, 200);
+    const fresh = await login(changed.username, changed.password, terminalOrigin);
+    const disabled = await request(`/api/users/${member.id}/status`, {
+      origin: centerOrigin, session: centerOwner, method: 'PATCH', body: { active: false },
+    });
+    assert.equal(disabled.response.status, 200, JSON.stringify(disabled.payload));
+    await waitForLogout(fresh);
+    assert.equal((await identify(changed)).response.status, 401);
 
     // Routine sync after pairing brings new server members down without
     // cloning login credentials, admin roles, or terminal security bindings.
@@ -988,20 +1038,33 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal(mirrored.username, newMember.username);
     assert.equal((await send(terminalOrigin, {}, '/api/login', {
       username: mirrored.username, password: 'central-password-only',
-    })).response.status, 401);
+    })).response.status, 200);
     const options = await send(terminalOrigin, terminalOwner, '/api/warehouse/members');
     assert.equal(options.payload.members.find(({ id }) => id === newMember.id)?.cardBound, false);
-    const badge = await send(terminalOrigin, terminalOwner, '/api/warehouse/badge', { userId: newMember.id, action: 'view' });
+    const cardSettings = await send(terminalOrigin, terminalOwner, '/api/warehouse/credentials?userId=' + newMember.id);
+    assert.deepEqual(cardSettings.payload, { name: newMember.name, labCodes: true, cardBound: false });
+    for (const action of ['view', 'replace', 'revoke']) {
+      const localBadge = await send(terminalOrigin, terminalOwner, '/api/warehouse/badge', { userId: newMember.id, action });
+      assert.equal(localBadge.response.status, 409);
+    }
+    const webMember = await login(newMember.username, 'central-password-only', centerOrigin);
+    const badge = await send(centerOrigin, webMember, '/api/member-badge', { action: 'view' });
     assert.equal(badge.response.status, 200);
-    const identity = await send(terminalOrigin, {}, '/api/warehouse/identify', { code: badge.payload.code });
+    let identity;
+    for (let retry = 0; retry < 70; retry++) {
+      identity = await identify({ code: badge.payload.code });
+      if (identity.response.status === 200) break;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
     assert.equal(identity.response.status, 200, JSON.stringify(identity.payload));
     assert.equal(identity.payload.name, newMember.name);
     const localSetup = await send(terminalOrigin, terminalOwner, '/api/users/' + newMember.id + '/reset-password', {
       newPassword: 'late-local-password',
     });
-    assert.equal(localSetup.response.status, 200, JSON.stringify(localSetup.payload));
+    assert.equal(localSetup.response.status, 403);
     await stopServer(center);
-    const lateSession = await login(mirrored.username, 'late-local-password', terminalOrigin);
+    assert.equal((await identify(changed)).response.status, 503);
+    const lateSession = await login(mirrored.username, 'central-password-only', terminalOrigin);
     const lateMove = await send(terminalOrigin, lateSession, '/api/transactions', {
       type: 'out', materialId: material.id, quantity: 1, counterparty: '新成员离线登记',
     }, { 'X-Request-Id': randomUUID() });
@@ -1310,12 +1373,12 @@ async function mergeOverHttp(t, interrupt) {
     assert.deepEqual(await stock(local), [13, 2]);
     const member = after.members.find(row => row.username === 'admin');
     assert.equal(member.role, 'member');
-    await call(local, { newPassword: 'offline-member-password' }, 200, '/api/users/' + member.id + '/reset-password');
-    const operator = await login('admin', 'offline-member-password', local);
+    await call(local, { newPassword: 'offline-member-password' }, 403, '/api/users/' + member.id + '/reset-password');
+    const operator = await login('admin', env.INITIAL_ADMIN_PASSWORD, local);
     await stopServer(receiver);
     const kiosk = { cookie: '' };
     const identity = await request('/api/warehouse/identify', { origin: local, session: kiosk, method: 'POST',
-      body: { username: 'admin', password: 'offline-member-password' } });
+      body: { username: 'admin', password: env.INITIAL_ADMIN_PASSWORD } });
     const scan = code => request('/api/warehouse/items?code=' + encodeURIComponent(code), {
       origin: local, session: kiosk, requestHeaders: { 'X-Warehouse-Session': identity.payload.sessionId } });
     assert.equal(identity.response.status, 200);
@@ -1473,6 +1536,10 @@ test('空服务器首次迁入保留流水与双方所有者，不传登录密�
     const recovered = await call(local, { action: 'test', code });
     assert.equal(recovered.plan.mode, 'adopt');
     await call(local, { action: 'pair', code, confirmation: recovered.confirmation });
+    await login('warehouse-admin', env.INITIAL_ADMIN_PASSWORD, local);
+    const maintenance = await request('/api/warehouse/identify', { origin: local, method: 'POST',
+      body: { username: 'warehouse-admin', password: env.INITIAL_ADMIN_PASSWORD } });
+    assert.equal(maintenance.response.status, 401);
     await call(remote, { action: 'migration-code', origin: remote }, 409);
     for (const origin of [local, remote]) {
       const stock = await call(origin, null, 200, '/api/bootstrap');

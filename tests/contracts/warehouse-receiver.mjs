@@ -28,6 +28,52 @@ function withdrawal(materialId, quantity = 1) {
 }
 
 export function warehouseReceiverContract(test, openFixture) {
+  test('warehouse receiver contract: members own their fixed code and can revoke or replace it after printing', { timeout: 60000 }, async t => {
+    const warehouse = await openFixture(t);
+    const self = async (action, revision, status = 200) => {
+      const response = await warehouse.myBadge({ action, revision });
+      assert.equal(response.status, status);
+      return response.body;
+    };
+    assert.equal((await warehouse.myBadge({ action: 'view', userId: randomUUID() })).status, 400);
+    assert.equal((await self('status')).badgeStatus, 'ready');
+    const [a, b] = await Promise.all([self('view'), self('view')]);
+    assert.match(a.code, /^OLS2[A-F0-9]{32}$/);
+    assert.deepEqual(a, b);
+    const projection = await baseline(warehouse, '', undefined, { memberBadges: '1' });
+    assert.ok(!JSON.stringify(projection).includes(a.code));
+    assert.ok(!JSON.stringify(projection).includes(a.revision));
+    assert.deepEqual(Object.values(projection.body.memberBadges), [warehouse.member.id]);
+    assert.equal((await baseline(warehouse)).body.memberBadges, undefined);
+    await withTerminal(warehouse, async ({ request, status, until, link, restart }) => {
+      const scan = (code, expected = 200) => request('/api/warehouse/identify', { code }, '', expected);
+      await until('initial digest sync', async () => (await status()).connection === 'online');
+      const first = await scan(a.code);
+      link.offline = true;
+      await restart();
+      assert.equal((await scan(a.code)).name, first.name);
+      const dead = await self('revoke', a.revision);
+      assert.equal(dead.badgeStatus, 'revoked');
+      assert.equal((await self('view')).code, undefined);
+      await self('replace', a.revision, 409);
+      assert.equal((await scan(a.code)).name, first.name);
+      link.offline = false;
+      await request('/api/warehouse-sync/settings', { action: 'test' });
+      await until('reconnect after revocation', async () => (await status()).connection === 'online');
+      await scan(a.code, 401);
+      const next = await self('replace', dead.revision);
+      assert.notEqual(next.code, a.code);
+      assert.equal((await self('view')).code, next.code);
+      const last = await self('replace', next.revision);
+      assert.notEqual(last.code, next.code);
+      await request('/api/warehouse-sync/settings', { action: 'test' });
+      await until('new code sync', async () => (await status()).connection === 'online');
+      await scan(a.code, 401);
+      await scan(next.code, 401);
+      assert.equal((await scan(last.code)).name, first.name);
+    });
+  });
+
   test('warehouse receiver contract: paired SQLite terminal resumes a lost receipt behind a conflict after restart', { timeout: 60000 }, async t => {
     const warehouse = await openFixture(t);
     const blocked = await warehouse.seedMaterial(1);
@@ -40,8 +86,20 @@ export function warehouseReceiverContract(test, openFixture) {
       const user = await member();
       assert.equal(user.role, 'member');
       assert.equal(user.groupId, warehouse.member.groupId);
-      const password = randomUUID();
-      await request('/api/users/' + user.id + '/reset-password', { newPassword: password });
+      const password = warehouse.memberPassword;
+      const { deviceId, warehouseId } = warehouse.pairing;
+      const authenticate = (fields = {}, token) => warehouse.deviceRequest('/api/warehouse-sync/member-login', {
+        method: 'POST', body: { deviceId, warehouseId, username: user.username, password, ...fields }, token,
+      });
+      assert.equal((await authenticate({}, '00'.repeat(32))).status, 403);
+      assert.equal((await authenticate({ password: randomUUID() })).status, 401);
+      const identity = await authenticate();
+      assert.equal(identity.status, 200);
+      assert.equal(identity.body.memberId, user.id);
+      assert.deepEqual(Object.keys(identity.body).sort(), ['deviceId', 'memberId', 'stamp', 'username', 'version', 'warehouseId']);
+      const access = await baseline(warehouse, '', undefined, { memberAccess: '1' });
+      assert.equal(access.body.memberAccess[user.id], identity.body.stamp);
+      await request('/api/users/' + user.id + '/reset-password', { newPassword: randomUUID() }, undefined, 403);
       const session = await request('/api/login', { username: user.username, password }, '');
       link.offline = true;
       for (const materialId of [blocked, free]) {

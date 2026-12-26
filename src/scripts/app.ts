@@ -84,7 +84,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = { memberBadge?: boolean; pairedTerminal?: boolean; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -3247,6 +3247,7 @@ function openMemberAction(memberId: string) {
     deleteButton.title = member.isOwner ? '系统所有者账号不能删除' : isCurrentUser ? '当前登录账号不能删除' : '';
   }
   if (resetInput && resetButton) {
+    resetInput.closest('.member-action-section')?.toggleAttribute('hidden', Boolean(state.pairedTerminal));
     resetInput.disabled = isCurrentUser || member.isOwner;
     resetButton.disabled = isCurrentUser || member.isOwner;
     resetButton.title = member.isOwner ? '系统所有者密码只能由本人修改' : isCurrentUser ? '请在系统设置中修改当前账号密码' : '';
@@ -3274,12 +3275,17 @@ function openMemberAction(memberId: string) {
   if (!credentials.hidden) {
     const status = $('[data-member-warehouse-status]', credentials)!;
     const editor = $<HTMLAnchorElement>('[data-edit-member-warehouse]', credentials)!;
+    $('span', editor)!.textContent = state.pairedTerminal || state.memberBadge ? '管理校园卡' : '查看个人码与管理卡片';
     const memberQuery = new URLSearchParams({ userId: member.id });
     editor.href = '/warehouse/?' + new URLSearchParams({ setup: '1', member: member.id });
     status.textContent = '正在读取登记凭证…';
-    void api<{ badgeStatus: 'ready' | 'active' | 'legacy' | 'revoked'; cardBound: boolean }>('/api/warehouse/credentials?' + memberQuery)
-      .then(({ badgeStatus, cardBound }) => {
+    void api<{ labCodes?: boolean; badgeStatus: 'ready' | 'active' | 'legacy' | 'revoked'; cardBound: boolean }>('/api/warehouse/credentials?' + memberQuery)
+      .then(({ badgeStatus, cardBound, labCodes }) => {
         if (memberActionTargetId !== member.id) return;
+        if (labCodes) {
+          status.textContent = cardBound ? '本机已绑定校园卡。' : '本机尚未绑定校园卡。';
+          return;
+        }
         const badgeLabel = { ready: '首次查看自动生成', active: '可用', legacy: '旧码可用，无法重新显示', revoked: '已停用' }[badgeStatus];
         status.textContent = `个人码：${badgeLabel} · 卡片：${cardBound ? '已绑定' : '未绑定'}`;
       }).catch(() => {
@@ -5276,7 +5282,7 @@ function ensureWarehouseSyncModal() {
         helpTitle.textContent = '哪些数据会同步？';
         const info = document.createElement('p');
         info.className = 'field-hint';
-        info.textContent = '成员资料由服务器更新。密码、个人码和校园卡仅在本机生效，请到「成员管理」设置。';
+        info.textContent = '成员资料由服务器更新。个人码由本人在实验室网页查看和换发，校园卡在本机「成员管理」中绑定。';
         const included = document.createElement('p');
         included.className = 'field-hint';
         memberHelp.append(helpTitle, included, info);
@@ -5365,7 +5371,7 @@ function ensureWarehouseSyncModal() {
         } else {
           explanation.textContent = (config.canInitialize ? '用配对码从服务器获取库存和成员。' :
             '这台电脑已有本机数据。转到空服务器用迁入码，两端是同一份库存用配对码。') +
-            '测试连接不会修改数据。';
+            '测试连接不会修改数据。连接后，旧的本机个人码将停用。请成员在实验室网页打开「我的个人码」。';
         }
         code.type = 'password';
         code.readOnly = false;
@@ -5961,8 +5967,20 @@ function syncSettingsPanels() {
   ensureMaintenanceStatusPanel();
   const mode = warehouseSettingsMode();
   $('[data-open-warehouse]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal;
-  $('[data-manage-warehouse-badges]')!.hidden = !state?.warehouseCredentials || !canManageMembers(state.user);
-  $('[data-my-warehouse-credentials]')!.hidden = !state?.warehouseCredentials;
+  const manager = $('[data-manage-warehouse-badges]')!;
+  manager.hidden = !state?.warehouseCredentials || !canManageMembers(state.user);
+  $('span', manager)!.textContent = state?.pairedTerminal || state?.memberBadge ? '管理校园卡' : '个人码与卡片';
+  $('[data-open-personal-code]')!.hidden = !state?.memberBadge;
+  const personal = $('[data-my-warehouse-credentials]')!;
+  personal.hidden = Boolean(state?.localMaintenance) || (!state?.warehouseCredentials && !state?.memberBadge);
+  const personalLink = $<HTMLAnchorElement>('a', personal)!;
+  personalLink.hidden = Boolean(state?.pairedTerminal);
+  personalLink.href = state?.memberBadge ? '/warehouse/?mine=lab' : '/warehouse/?mine=1';
+  $('p', personal)!.textContent = state?.pairedTerminal
+    ? '请用自己的手机登录实验室网页，点顶部「个人码」即可查看、保存、作废或换发。'
+    : state?.memberBadge
+    ? '在登记机上扫码即可登记。你可以自行保存、打印、作废或换发个人码。'
+    : '此码只用于这台电脑的共享登记。你可以自行保存、打印、作废或换发。';
   $('[data-open-warehouse-sync]')!.hidden = !mode;
   if (mode) ensureWarehouseSyncModal();
   else if (warehouseSyncModal?.classList.contains('open')) closeModals();
@@ -6092,13 +6110,18 @@ function openSettings(preferredPanel: 'default' | 'account' | 'restore' | 'data'
   const accountAvatar = $('[data-settings-account-avatar]');
   if (accountName) accountName.textContent = state.user.name;
   const usesFineAccount = state.user.accountManagedBy === 'fine';
+  const managedMember = Boolean(state.pairedTerminal && !state.localMaintenance);
   if (accountMeta) accountMeta.textContent = `${usesFineAccount ? 'OKK 账号' : state.user.username} · ${roleLabel(state.user)}`;
   if (accountAvatar) accountAvatar.textContent = initial(state.user.name);
   $('[data-team-account-description]')?.toggleAttribute('hidden', usesFineAccount);
   $('[data-fine-account-description]')?.toggleAttribute('hidden', !usesFineAccount);
   $('[data-fine-account-action]')?.toggleAttribute('hidden', !usesFineAccount);
-  $('[data-profile-form]')?.toggleAttribute('hidden', usesFineAccount);
-  $('[data-password-form]')?.toggleAttribute('hidden', usesFineAccount);
+  $('[data-profile-form]')?.toggleAttribute('hidden', usesFineAccount || managedMember);
+  $('[data-password-form]')?.toggleAttribute('hidden', usesFineAccount || managedMember);
+  const description = $('[data-team-account-description]');
+  if (description) description.textContent = managedMember
+    ? '资料和密码在实验室工作台统一管理。改密后请联网登录一次。'
+    : '你可以更新显示信息。修改密码后，其他设备需要重新登录。';
   const profileName = $<HTMLInputElement>('#profile-name');
   const profileGroup = $<HTMLSelectElement>('#profile-group');
   const profileGroupField = $('[data-profile-group-field]');

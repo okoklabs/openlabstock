@@ -182,7 +182,7 @@ test('清单、所有者、设备或授权有效期不匹配时拒绝写入，�
   await assert.rejects(commit({}, changed), { statusCode: 403 });
   changed.transactions[0].role = 'admin';
   await assert.rejects(commit({}, changed), { statusCode: 400 });
-  await assert.rejects(commit({ backupDir: to.db.databasePath }), /EEXIST|ENOTDIR/);
+  await assert.rejects(commit({ backupDir: to.db.databasePath }), { statusCode: 503, message: /备份文件夹/ });
   assert.deepEqual(to.state(), [7, 1]);
   assert.equal((await to.backups()).length, 0);
   let checks = 0;
@@ -231,7 +231,7 @@ test('备份与提交间插队的服务器出库不会被旧试算覆盖', async
 test('本机所有者和备份不可跳过，回执丢失后同一份清单不会重复写入', async t => {
   const { from, to, grant, transmit, commit } = await setup(t);
   await assert.rejects(transmit({ authorize: () => from.member.id }), { statusCode: 403 });
-  await assert.rejects(transmit({ backupDir: from.db.databasePath }), /EEXIST|ENOTDIR/);
+  await assert.rejects(transmit({ backupDir: from.db.databasePath }), { statusCode: 503, message: /备份文件夹/ });
   assert.deepEqual(to.state(), [7, 1]);
   assert.equal((await to.backups()).length, 0);
   await assert.rejects(transmit({ send: async input => {

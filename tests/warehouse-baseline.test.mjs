@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -232,6 +232,7 @@ for (const changed of [false, true]) test(`reconnect supersedes a queued pull (c
   const writes = [];
   const write = { warehouseSync: {
     applyBaseline: (update) => { writes.push(update.revision); return true; },
+    saveBadgeDirectory: directory => writes.push(directory),
     saveCapabilities: ({ reviewVersion, inventoryUnitSync }) => writes.push(reviewVersion, inventoryUnitSync),
     markSyncSuccess: () => writes.push('success'),
   } };
@@ -258,8 +259,22 @@ for (const changed of [false, true]) test(`reconnect supersedes a queued pull (c
   assert.deepEqual(writes, []);
   assert.equal(worker.snapshot().connection, 'checking');
   await worker.tick(view, config);
-  assert.deepEqual(writes, [initial.revision, 2, true, 'success']);
+  assert.deepEqual(writes, [initial.revision, {}, 2, true, 'success']);
   assert.equal(worker.snapshot().connection, 'online');
+});
+
+test('a duplicate member or a raw badge in the directory cannot authorize the terminal', async t => {
+  const config = { ...pairing(), mode: 'terminal', destination: 'http://127.0.0.1/' };
+  const base = warehouseBaselineEnvelope(pairing(), new URLSearchParams(), '', sample());
+  const view = { warehouseSync: {
+    lastOperation: () => '', baselineRevision: () => '', needsMemberDirectoryRefresh: () => true,
+  } };
+  const member = '0c98a059-e5bd-4831-bd70-e0c75a602e56';
+  let directory;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...base, memberBadges: directory }));
+  for (directory of [null, [], { ['OLS2' + 'A'.repeat(32)]: member }, { ['a'.repeat(64)]: member, ['b'.repeat(64)]: member }]) {
+    assert.equal(await pullWarehouseBaseline(view, config, () => assert.fail('invalid badge directory was applied')), 'attention');
+  }
 });
 
 test('inventory-unit support is explicit even when the snapshot has not changed', async (t) => {
@@ -338,6 +353,41 @@ test('a blocked terminal applies member revocation without overwriting stock, th
   assert.equal(await pull(), 'online');
   assert.equal(quantity(), 2);
   assert.equal(view.warehouseSync.directoryRevision(), '');
+});
+
+test('restoring the terminal database alone cannot revive an old badge after revocation', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'ols-terminal-badges-'));
+  const storage = await openStorage({ dataDir, createDefaultStore: () => makeStore(false), normalizeStore: s => s });
+  const db = new DatabaseSync(path.join(dataDir, 'labstock.sqlite'));
+  t.after(async () => {
+    db.close();
+    storage.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const { withStorageMutation } = createSqliteMutations(() => storage);
+  const save = directory => withStorageMutation(write => write.warehouseSync.saveBadgeDirectory(directory));
+  const restart = () => withStorageMutation(write => write.warehouseSync.checkBadgeDirectory());
+  const marker = path.join(dataDir, 'warehouse-badges.sha256');
+  const hash = 'a'.repeat(64);
+  const owner = () => storage.readView.warehouseSync.badgeMember(hash);
+  const directory = { [hash]: 'member-1' };
+  await save(directory);
+  await restart();
+  assert.equal(owner(), 'member-1');
+  const stamp = await readFile(marker, 'utf8');
+  assert.match(stamp, /^[a-f0-9]{64}$/);
+  assert.notEqual(stamp, hash);
+  await save({});
+  db.prepare('UPDATE metadata SET value=? WHERE key=?').run(JSON.stringify(directory), 'warehouse_badge_directory');
+  await restart();
+  assert.equal(owner(), undefined);
+  await save(directory);
+  await rm(marker);
+  await restart();
+  assert.equal(owner(), undefined);
+  await save(directory);
+  await restart();
+  assert.equal(owner(), 'member-1');
 });
 
 test('receiver restart uses a matching checkpoint only, falling back on missing or corrupt data', async t => {

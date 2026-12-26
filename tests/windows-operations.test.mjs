@@ -34,8 +34,13 @@ test('Windows installer runs per-user and keeps inventory data outside the unins
   assert.match(script, /RequestExecutionLevel user/);
   assert.match(script, /InstallDir "\$LOCALAPPDATA\\Programs\\OpenLabStock"/);
   assert.match(script, /File \/r "\$\{PayloadDir\}\\\*"/);
-  assert.match(script, /GetTempFileName \$ExistingUninstallerCopy[\s\S]*CopyFiles \/SILENT "\$ExistingUninstaller" "\$ExistingUninstallerCopy"[\s\S]*ExecWait '\"\$ExistingUninstallerCopy\" \/S _\?=\$INSTDIR'/);
-  assert.match(script, /Call un\.StopCurrentInstall[\s\S]*RMDir \/r "\$INSTDIR"/);
+  assert.doesNotMatch(script, /ExistingUninstaller|RMDir\s+\/r\b/i);
+  assert.match(script, /Function ReplaceExistingInstall[\s\S]*Call StopCurrentInstall/);
+  assert.match(script, /Call un\.StopCurrentInstall[\s\S]*!include "\$\{RemoveList\}"[\s\S]*RMDir "\$INSTDIR"/);
+  assert.equal(script.match(/!insertmacro GuardInstallPaths/g).length, 2);
+  const build = readFileSync(path.join(installerDirectory, 'build.ps1'), 'utf8');
+  assert.match(build, /Get-ChildItem -LiteralPath \$payload.FullName -Force -Recurse/);
+  assert.match(build, /'RMDir'\s*\}\s*else\s*\{\s*'Delete'/);
   assert.match(script, /stop_failed:\s+SetErrorLevel 1\s+MessageBox [^\n]+\/SD IDOK\s+Abort/);
   assert.doesNotMatch(script, /RMDir \/r "\$LOCALAPPDATA/);
   assert.match(script, /WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenLabStock"/);
@@ -60,6 +65,8 @@ test('Windows Setup EXE smoke covers install, upgrade, restart and preserved dat
   assert.match(smoke, /Start-OpenLabStock/);
   assert.match(smoke, /\[string\]\$PreviousInstaller/);
   assert.match(smoke, /cross-version upgrade/);
+  assert.match(smoke, /Assert-Uninstalled -KeepUserFiles\s+Assert-UserFiles/);
+  assert.match(smoke, /refuse fresh installation in a folder containing user files/);
   assert.match(smoke, /service version/);
   assert.match(smoke, /Stop-OpenLabStock/);
   assert.match(smoke, /uninstall removed local data or backups/i);

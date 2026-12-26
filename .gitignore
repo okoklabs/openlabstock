@@ -13,6 +13,8 @@ backups/
 *.sqlite-shm
 *.sqlite-wal
 warehouse-badge.key
+warehouse-badges.sha256
+warehouse-badges.sha256.tmp
 *.tar.gz
 *.manifest.txt
 *.log

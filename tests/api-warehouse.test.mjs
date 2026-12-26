@@ -13,6 +13,7 @@ import { checkWarehouseConnection, readWarehousePairingCode } from '../src/serve
 import { fetchForTest, request, login, startServer, stopServer } from './api-server.mjs';
 import { makeStore } from './contracts/warehouse-store.mjs';
 import { warehouseBalanceContract } from './contracts/warehouse-balance.mjs';
+import { withTerminal } from './contracts/warehouse-terminal.mjs';
 
 // These scenarios own their servers, ports and databases. Keep shared-fixture tests in api.test.mjs.
 async function scopedLab(t, { withHistory = false } = {}) {
@@ -53,7 +54,7 @@ async function scopedLab(t, { withHistory = false } = {}) {
     owner = await login('owner', password, origin);
     return owner;
   };
-  return { dir, origin, seed, groupId, item, owner, member, settings, pair, warehouses, restart };
+  return { dir, origin, seed, groupId, item, owner, member, settings, pair, warehouses, restart, password };
 }
 
 test('分仓流水：分页、本人筛选与完整导出一致，旧流水保持未分仓', async t => {
@@ -196,7 +197,7 @@ test('分仓接收端：所有者配对、重复补传、重启与停用只影�
 });
 
 async function allocatedLab(t) {
-  const { origin, owner, member, item, settings, warehouses, seed } = await scopedLab(t);
+  const { origin, owner, member, item, settings, warehouses, seed, password } = await scopedLab(t);
   const preview = await settings({ action: 'preview-allocation', warehouses });
   assert.equal((await settings({ action: 'confirm-allocation', warehouses, confirmation: preview.payload.digest })).response.status, 200);
   const site = async warehouseId => {
@@ -211,7 +212,12 @@ async function allocatedLab(t) {
     };
   };
   return {
-    a: 'a', b: 'b', item, site, member: seed.users[1],
+    a: 'a', b: 'b', item, site, member: seed.users[1], memberPassword: password,
+    async myBadge(action, revision) {
+      const result = await request('/api/member-badge', { origin, session: member, method: 'POST', body: { action, revision } });
+      assert.equal(result.response.status, 200);
+      return result.payload;
+    },
     async transfer(fromId, toId, quantity, id) {
       const result = await request('/api/warehouse-transfers', { origin, session: owner, method: 'POST',
         requestHeaders: { 'x-request-id': id }, body: { materialId: item, fromId, toId, quantity } });
@@ -235,6 +241,36 @@ async function allocatedLab(t) {
 }
 
 warehouseBalanceContract(test, allocatedLab);
+
+test('同一成员跨两仓用一张码，一台断网时换发，重连后两台都只认新码', { timeout: 60000 }, async t => {
+  const { site, a, b, member, myBadge } = await allocatedLab(t);
+  const original = await myBadge('view');
+  const first = await site(a);
+  const second = await site(b);
+  const scan = (desk, badge, status = 200) => desk.request('/api/warehouse/identify', { code: badge.code }, '', status);
+  const refresh = async desk => {
+    await desk.request('/api/warehouse-sync/settings', { action: 'test' });
+    await desk.until('updated directory', async () => (await desk.status()).connection === 'online');
+  };
+  await withTerminal(first, one => withTerminal(second, async two => {
+    for (const desk of [one, two]) assert.equal((await scan(desk, original)).name, member.name);
+    two.link.offline = true;
+    await two.restart();
+    const next = await myBadge('replace', original.revision);
+    await refresh(one);
+    await scan(one, original, 401);
+    assert.equal((await scan(one, next)).name, member.name);
+    assert.equal((await scan(two, original)).name, member.name);
+    await scan(two, next, 401);
+    two.link.offline = false;
+    await refresh(two);
+    await scan(two, original, 401);
+    assert.equal((await scan(two, next)).name, member.name);
+    await myBadge('revoke', next.revision);
+    await Promise.all([one, two].map(refresh));
+    for (const desk of [one, two]) await scan(desk, next, 401);
+  }));
+});
 
 test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核保留原单', async () => {
   const children = [];
@@ -296,6 +332,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     let legacyReceiver = true;
     let unitSupport = true;
     let pauseUploads = true;
+    let firstLogin = true;
     const failuresAt = [0, 0, 21];
     let holdBaseline;
     const pulls = [];
@@ -304,6 +341,15 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     const transmittedReviews = [];
     relay = createHttpServer(async (incoming, outgoing) => {
       try {
+        if (incoming.url === '/api/warehouse-sync/member-login') {
+          if (pauseUploads && !firstLogin) return outgoing.destroy();
+          firstLogin = false;
+          const chunks = [];
+          for await (const chunk of incoming) chunks.push(chunk);
+          const result = await fetchForTest(receiverA + incoming.url, { method: 'POST', body: Buffer.concat(chunks),
+            headers: { 'Content-Type': 'application/json', Authorization: incoming.headers.authorization } });
+          return outgoing.writeHead(result.status, { 'Content-Type': 'application/json' }).end(await result.text());
+        }
         const upload = incoming.method === 'POST';
         if (upload ? pauseUploads : !allowBaseline && (!allowProbe || incoming.url.includes('accounts=1'))) return outgoing.writeHead(503).end();
         if (upload && failuresAt[0] === delivered.length) {
@@ -349,6 +395,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     const b = scope('b');
     const terminalEnv = (settings, origin) => ({ ...settings, WAREHOUSE_TERMINAL: '1', WAREHOUSE_SYNC_MODE: 'terminal', WAREHOUSE_SYNC_URL: origin });
     const receiverEnv = (settings) => ({ ...settings, WAREHOUSE_SYNC_MODE: 'receiver' });
+    await launch(receiverA, seeded[0], receiverEnv(a));
     const firstTerminal = await launch(terminalA, seeded[2], terminalEnv(a, relayOrigin));
     await launch(terminalB, seeded[3], { ...terminalEnv(b, receiverB), WAREHOUSE_TERMINAL: '0' });
     const ownerA = await login('admin', 'admin123', terminalA);
@@ -426,7 +473,6 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     await stopServer(offlineTerminal);
 
     await launch(receiverB, seeded[1], receiverEnv(b));
-    await launch(receiverA, seeded[0], receiverEnv(a));
     await launch(terminalA, seeded[2], terminalEnv(a, relayOrigin));
     assert.equal((await status(terminalA, ownerA)).pending, queued);
     pauseUploads = false;

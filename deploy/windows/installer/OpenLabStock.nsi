@@ -7,7 +7,7 @@ SetDatablockOptimize on
 ShowInstDetails hide
 ShowUninstDetails hide
 SetDateSave on
-SetOverwrite ifnewer
+SetOverwrite on
 
 !include "MUI2.nsh"
 !ifndef ReleaseTag
@@ -41,7 +41,7 @@ LicenseData "${PayloadDir}\app\LICENSE"
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 OpenLabStock"
-!define MUI_WELCOMEPAGE_TEXT "本程序将为当前 Windows 用户安装离线库存工作台。$\r$\n$\r$\n首次安装无需配置数据库。程序和账本分开保存，卸载程序会保留账本及备份。$\r$\n$\r$\n如果正在升级或从便携版切换，请先在「系统设置 → 数据管理」下载备份，再关闭正在运行的旧版。"
+!define MUI_WELCOMEPAGE_TEXT "程序与账本分开保存。卸载后仍会保留账本和备份。$\r$\n$\r$\n升级或从便携版切换前，请在「系统设置 → 数据管理」下载备份，关闭旧版。$\r$\n$\r$\n已配对的登记机请先升级库存服务器。升级后使用实验室账号和网页个人码，原登记密码和本机旧码将停用。"
 !define MUI_FINISHPAGE_TITLE "OpenLabStock 已安装"
 !define MUI_FINISHPAGE_TEXT "从开始菜单打开 OpenLabStock，工作台会在浏览器中启动。$\r$\n$\r$\n首次使用请设置本机所有者密码。升级后，请先核对实验室名称和库存，再继续登记。"
 !define MUI_FINISHPAGE_RUN
@@ -50,6 +50,7 @@ LicenseData "${PayloadDir}\app\LICENSE"
 !define MUI_FINISHPAGE_RUN_FUNCTION StartOpenLabStock
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${PayloadDir}\app\LICENSE"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "首次安装请选择空文件夹。升级时请保留原安装位置。请将个人文件和备份放在程序文件夹之外。"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -58,8 +59,6 @@ LicenseData "${PayloadDir}\app\LICENSE"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-Var ExistingUninstaller
-Var ExistingUninstallerCopy
 Var StopScript
 Var PowerShell
 Var StopResult
@@ -67,32 +66,76 @@ Var StopResult
 Function .onInit
   SetShellVarContext current
   ReadRegStr $0 HKCU "Software\OpenLabStock" "InstallDir"
-  StrCmp $0 "" +2
+  StrCmp $0 "" fresh
   StrCpy $INSTDIR $0
+  Return
+  fresh:
+    ; An earlier installation may have left documents or outdated assets.
+    ; Offer a free default location without changing an explicit /D choice.
+    StrCmp $INSTDIR "$LOCALAPPDATA\Programs\OpenLabStock" 0 ready
+    StrCpy $1 1
+  find_folder:
+    IfFileExists "$INSTDIR\*.*" 0 ready
+    IntOp $1 $1 + 1
+    StrCpy $INSTDIR "$LOCALAPPDATA\Programs\OpenLabStock-$1"
+    Goto find_folder
+  ready:
 FunctionEnd
 
-Function ReplaceExistingInstall
-  ; The welcome/directory pages must not alter a working installation on cancel.
-  StrCpy $ExistingUninstaller "$INSTDIR\Uninstall.exe"
-  IfFileExists "$ExistingUninstaller" 0 fresh_install
-  IfFileExists "$INSTDIR\launcher.mjs" 0 replacement_failed
-  IfFileExists "$INSTDIR\runtime\node.exe" 0 replacement_failed
-  IfFileExists "$INSTDIR\app\package.json" 0 replacement_failed
-  ; Run the uninstaller from outside $INSTDIR so it can remove its own folder
-  ; without leaving setup blocked on the install directory as its working path.
-  GetTempFileName $ExistingUninstallerCopy
-  Delete "$ExistingUninstallerCopy"
-  CopyFiles /SILENT "$ExistingUninstaller" "$ExistingUninstallerCopy"
-  IfErrors replacement_failed
-  ExecWait '"$ExistingUninstallerCopy" /S _?=$INSTDIR' $StopResult
-  Delete "$ExistingUninstallerCopy"
-  IntCmp $StopResult 0 0 replacement_failed replacement_failed
-  IfFileExists "$ExistingUninstaller" replacement_failed fresh_install
-  replacement_failed:
+; Never follow a directory junction or symbolic link in a packaged path.
+!macro CheckInstallPath Target
+  StrCpy $0 "${Target}"
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1'
+  IntCmp $1 -1 +3
+  IntOp $1 $1 & 0x400
+  IntCmp $1 0 +1 unsafe_path unsafe_path
+!macroend
+
+!macro GuardInstallPaths
+  !insertmacro CheckInstallPath "$INSTDIR"
+  !insertmacro CheckInstallPath "$INSTDIR\Uninstall.exe"
+  !include "${GuardList}"
+  Goto paths_checked
+  unsafe_path:
     SetErrorLevel 1
-    MessageBox MB_ICONSTOP|MB_OK "暂时无法升级。请从开始菜单运行 Stop OpenLabStock，关闭旧版后重新安装。" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "安装路径包含链接。为保护其他目录，操作已停止。请检查程序文件夹。" /SD IDOK
     Abort
-  fresh_install:
+  paths_checked:
+!macroend
+
+Function ReplaceExistingInstall
+  !insertmacro GuardInstallPaths
+  ; Only a registered installation may be updated in a non-empty folder.
+  FindFirst $0 $1 "$INSTDIR\*"
+  check_entry:
+    StrCmp $1 "" empty
+    StrCmp $1 "." next_entry
+    StrCmp $1 ".." next_entry
+    FindClose $0
+    Goto existing
+  next_entry:
+    FindNext $0 $1
+    Goto check_entry
+  empty:
+    FindClose $0
+    ClearErrors
+    Return
+  existing:
+    ReadRegStr $0 HKCU "Software\OpenLabStock" "InstallDir"
+    StrCmp $0 "$INSTDIR" 0 occupied
+    IfFileExists "$INSTDIR\Uninstall.exe" 0 occupied
+    IfFileExists "$INSTDIR\launcher.mjs" 0 occupied
+    IfFileExists "$INSTDIR\runtime\node.exe" 0 occupied
+    IfFileExists "$INSTDIR\app\package.json" 0 occupied
+    IfFileExists "$INSTDIR\Stop OpenLabStock.ps1" 0 occupied
+    ; Older uninstallers recursively erase the whole folder. Stop the service
+    ; instead, then overwrite only the files shipped in this build.
+    Call StopCurrentInstall
+    Return
+  occupied:
+    SetErrorLevel 1
+    MessageBox MB_ICONSTOP|MB_OK "这个文件夹已有其他文件。请选择空文件夹，或选择原来安装 OpenLabStock 的文件夹。" /SD IDOK
+    Abort
 FunctionEnd
 
 Function StartOpenLabStock
@@ -133,6 +176,13 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  ReadRegStr $0 HKCU "Software\OpenLabStock" "InstallDir"
+  StrCmp $0 "$INSTDIR" registered
+    SetErrorLevel 1
+    MessageBox MB_ICONSTOP|MB_OK "此文件夹与当前安装位置不符。请从 Windows 设置中卸载 OpenLabStock。" /SD IDOK
+    Abort
+  registered:
+  !insertmacro GuardInstallPaths
   Call un.StopCurrentInstall
   Delete "$DESKTOP\OpenLabStock.lnk"
   Delete "$SMPROGRAMS\OpenLabStock\OpenLabStock.lnk"
@@ -142,11 +192,14 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\OpenLabStock"
   DeleteRegKey HKCU "Software\OpenLabStock"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock"
-  RMDir /r "$INSTDIR"
+  !include "${RemoveList}"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
   ; Never remove $LOCALAPPDATA\OpenLabStock\Warehouse: it contains user data.
 SectionEnd
 
-Function un.StopCurrentInstall
+!macro StopInstalledService Prefix
+Function ${Prefix}StopCurrentInstall
   StrCpy $StopScript "$INSTDIR\Stop OpenLabStock.ps1"
   IfFileExists "$StopScript" 0 done
   StrCpy $PowerShell "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
@@ -156,7 +209,10 @@ Function un.StopCurrentInstall
   IntCmp $StopResult 0 done
   stop_failed:
     SetErrorLevel 1
-    MessageBox MB_ICONSTOP|MB_OK "工作台仍在运行，已取消卸载。请先从开始菜单运行 Stop OpenLabStock。" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "工作台仍在运行，操作已停止。请先从开始菜单运行 Stop OpenLabStock。" /SD IDOK
     Abort
   done:
 FunctionEnd
+!macroend
+!insertmacro StopInstalledService ""
+!insertmacro StopInstalledService "un."
