@@ -860,7 +860,9 @@ async function identify(payload: { code: string } | { username: FormDataEntryVal
     if ('code' in payload) {
       message('未识别到成员。请重扫个人码或刷已绑定的卡，也可改用账号密码。', true);
     } else {
-      message('账号或密码不正确。请重新输入，或点「忘记密码？」查看重置方法。', true);
+      message(element('local-login-help').hidden
+        ? '账号或密码不正确。请重新输入，或点「忘记密码？」查看重置方法。'
+        : '请核对个人账号和登记机密码，也可以刷卡或扫个人码。', true);
       form('login-form').querySelector<HTMLInputElement>('[name="username"]')!.focus();
     }
     return;
@@ -1705,7 +1707,9 @@ void run(async () => {
   const status = await initialStatus();
   displaySync(status.sync);
   if (status.sync.enabled) {
-    element('manual-login').querySelector('summary')!.textContent = '使用本机账号密码';
+    element('manual-login').querySelector('summary')!.textContent = '用个人账号登记';
+    element('account-label').textContent = '个人账号';
+    element('password-label').textContent = '登记机密码';
     element('local-login-help').hidden = false;
     form('login-form').querySelector('input[name="password"]')!.setAttribute('aria-describedby', 'local-login-help');
   }

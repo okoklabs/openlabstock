@@ -48,10 +48,18 @@ async function main(args) {
         throw new Error('备份与清单不一致，请使用同一批次的原始文件。');
       }
     }
-    const result = validateBackupDatabase(file, { clearSessions: true, allowWarehouseBinding: false });
-    if (validateBackupDatabase(file, { allowWarehouseBinding: false }).transactions !== result.transactions) {
+    // A check never starts a server or publishes a database. Bound ledgers still
+    // need coordinated recovery, even when the isolated copy passes every check.
+    const allowWarehouseBinding = mode === '--check';
+    const result = validateBackupDatabase(file, { clearSessions: true, allowWarehouseBinding });
+    if (validateBackupDatabase(file, { allowWarehouseBinding }).transactions !== result.transactions) {
       throw new Error('复核失败，请另选备份。');
     }
+    if (expected && !target) {
+      console.log(JSON.stringify({ warehouseRecovery: result.warehouseRecovery }));
+      return;
+    }
+    if (result.warehouseRecovery) console.log('仅检查了备份副本。恢复前需核对仓库配对、待上传记录和服务器回执。');
     console.log(manifest ? '备份清单与 SHA-256 一致。' : '无配套清单，仅验证数据库结构、完整性及所有者。');
     console.log(`账号 ${result.users} 个，耗材 ${result.materials} 种，流水 ${result.transactions} 笔，结构版本 ${result.schemaVersion}。`);
     if (!target) return;

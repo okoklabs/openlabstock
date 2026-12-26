@@ -45,8 +45,9 @@ export function validateBackupDatabase(databasePath, { clearSessions = false, al
 
     const initialized = database.prepare("SELECT value FROM metadata WHERE key = 'initialized'").get()?.value;
     if (!initialized) throw new Error('数据库缺少初始化标记');
-    validateWarehouseBackup(database, { allowWarehouseBinding });
-    if (!allowWarehouseBinding && database.prepare("SELECT 1 FROM metadata WHERE key IN ('warehouse_sync_binding', 'warehouse_sync_settings', 'warehouse_pending_merge') LIMIT 1").get()) {
+    const warehouseRecovery = validateWarehouseBackup(database, { allowWarehouseBinding }) ||
+      Boolean(database.prepare("SELECT 1 FROM metadata WHERE key IN ('warehouse_sync_binding', 'warehouse_sync_settings', 'warehouse_pending_merge') LIMIT 1").get());
+    if (!allowWarehouseBinding && warehouseRecovery) {
       throw new Error('这份备份绑定了仓库同步，不能在线恢复。请保留原数据库并按试点恢复流程处理。');
     }
     const schemaVersion = Number(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value);
@@ -103,7 +104,7 @@ export function validateBackupDatabase(databasePath, { clearSessions = false, al
       database.exec('PRAGMA journal_mode = DELETE;');
       database.prepare('DELETE FROM sessions').run();
     }
-    return { schemaVersion, users, materials, transactions, ownerUserId };
+    return { schemaVersion, users, materials, transactions, ownerUserId, warehouseRecovery };
   } finally {
     database.close();
   }

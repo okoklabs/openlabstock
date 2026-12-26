@@ -10,6 +10,7 @@ export type ProtectionStatus = {
   checkedAt?: string;
   running?: boolean;
   canRetry?: boolean;
+  warehouseRecovery?: boolean;
 };
 
 const faults: Record<string, [string, string]> = {
@@ -20,7 +21,7 @@ const faults: Record<string, [string, string]> = {
   settings: ['副本设置不可用', '请检查设置文件，重新选择受控目录。'],
   owner: ['账本所有者已变更', '请由新所有者重新指定副本位置。'],
   integrity: ['副本校验失败', '保留故障副本，更换可靠的存储位置后重新备份。'],
-  verify: ['恢复验证失败', '请检查文件和清单是否匹配、临时目录是否可写。不要覆盖原库。'],
+  verify: ['还不能确认这份备份能否恢复', '检查没有改动当前账本。请保留原备份，点击「立即备份」再试。'],
   stale: ['备份或验证已过期', '请检查自动任务是否停运，重新备份并验证。'],
   unchecked: ['尚未验证当前备份', '请等待自动检查，或由所有者手动触发验证。'],
   missing: ['暂无可用的自动备份', '首次备份前建议先完成账本设置。'],
@@ -50,7 +51,8 @@ export function presentProtection(report: ProtectionStatus | null, team: boolean
     : report?.kind === 'manual' ? '备份计划由服务器管理员管理。'
     : '应用运行时每天自动备份，' + device + '保留 14 天。';
   let status = hosted ? '平台已自动备份' : '数据已自动备份';
-  let advice = '';
+  let advice = verified && report?.warehouseRecovery
+    ? '备份副本已成功打开。恢复前还要核对待上传的登记和服务器记录。' : '';
   let result = '已通过';
   let attention = false;
   if (running) {
@@ -73,13 +75,15 @@ export function presentProtection(report: ProtectionStatus | null, team: boolean
     } else {
       attention = true;
       [status, advice] = faults[issue] ?? faults.report;
-      if (issue === 'verify') result = '未通过';
+      if (issue === 'verify') result = '待重新检查';
       if (issue === 'stale') result = '记录已过期';
       if (hosted) {
         status = issue === 'report' ? '暂时无法获取平台备份状态' : '平台备份需要复核';
         advice = '请先刷新状态。如仍未恢复，请联系平台支持并提供最近备份时间。';
-      } else if (!owner) {
+      } else if (!owner || (issue === 'verify' && !report?.canRetry)) {
         advice = '请通知账本所有者检查备份，然后刷新状态。';
+      } else if (issue === 'verify') {
+        advice += '如果仍有提示，请检查' + device + '剩余空间，或联系维护人员。';
       } else if (issue === 'drive' || issue === 'copy') {
         status = '副本暂未保存';
         advice = (report?.snapshotAt ? device + '备份已保留。' : '') + '请接回原磁盘或恢复网络连接，再重试。';

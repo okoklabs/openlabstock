@@ -42,10 +42,10 @@ import '../styles/warehouse.css';
         <div id="badge-camera-slot"></div>
         <details id="manual-login">
           <summary>使用账号密码</summary>
-          <p class="hint" id="local-login-help" hidden>这里使用登记机的本机密码，不是服务器登录密码。未设置？请联系管理员，或刷已绑定的卡、扫本机个人码。</p>
+          <p class="hint" id="local-login-help" hidden>登记机密码由管理员单独设置，和网页登录密码分开。没有登记机密码时，请刷卡或扫个人码。</p>
           <form id="login-form" class="login-form">
-            <label class="input-label">账号<input name="username" maxlength="120" autocomplete="username" required /></label>
-            <label class="input-label">密码<input name="password" type="password" maxlength="128" autocomplete="off" required /></label>
+            <label class="input-label"><span id="account-label">账号</span><input name="username" maxlength="120" autocomplete="username" required /></label>
+            <label class="input-label"><span id="password-label">密码</span><input name="password" type="password" maxlength="128" autocomplete="off" required /></label>
             <button type="submit" class="primary">开始登记</button>
           </form>
         </details>

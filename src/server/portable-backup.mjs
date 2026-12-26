@@ -53,6 +53,7 @@ export function createPortableBackup({ dataDir, backupDir, enqueueMutation, canR
       location: owner && location ? location : ({ local: '本机备份目录', offsite: '指定异地挂载目录', folder: '其他目录' })[kind],
       snapshotAt: latest.status === 'ok' ? latest.createdAt : null, copyAt: target?.latest,
       verifiedAt: saved.verifiedAt, verifiedSnapshotAt: saved.verifiedSnapshotAt, issue: problem,
+      warehouseRecovery: current && saved.warehouseRecovery === true,
     };
   }
 
@@ -73,10 +74,12 @@ export function createPortableBackup({ dataDir, backupDir, enqueueMutation, canR
     const temp = receipt + '.' + randomUUID();
     try {
       // --check restores an independent copy, clears sessions and opens it again.
-      await run(process.execPath, [restore, file, '--check'], {
+      const { stdout } = await run(process.execPath, [restore, file, '--check'], {
         windowsHide: true, env: { TEMP: tmpdir(), TMPDIR: tmpdir(), OPENLABSTOCK_EXPECTED_BACKUP_SHA256: snapshot.sha256 },
       });
-      await writeFile(temp, JSON.stringify({ location, sha256: snapshot.sha256,
+      const { warehouseRecovery } = JSON.parse(stdout);
+      if (typeof warehouseRecovery !== 'boolean') throw new Error('无法识别备份检查结果');
+      await writeFile(temp, JSON.stringify({ location, sha256: snapshot.sha256, warehouseRecovery,
         verifiedSnapshotAt: snapshot.createdAt, verifiedAt: new Date(now()).toISOString() }),
         { mode: 0o600, flag: 'wx' });
       await rename(temp, receipt);

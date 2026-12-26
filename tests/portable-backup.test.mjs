@@ -4,6 +4,9 @@ import { mkdtemp, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from
 import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { createPortableBackup } from '../src/server/portable-backup.mjs';
 import { makeStore } from './contracts/warehouse-store.mjs';
 import { openStorage } from '../storage.mjs';
@@ -18,6 +21,35 @@ async function fixture(t) {
   db.close();
   return { dataDir, backupDir, enqueueMutation: (task) => task(), canRun: () => true };
 }
+
+test('登记机备份可以在临时副本中检查，不能直接恢复或跳过文件校验', async t => {
+  const options = await fixture(t);
+  const live = path.join(options.dataDir, 'labstock.sqlite');
+  await rm(live);
+  const app = await openStorage({ dataDir: options.dataDir, createDefaultStore: () => makeStore(false), normalizeStore: s => s });
+  app.close();
+  const db = new DatabaseSync(live);
+  db.exec("INSERT INTO metadata VALUES ('warehouse_sync_binding','fixture')");
+  db.close();
+  const service = createPortableBackup(options);
+  t.after(() => service.stop());
+  await service.tick();
+  const report = await service.protection(true);
+  assert.equal(report.issue, '');
+  assert.equal(report.warehouseRecovery, true);
+  assert.ok(report.verifiedAt);
+  assert.equal(report.verifiedSnapshotAt, report.snapshotAt);
+  const file = path.join(report.location, (await readdir(report.location)).find(f => f.endsWith('.sqlite')));
+  const original = await readFile(file);
+  const script = fileURLToPath(new URL('../scripts/restore-backup.mjs', import.meta.url));
+  const restore = (...args) => promisify(execFile)(process.execPath, [script, file, ...args]);
+  assert.match((await restore('--check')).stdout, /待上传记录/);
+  await assert.rejects(restore('--into', path.join(options.dataDir, 'recovered')), /绑定了仓库同步/);
+  assert.deepEqual(await readFile(file), original);
+  assert.ok(!(await readdir(options.dataDir)).includes('recovered'));
+  await writeFile(file, original.subarray(0, 128));
+  await assert.rejects(restore('--check'), /不一致/);
+});
 
 test('a verified replica advances the recovery point only after isolated restore and survives a disconnect', async t => {
   const options = await fixture(t);

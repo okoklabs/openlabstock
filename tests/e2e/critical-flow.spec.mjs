@@ -418,9 +418,9 @@ test('空账本可从故障通知进入数据管理，重试后回到简洁的�
       data: { username: 'warehouse-admin', password }, headers: { Origin: app.url },
     });
     expect(response.ok()).toBe(true);
-    let fault = true;
+    let fault = 'drive';
     await page.route('**/api/admin/maintenance-status?scope=protection', route => fault
-      ? route.fulfill({ json: { kind: 'offsite', issue: 'drive', canRetry: true, location: '测试网络盘' } })
+      ? route.fulfill({ json: { kind: 'offsite', issue: fault, canRetry: true, location: '测试网络盘' } })
       : route.continue());
     await page.goto(app.url);
     await expect(page.locator('[data-first-ledger]')).toBeVisible();
@@ -432,7 +432,12 @@ test('空账本可从故障通知进入数据管理，重试后回到简洁的�
     await expect(page.locator('[data-settings-panel=data]')).toBeVisible();
     await expect(page.locator('[data-protection-advice]')).toContainText('恢复网络连接');
     await expect(page.locator('[data-protection-loss]')).toBeHidden();
-    fault = false;
+    fault = 'verify';
+    await page.locator('[data-protection-refresh]').click();
+    await expect(page.locator('[data-protection-status]')).toHaveText('还不能确认这份备份能否恢复');
+    await expect(page.locator('[data-protection-advice]')).toContainText('没有改动当前账本');
+    await expect(page.locator('[data-protection-run]')).toHaveText('立即备份');
+    fault = '';
     await page.locator('[data-protection-run]').click();
     await expect(page.locator('[data-protection-status]')).toContainText('数据已自动备份');
     await expect(page.locator('[data-protection-result]')).toHaveText('已通过');
@@ -1306,7 +1311,7 @@ test('首次读取登记机状态失败会自动恢复，不重复换人或提�
   await expect(page.locator('#identify')).toBeVisible();
   await expect(page.locator('#notice')).toBeEmpty();
   await expect(page.locator('#sync-indicator')).toHaveText('2 笔待上传');
-  await page.getByText('使用本机账号密码').click();
+  await page.getByText('用个人账号登记').click();
   await expect(page.locator('#login-form')).toBeVisible();
   expect(writes).toEqual([]);
 });
@@ -1721,9 +1726,9 @@ test('未确认接收端支持时提示分单，仍可登记统一去向', { tag
     sync: { enabled: true, connection: 'online', pending: 0, conflict: 0 },
   } }));
   await page.goto(baseUrl + '/warehouse/');
-  await page.getByText('使用本机账号密码', { exact: true }).click();
-  await page.getByLabel('账号', { exact: true }).fill('student');
-  await page.getByLabel('密码', { exact: true }).fill('demo123');
+  await page.getByText('用个人账号登记', { exact: true }).click();
+  await page.getByLabel('个人账号', { exact: true }).fill('student');
+  await page.getByLabel('登记机密码', { exact: true }).fill('demo123');
   await page.getByRole('button', { name: '开始登记' }).click();
   const field = page.getByLabel('扫码或查找物品');
   for (const item of items) {
@@ -2377,9 +2382,11 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     await expect.poll(status, { timeout: 15_000 }).toMatchObject({ connection: 'unreachable', pending: 0 });
 
     await page.goto(`${terminal.url}/warehouse/`);
-    const manual = page.getByText('使用本机账号密码', { exact: true });
+    const manual = page.getByText('用个人账号登记', { exact: true });
     await manual.click();
-    await expect(page.locator('#local-login-help')).toContainText('不是服务器登录密码');
+    await expect(page.getByLabel('个人账号', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('登记机密码', { exact: true })).toBeVisible();
+    await expect(page.locator('#local-login-help')).toContainText('和网页登录密码分开');
     await manual.click();
     const badge = page.getByLabel('个人码或卡号');
     await badge.fill(card);
