@@ -1,4 +1,4 @@
-import { inventoryTargetFromQrText } from '../../packages/core/src/domain/inventory/qr.mjs';
+import { inventoryTargetFromQrText, materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { addQuantity, reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncParts, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { createQrFrameRetry, loadZxing } from './qr-reader';
@@ -9,8 +9,8 @@ type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'u
 type BaseItem = { id: string; name: string; spec: string; unit: string };
 type Item = BaseItem & ({ kind: 'material'; quantity: number } | { kind: 'unit'; choices: Choice[]; statuses: { id: string; name: string }[] });
 type Line = { item: Item; quantity: number; choice: string; counterparty?: string };
-type Identity = { sessionId: string; name: string; group: string; expiresInMs: number; canExtend: boolean };
-type Member = { id: string; name: string; username: string; cardBound: boolean };
+type Identity = { sessionId: string; receiptScope: string; name: string; group: string; expiresInMs: number; canExtend: boolean };
+type Member = { id: string; name: string; username: string; groupName?: string; cardBound: boolean };
 type BadgeStatus = 'ready' | 'active' | 'legacy' | 'revoked';
 type BadgeResult = { badgeStatus: BadgeStatus; code?: string };
 type Credentials = { name: string; badgeStatus: BadgeStatus; cardBound: boolean };
@@ -67,7 +67,8 @@ let expiry: number | undefined;
 let warningTimer: number | undefined;
 let lastTouch = 0;
 let busy = false;
-let pending: object | null = null;
+type Batch = { requestId: string; type: Direction; counterparty: string | null; note: string; lines: object[] };
+let pending: Batch | null = null;
 const video = element<HTMLVideoElement>('camera-video');
 let cameraControls: { stop: () => void } | null = null;
 let cameraStream: MediaStream | null = null;
@@ -89,6 +90,70 @@ async function api<T>(path: string, body?: object, sessionId = identity?.session
   const payload = await response.json();
   if (!response.ok) throw new RequestError(payload.error ?? '登记服务暂时不可用。', response.status);
   return payload as T;
+}
+
+// Keep only lookup references in this tab. Never reconstruct or resubmit a cart.
+const markerPrefix = 'ols.receipt.';
+const recovered = element('recovered-receipts');
+const receiptStates = {
+  local: '仅保存在本机', pending: '本机已保存，等待同步', applied: '已同步',
+  conflict: '本机已保存，等待管理员核对', voided: '已作废', reduced: '已调减并同步',
+  unknown: '本机已保存，同步状态请到工作台核对',
+};
+type ReceiptSummary = { count: number; direction: Direction | null; occurredAt: string | null; state: keyof typeof receiptStates };
+
+function markSubmission(key: string, keep: boolean) {
+  try {
+    if (keep) sessionStorage.setItem(key, String(Date.now()));
+    else sessionStorage.removeItem(key);
+  } catch { /* Private or full storage must not prevent manual registration. */ }
+}
+
+async function recoverReceipts(member: Identity) {
+  const prefix = markerPrefix + member.receiptScope + '.';
+  const markers: { key: string; age: number }[] = [];
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (!key.startsWith(markerPrefix)) continue;
+      const age = Date.now() - Number(sessionStorage.getItem(key));
+      if (!Number.isFinite(age) || age < 0 || age > 86_400_000) markSubmission(key, false);
+      else if (key.startsWith(prefix) && materialIdPattern.test(key.slice(prefix.length))) markers.push({ key, age });
+    }
+  } catch { return; }
+  if (!markers.length) return;
+  markers.sort((a, b) => a.age - b.age);
+  recovered.textContent = '正在核对上次登记，请勿重复提交。';
+  recovered.scrollIntoView({ block: 'nearest' });
+  const messages = await Promise.all(markers.slice(0, 5).map(async ({ key }) => {
+    const requestId = key.slice(prefix.length);
+    try {
+      const receipt = await api<ReceiptSummary>('receipt?requestId=' + encodeURIComponent(requestId), undefined, member.sessionId);
+      const time = receipt.occurredAt ? new Date(receipt.occurredAt).toLocaleString('zh-CN', { hour12: false }) : '上次';
+      const action = receipt.direction === 'in' ? '入库' : receipt.direction === 'out' ? '出库' : '登记';
+      return { key, text: `${time} · ${receipt.count} 项${action}，${receiptStates[receipt.state]}。` };
+    } catch {
+      return { key, unresolved: true, text: '暂未查到上次登记结果。请到工作台核对流水，避免重复登记。' };
+    }
+  }));
+  if (identity?.sessionId !== member.sessionId) return;
+  recovered.replaceChildren();
+  for (const { key, text, unresolved } of messages) {
+    const line = document.createElement('p');
+    line.textContent = text;
+    recovered.append(line);
+    if (!unresolved) markSubmission(key, false);
+  }
+  if (messages.some(item => item.unresolved)) {
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.textContent = '已核对流水，清除此提示';
+    dismiss.addEventListener('click', () => {
+      for (const item of messages) markSubmission(item.key, false);
+      recovered.replaceChildren();
+      focusScanner(scan);
+    });
+    recovered.append(dismiss);
+  }
 }
 
 let receiptTimer: number | undefined;
@@ -338,6 +403,7 @@ function waitForMember(text = '', error = false) {
   forgetRemoval();
   identity = null;
   clearItemKeys();
+  recovered.replaceChildren();
   window.clearTimeout(expiry);
   clearIdleWarning();
   if (credentialDialog.open) credentialDialog.close('cancel');
@@ -795,6 +861,7 @@ async function identify(payload: { code: string } | { username: FormDataEntryVal
   element('register').hidden = false;
   message();
   focusScanner(scan);
+  void recoverReceipts(next);
 }
 
 function onSubmit(id: string, action: (event: SubmitEvent) => Promise<void>, settled?: () => void) {
@@ -1008,7 +1075,7 @@ form('confirm-form').addEventListener('keydown', (event) => {
   }
 });
 
-function reviewParties(groups: Map<string, Line[]>, batch: object) {
+function reviewParties(groups: Map<string, Line[]>, batch: Batch) {
   const list = element('party-list');
   list.replaceChildren();
   element('party-title').textContent = `核对 ${groups.size} 个${partyName()}`;
@@ -1042,7 +1109,7 @@ partyDialog.addEventListener('close', () => {
 });
 
 onSubmit('confirm-form', async (event) => {
-  if (event.submitter !== confirm) return;
+  if (event.submitter !== confirm || !identity) return;
   stopCamera();
   if (!pending) {
     clearResults();
@@ -1065,7 +1132,7 @@ onSubmit('confirm-form', async (event) => {
     }
     const mixed = groups.size > 1;
     const batch = {
-      requestId: crypto.randomUUID(), type: direction, counterparty: mixed ? null : groups.keys().next().value, note: input('note').value,
+      requestId: crypto.randomUUID(), type: direction, counterparty: mixed ? null : groups.keys().next().value ?? defaultParty, note: input('note').value,
       lines: [...rows.values()].map(({ item, quantity, choice, counterparty }) => {
         const base = { id: item.id, kind: item.kind, quantity, ...(mixed ? { counterparty: counterparty?.trim() ?? defaultParty } : {}) };
         if (item.kind === 'material') return base;
@@ -1083,13 +1150,17 @@ onSubmit('confirm-form', async (event) => {
   return submitBatch(pending);
 });
 
-async function submitBatch(batch: object) {
+async function submitBatch(batch: Batch) {
+  if (!identity) return;
   forgetRemoval();
   pending = batch;
   drawCart();
+  const marker = markerPrefix + identity.receiptScope + '.' + batch.requestId;
+  markSubmission(marker, true);
   try {
     confirm.textContent = '正在提交…';
     const receipt = await api<{ count: number; syncQueued?: boolean }>('register', pending);
+    markSubmission(marker, false);
     const subject = `${receipt.count} 项${direction === 'out' ? '出库' : '入库'}登记`;
     const title = direction === 'out' ? '出库登记成功' : '入库登记成功';
     waitForMember(receipt.syncQueued ? `${subject}${warehouseQueuedReceipt}` : `${subject}已保存在这台电脑。`);
@@ -1097,12 +1168,13 @@ async function submitBatch(batch: object) {
     if (receipt.syncQueued) void refreshSync();
   } catch (error) {
     if (error instanceof RequestError && error.status < 500) {
+      if (error.status !== 401) markSubmission(marker, false);
       pending = null;
       drawCart();
       throw error;
     }
     updateControls();
-    message('还未收到本次提交结果。请点「重试提交」，系统会按原登记编号确认。', true);
+    message('还未收到本次提交结果。请点「重试提交」按原编号确认。若已刷新，请在此标签页重新识别并核对流水。', true);
   }
 }
 
@@ -1245,7 +1317,7 @@ function selectMember(member?: Member) {
   memberSelection.hidden = !member;
   element('member-credentials').hidden = !member;
   element('selected-member-name').textContent = member?.name ?? '';
-  element('selected-member-account').textContent = member ? '账号：' + member.username : '';
+  element('selected-member-account').textContent = member ? ['账号：' + member.username, member.groupName].filter(Boolean).join(' · ') : '';
   updateCardControls();
   if (member) void api<Credentials>('credentials?userId=' + encodeURIComponent(member.id)).then((credentials) => {
     if (selection !== memberSelectionVersion) return;
@@ -1266,7 +1338,7 @@ const memberSearchKey = (text: string) => text.normalize('NFKC').trim().toLowerC
 function renderMemberMatches(open = false) {
   const terms = memberSearchKey(memberSearch.value).split(/\s+/u).filter(Boolean);
   const matches = [...membersById.values()].filter((member) => {
-    const text = memberSearchKey(member.name + ' ' + member.username);
+    const text = memberSearchKey([member.name, member.username, member.groupName].join(' '));
     return terms.every((term) => text.includes(term));
   });
   memberMatches.hidden = !matches.length;
@@ -1274,7 +1346,7 @@ function renderMemberMatches(open = false) {
   element('member-count').textContent = terms.length ? matches.length + ' 位匹配成员' : '浏览 ' + matches.length + ' 位成员';
   const empty = element('member-empty');
   empty.hidden = Boolean(matches.length);
-  empty.textContent = matches.length ? '' : membersById.size ? '没有匹配的成员。试试其他姓名或账号。' : '本机暂无可选成员。';
+  empty.textContent = matches.length ? '' : membersById.size ? '没有匹配的成员。试试其他姓名、账号或课题组。' : '本机暂无可选成员。';
   const items = document.createDocumentFragment();
   for (const member of matches) {
     const li = document.createElement('li');
@@ -1286,6 +1358,11 @@ function renderMemberMatches(open = false) {
     const account = document.createElement('small');
     account.textContent = member.username;
     choice.append(name, account);
+    if (member.groupName) {
+      const group = document.createElement('small');
+      group.textContent = member.groupName;
+      choice.append(group);
+    }
     choice.addEventListener('click', () => {
       selectMember(member);
       renderMemberMatches();

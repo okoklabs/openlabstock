@@ -1993,6 +1993,16 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
         dataVersion: () => readDatabase.prepare('PRAGMA data_version').get().data_version,
       },
       readWarehouseMembers: () => warehouseMembers(readDatabase),
+      readWarehouseReceipt: (userId, requestId) => readDatabase.prepare(`
+        SELECT json_extract(r.result, '$.count') AS count, json_extract(r.result, '$.direction') AS direction,
+          json_extract(r.result, '$.occurredAt') AS occurredAt,
+          CASE WHEN NOT json_extract(r.result, '$.syncQueued') THEN 'local'
+            WHEN o.state = 'applied' AND json_extract(o.result, '$.review.action') = 'void' THEN 'voided'
+            WHEN o.state = 'applied' AND json_extract(o.result, '$.review.action') = 'reduce' THEN 'reduced'
+            ELSE coalesce(o.state, 'unknown') END AS state
+        FROM warehouse_receipts r LEFT JOIN warehouse_sync_outbox o
+          ON o.operation_id = json_extract(r.result, '$.operationId')
+        WHERE r.user_id = ? AND r.request_id = ?`).get(userId, requestId),
       readWarehouseCatalog: (options) => readSnapshot(readDatabase, () => warehouseCatalog(readDatabase, {
         ...options, quantityOnly: readView.warehouseSync.inventoryUnitSync() === false,
       })),

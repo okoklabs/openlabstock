@@ -27,6 +27,8 @@ h1 { font-size: 2rem; line-height: 1.2; }
 h2 { font-size: 1.2rem; line-height: 1.45; }
 p, li { line-height: 1.55; }
 .intro p, .hint { margin-top: .45rem; color: var(--muted); }
+#recovered-receipts:not(:empty) { margin-block: .75rem; padding: .7rem 1rem; border-inline-start: 3px solid var(--accent); background: var(--surface); overflow-wrap: anywhere; }
+#recovered-receipts p { margin: .25rem 0; }
 main:has(#identify[hidden]) .warehouse-purpose { display: none; }
 .notice { margin-block: 1rem; overflow-wrap: anywhere; }
 .notice:empty { margin-block: .9rem; }

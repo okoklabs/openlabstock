@@ -359,6 +359,8 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       const requestHeaders = { 'X-Warehouse-Session': identity.payload.sessionId };
       const submit = (batch) => request('/api/warehouse/register', { origin, session, method: 'POST', body: batch, requestHeaders });
       submit.items = (query) => request('/api/warehouse/items?' + query, { origin, session, requestHeaders });
+      submit.receipt = async ({ requestId }) => (await request('/api/warehouse/receipt?requestId=' + requestId,
+        { origin, session, requestHeaders })).payload.state;
       return submit;
     };
     const batch = (...lines) => ({ requestId: randomUUID(), type: 'out', counterparty: '补传测试', note: '', lines });
@@ -368,6 +370,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await putA(batch(material(first, 1), material(second, second.quantity + 1)))).response.status, 409);
     assert.equal((await putA(firstBatch)).response.status, 201);
     assert.equal((await putA(firstBatch)).response.status, 200);
+    assert.equal(await putA.receipt(firstBatch), 'pending');
     const direct = (origin, session, pathname, body, id = randomUUID()) => request(pathname, {
       origin, session, method: 'POST', body, requestHeaders: { 'X-Request-Id': id },
     });
@@ -479,6 +482,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await putA({ ...mixed, counterparty: 'A303' })).response.status, 409);
     assert.equal((await putA(batch(material(first, 1)))).response.status, 201);
     await poll(() => status(terminalA, ownerA), (value) => value.conflict === 1 && value.pending === 1);
+    assert.equal(await putA.receipt(mixed), 'conflict');
     assert.match((await status(terminalA, ownerA)).blocked.reason, /库存不足/);
     assert.equal(await read(receiverA, centerA, first), first.quantity);
     assert.equal(await read(receiverA, centerA, second), 0);
@@ -497,6 +501,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await retry(ownerA, retryInput)).response.status, 200);
     assert.equal((await retry(ownerA, retryInput)).response.status, 409);
     await poll(() => status(terminalA, ownerA), (value) => value.applied === queued + 2 && !value.conflict && !value.pending);
+    assert.equal(await putA.receipt(mixed), 'applied');
     assert.equal(await read(receiverA, centerA, first), first.quantity - 2);
     assert.equal(await read(receiverA, centerA, second), 1);
     for (const [origin, session] of [[terminalA, ownerA], [receiverA, centerA]]) {
@@ -662,6 +667,9 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     assert.equal((await putA(nextBatch)).response.status, 201);
     await poll(() => status(terminalA, ownerA), (value) => value.blocked?.canVoid && !value.pending && value.applied === queued + 5);
     const voidConflict = (await status(terminalA, ownerA)).blocked;
+    assert.equal(await putA.receipt(firstBatch), 'applied');
+    assert.equal(await putA.receipt(reduceBatch), 'reduced');
+    assert.equal(await putA.receipt(voidBatch), 'conflict');
     const centerBeforeVoid = await movements(receiverA, centerA);
     assert.equal(centerBeforeVoid.filter(record => record.note === nextBatch.note).length, 1);
     dropReviewReceipt = true;
@@ -669,6 +677,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       action: 'void', note: '实物未领用，作废原单' })).response.status, 200);
     await poll(() => status(terminalA, ownerA), (value) => value.voided === 1 && value.applied === queued + 5 && !value.pending);
     assert.equal(droppedReviewReceipts, 2);
+    assert.equal(await putA.receipt(voidBatch), 'voided');
     assert.ok(transmittedReviews.length >= 4);
     assert.ok(transmittedReviews.every((review) => !('localGroup' in review)));
     const knownCenterRecords = new Set(centerBeforeVoid.map((record) => record.id));

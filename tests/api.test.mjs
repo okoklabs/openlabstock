@@ -706,6 +706,9 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     ] };
     const rejected = await call('register', batch);
     assert.equal(rejected.response.status, 409, JSON.stringify(rejected.payload));
+    const receiptPath = 'receipt?requestId=' + batch.requestId;
+    assert.equal((await call(receiptPath)).response.status, 404);
+    assert.equal((await call('receipt?requestId=invalid')).response.status, 400);
     assert.equal((await call(label(`material=${basic.id}`))).payload.items[0].quantity, basic.quantity);
     assert.equal((await call('register', { ...batch, lines: [batch.lines[0], batch.lines[0]] })).response.status, 400);
     batch.lines[1].quantity = 1;
@@ -728,6 +731,14 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     assert.deepEqual(results.map(({ response }) => response.status).sort(), [200, 201]);
     assert.deepEqual(results[0].payload, results[1].payload);
     assert.equal(results[0].payload.transactionIds.length, 3);
+    const summary = (await call(receiptPath)).payload;
+    assert.ok(Number.isFinite(Date.parse(summary.occurredAt)));
+    assert.deepEqual(summary, { count: 3, direction: 'out', state: 'local', occurredAt: summary.occurredAt });
+    assert.equal((await call(receiptPath, undefined, staleSessionId)).response.status, 401);
+    const otherMember = await call('identify', { username: 'admin', password: 'admin123' });
+    assert.equal(otherMember.response.status, 200);
+    assert.equal((await call(receiptPath, undefined, otherMember.payload.sessionId)).response.status, 404);
+    await identify({ code: card });
     assert.equal((await call(label(`unit=${unitId}`))).payload.items[0].choices[0].quantity, 1);
     assert.equal((await call(label(`unit=${otherId}`))).payload.items[0].choices[0].quantity, 1);
     const after = await request('/api/bootstrap', { session: owner, origin });
@@ -737,6 +748,7 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     process = await startServer(origin, warehouseDataDir, { WAREHOUSE_TERMINAL: '1' });
     assert.equal((await call('register', batch)).response.status, 401);
     await identify({ code: card });
+    assert.deepEqual((await call(receiptPath)).payload, summary);
     assert.equal((await call('touch', {})).response.status, 200);
     await identify({ code: issued.payload.code });
     assert.deepEqual((await manage({ action: 'view' }, member)).payload, issued.payload);

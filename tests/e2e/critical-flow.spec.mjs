@@ -1438,6 +1438,95 @@ test('同步详情忽略提交前的慢响应，丢失确认时只查状态不�
   expect(writes).toBe(1);
 });
 
+test('多去向登记丢失响应后刷新只查本人回执，不重发清单', { tag: '@flow-manual' }, async ({ page }) => {
+  const login = async (username, password) => {
+    await page.getByText('使用账号密码', { exact: true }).click();
+    await page.getByLabel('账号', { exact: true }).fill(username);
+    await page.getByLabel('密码', { exact: true }).fill(password);
+    await page.getByRole('button', { name: '开始登记' }).click();
+    await expect(page.locator('#register')).toBeVisible();
+  };
+  const bootstrap = async () => (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  const before = await bootstrap();
+  const materials = before.materials.filter(item => item.trackingMode === 'quantity' && item.quantity > 2).slice(0, 2);
+  expect(materials).toHaveLength(2);
+  await page.goto(baseUrl + '/warehouse/');
+  await login('student', 'demo123');
+  const scan = async item => {
+    const field = page.getByLabel('扫码或查找物品');
+    await field.fill(`${baseUrl}/?material=${item.id}`);
+    await field.press('Enter');
+    await expect(page.locator(`[data-item-id="${item.id}"]`)).toBeVisible();
+  };
+  for (const item of materials) await scan(item);
+  await page.locator('#counterparty').fill('A302');
+  const second = page.locator(`[data-item-id="${materials[1].id}"]`);
+  await second.locator('.change-party').click();
+  await second.locator('.line-party input').fill('B305');
+  await page.locator('#confirm').click();
+  const markers = () => page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('ols.receipt.')));
+  await expect(page.locator('#party-dialog')).toBeVisible();
+  expect(await markers()).toHaveLength(0);
+  await page.route('**/api/warehouse/register', async route => {
+    expect((await route.fetch()).status()).toBe(201);
+    await route.abort();
+  }, { times: 1 });
+  await page.locator('#party-submit').click();
+  await expect(page.locator('#notice')).toContainText('还未收到');
+  const pendingKeys = await markers();
+  expect(pendingKeys).toHaveLength(1);
+  let reads = 0, writes = 0;
+  page.on('request', request => {
+    if (request.url().includes('/api/warehouse/receipt?')) reads++;
+    if (request.url().endsWith('/api/warehouse/register')) writes++;
+  });
+  await page.reload();
+  await login('admin', 'admin123');
+  const recovered = page.locator('#recovered-receipts');
+  await expect(recovered).toBeEmpty();
+  expect(reads).toBe(0);
+  await page.locator('#end-session').click();
+  await login('student', 'demo123');
+  await expect(recovered).toContainText('2 项出库，仅保存在本机');
+  await expect(recovered).toBeInViewport({ ratio: 0.99 });
+  if (page.viewportSize().width >= 960) {
+    await expect(page.locator('#scan-text')).toBeInViewport({ ratio: 0.99 });
+    await expect(page.locator('#confirm')).toBeInViewport({ ratio: 0.99 });
+  }
+  await expect(page.locator('#cart li')).toHaveCount(0);
+  expect(await markers()).toHaveLength(0);
+  expect([reads, writes]).toEqual([1, 0]);
+  const after = await bootstrap();
+  expect(after.transactionTotal).toBe(before.transactionTotal + 2);
+  for (const [index, item] of materials.entries()) {
+    expect(after.materials.find(row => row.id === item.id).quantity).toBe(item.quantity - 1);
+    expect(after.transactions.slice(0, 2).find(row => row.materialId === item.id)?.counterparty).toBe(['A302', 'B305'][index]);
+  }
+  await page.locator('#end-session').click();
+  await expect(recovered).toBeEmpty();
+  await page.evaluate(key => {
+    const scope = key.slice(0, key.lastIndexOf('.') + 1);
+    sessionStorage.setItem(scope + crypto.randomUUID(), String(Date.now() - 86_500_000));
+    sessionStorage.setItem(scope + crypto.randomUUID(), String(Date.now()));
+  }, pendingKeys[0]);
+  await login('student', 'demo123');
+  await expect(recovered).toContainText('暂未查到');
+  expect([reads, writes]).toEqual([2, 0]);
+  expect(await markers()).toHaveLength(1);
+  await recovered.getByRole('button', { name: '已核对流水，清除此提示' }).click();
+  expect(await markers()).toHaveLength(0);
+  await page.locator('#end-session').click();
+  await page.evaluate(() => Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('disabled'); } }));
+  await login('student', 'demo123');
+  await page.getByText('入库', { exact: true }).click();
+  await scan(materials[0]);
+  await page.getByLabel('来源', { exact: true }).fill('回执核对夹具');
+  await page.locator('#confirm').click();
+  await expect(page.locator('#receipt-title')).toHaveText('入库登记成功');
+  expect((await bootstrap()).transactionTotal).toBe(after.transactionTotal + 1);
+});
+
 test('仓库终端断外网时支持个人码、旧标签、重试和手工入库', { tag: '@flow-manual' }, async ({ page }, testInfo) => {
   await page.context().route('**/*', (route) => new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort());
   await page.addInitScript(() => {
@@ -2773,6 +2862,9 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   await page.keyboard.press('Enter');
   await expect(card).toHaveValue('0000ABC');
   await expect(page.locator('#card-preview')).toContainText('王明');
+  await search.fill(groups[0].name + ' card_fixture_a');
+  await expect(choices).toHaveCount(1);
+  await expect(choices.first()).toContainText(groups[0].name);
   await search.fill('王明');
   await expect(card).toHaveValue('');
   await expect(page.locator('#card-preview')).toBeHidden();
@@ -2792,7 +2884,7 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   await view.click();
   await expect(page.locator('#issued')).toBeVisible();
   await search.fill('no-such-member');
-  await expect(page.locator('#member-empty')).toHaveText('没有匹配的成员。试试其他姓名或账号。');
+  await expect(page.locator('#member-empty')).toHaveText('没有匹配的成员。试试其他姓名、账号或课题组。');
   await expect(page.locator('#issued')).toBeHidden();
   await expect(card).toHaveValue('');
   await expect(view).toBeHidden();

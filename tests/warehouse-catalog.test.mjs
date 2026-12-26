@@ -10,9 +10,11 @@ test('warehouse lookups need no history, credentials or other members’ private
   t.after(() => db.close());
   db.exec(`
     CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE users(id, name, username, role, active);
+    CREATE TABLE groups(id TEXT PRIMARY KEY, name);
+    INSERT INTO groups VALUES ('g', '测试组');
+    CREATE TABLE users(id, name, username, role, active, group_id);
     CREATE TABLE warehouse_cards(user_id);
-    INSERT INTO users VALUES ('u', 'A', 'a', 'member', 1), ('v', 'B', 'b', 'member', 0);
+    INSERT INTO users VALUES ('u', 'A', 'a', 'member', 1, 'g'), ('v', 'B', 'b', 'member', 0, 'g');
     INSERT INTO warehouse_cards VALUES ('u');
     CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active, category);
     INSERT INTO materials VALUES ('a','普通','A%','盒',2,'quantity',1,'耗材'),
@@ -30,7 +32,7 @@ test('warehouse lookups need no history, credentials or other members’ private
     INSERT INTO inventory_unit_balances VALUES ('u5000','t','user','u','A',2), ('u5000','t','user','v','B',3),
       ('u5000','x','shared','','',4), ('u5000','y','shared','','',5), ('u5000','z','shared','','',6);
   `);
-  assert.deepEqual(warehouseMembers(db).map(row => [row.id, row.cardBound]), [['u', 1]]);
+  assert.deepEqual(warehouseMembers(db).map(row => [row.id, row.cardBound, row.groupName]), [['u', 1, '测试组']]);
   const lookup = (options = {}) => warehouseCatalog(db, { userId: 'u', ...options }).items;
   const scan = (id, type = 'unit') => lookup({ target: { type, id } });
   assert.equal(lookup().length, 30);

@@ -248,11 +248,12 @@ function queueOperation(view, config, user, content, occurredAt, recordIds) {
       throw failure(409, '这项耗材的核对结果正等待服务器确认。确认后才能再次登记这项耗材。');
     }
   }
+  const operationId = randomUUID();
   view.warehouseSync.enqueue({
-    operationId: randomUUID(), warehouseId: config.warehouseId, deviceId: config.deviceId,
+    operationId, warehouseId: config.warehouseId, deviceId: config.deviceId,
     memberId: user.id, groupId: user.groupId, occurredAt, ...content,
   }, recordIds);
-  return true;
+  return operationId;
 }
 
 export function normalizeWarehouseRegistration(registration) {

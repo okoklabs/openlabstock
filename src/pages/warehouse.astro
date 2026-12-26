@@ -73,6 +73,7 @@ import '../styles/warehouse.css';
           <button id="end-session" type="button"><LogOut size={20} aria-hidden="true" />结束 / 换人</button>
         </div>
         <div class="registration-entry">
+        <div id="recovered-receipts" role="status" aria-live="polite"></div>
         <fieldset class="directions" aria-describedby="direction-help">
           <legend class="sr-only">登记类型</legend>
           <label><input type="radio" name="direction" value="out" checked /><span><ArrowUpFromLine size={28} aria-hidden="true" /> 出库</span></label>
@@ -217,7 +218,7 @@ import '../styles/warehouse.css';
         <div class="member-picker" id="member-picker">
           <div class="input-label">
             <label for="member-search">查找成员</label>
-            <div class="member-search-field"><Search size={18} aria-hidden="true" /><input id="member-search" type="search" placeholder="输入姓名或账号" maxlength="120" autocomplete="off" aria-controls="member-results" /></div>
+            <div class="member-search-field"><Search size={18} aria-hidden="true" /><input id="member-search" type="search" placeholder="姓名、账号或课题组" maxlength="120" autocomplete="off" aria-controls="member-results" /></div>
           </div>
           <details id="member-matches" hidden>
             <summary><span id="member-count" role="status"></span></summary>
