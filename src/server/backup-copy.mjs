@@ -5,16 +5,22 @@ import { copyFile, mkdir, readFile, rename, unlink, writeFile, realpath, rmdir, 
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-export async function selectBackupFolder() {
+export async function selectBackupFolder(network = false) {
   if (process.platform !== 'win32') throw new Error('Windows required');
   const script = `
     $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName System.Windows.Forms
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dialog.Description = '选择受控文件夹，自动保存当前账本的完整副本（含账号信息）。'
+    $dialog.Description = '${network ? '选择由管理员映射的异地网络驱动器上的目录。' : '选择受控文件夹。'}副本含账号与库存。'
     try {
-      if ($dialog.ShowDialog() -eq 'OK') { [Console]::Write($dialog.SelectedPath) }
+      if ($dialog.ShowDialog() -eq 'OK') {
+        if (${network ? '$true' : '$false'}) {
+          $root = [IO.Path]::GetPathRoot($dialog.SelectedPath)
+          if ($root -notmatch '^[A-Za-z]:' -or [IO.DriveInfo]::new($root).DriveType -ne 'Network') { throw 'Mapped network drive required' }
+        }
+        [Console]::Write($dialog.SelectedPath)
+      }
     } finally { $dialog.Dispose() }
   `;
   const program = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
@@ -36,18 +42,18 @@ export function createBackupCopy({ backupDir, isActiveOwner }) {
   }
   let failure = '';
   let copying = false;
-  async function configure(folder, owner) {
+  async function configure(folder, owner, { offsite = false } = {}) {
     if (!folder) {
       await unlink(config).catch(error => { if (error.code !== 'ENOENT') throw error; });
     } else {
       const base = await realpath(folder);
-      if (!path.isAbsolute(base) || base.startsWith('\\\\')) throw new Error('Local drive required');
+      if (!path.isAbsolute(base) || (!offsite && base.startsWith('\\\\'))) throw new Error('Local drive required');
       const id = randomUUID();
       const directory = path.join(base, 'OpenLabStock-' + id.slice(0, 8));
-      await mkdir(directory);
+      await mkdir(directory, { mode: 0o700 });
       await writeFile(path.join(directory, '.ledger'), id, { flag: 'wx' });
       await mkdir(backupDir, { recursive: true });
-      await save({ directory, id, owner });
+      await save({ directory, id, owner, offsite });
     }
     failure = '';
   }
@@ -55,7 +61,9 @@ export function createBackupCopy({ backupDir, isActiveOwner }) {
   async function status() {
     try {
       const target = await read();
-      return target ? { directory: target.directory, latest: target.latest ?? null, copying, failure } : null;
+      if (target && (!target.id || !path.isAbsolute(target.directory) || !target.owner)) throw new Error();
+      return target ? { directory: target.directory, latest: target.latest ?? null,
+        offsite: target.offsite === true, copying, failure } : null;
     } catch { return { failure: 'settings', copying: false }; }
   }
 
@@ -81,14 +89,18 @@ export function createBackupCopy({ backupDir, isActiveOwner }) {
         const manifest = JSON.parse(await readFile(dest + '.json', 'utf8'));
         const info = await stat(dest);
         const key = [dest, info.size, info.mtimeMs, snapshot.sha256].join('|');
-        exists = manifest.database === name && manifest.sha256 === snapshot.sha256 && info.size === snapshot.bytes
+        exists = manifest.format === 1 && manifest.database === name && manifest.sha256 === snapshot.sha256
+          && manifest.createdAt === snapshot.createdAt && manifest.bytes === snapshot.bytes && info.size === snapshot.bytes
           && ((!verify && key === verifiedFile) || await digest(dest) === snapshot.sha256);
         verifiedFile = exists ? key : undefined;
         if (!exists) { failure = 'integrity'; return; }
-      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      } catch (error) {
+        if (error instanceof SyntaxError) { failure = 'integrity'; return; }
+        if (error.code !== 'ENOENT') throw error;
+      }
       if (!exists) {
         const stage = path.join(directory, '.partial-' + randomUUID());
-        await mkdir(stage);
+        await mkdir(stage, { mode: 0o700 });
         const file = path.join(stage, name);
         try {
           await copyFile(source, file);
@@ -103,6 +115,7 @@ export function createBackupCopy({ backupDir, isActiveOwner }) {
       }
       if (target.latest !== snapshot.createdAt) await save({ ...target, latest: snapshot.createdAt });
       failure = '';
+      return dest;
     } catch (error) {
       failure = error.code === 'ENOSPC' ? 'full' : 'drive';
     } finally { copying = false; }

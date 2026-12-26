@@ -241,6 +241,9 @@ function queueOperation(view, config, user, content, occurredAt, recordIds) {
   if (lines.some(({ kind }) => kind === 'unit') && view.warehouseSync.inventoryUnitSync() === false) {
     throw failure(409, '服务器不支持库存单元同步。本次登记未保存，请移除库存单元后再提交普通耗材。');
   }
+  if (content.batch?.counterparty === null && !view.warehouseSync.mixedBatchSync()) {
+    throw failure(409, '尚未确认服务器支持多来源或多去向。本次登记未保存，请按来源或去向分单。');
+  }
   const head = view.warehouseSync.head();
   if (head?.state === 'pending' && head.review) {
     const locked = new Set(operationLines(JSON.parse(head.payload)).map(({ id }) => id));
@@ -291,7 +294,7 @@ export function warehouseSyncOverview(view, config, progress) {
   const counts = { pending: 0, applied: 0, conflict: 0, voided: 0 };
   for (const { state, count } of view.warehouseSync.counts()) counts[state] = count;
   return { enabled: true, ...counts, ...progress, lastSyncAt: view.warehouseSync.lastSyncAt(),
-    inventoryUnitSync: view.warehouseSync.inventoryUnitSync() };
+    mixedBatchSync: view.warehouseSync.mixedBatchSync(), inventoryUnitSync: view.warehouseSync.inventoryUnitSync() };
 }
 
 export function warehouseSyncStatus(view, config, progress) {
@@ -487,7 +490,7 @@ function cacheBaseline(config, revision, baseline, bytes) {
 
 function baselineHeader(config, query, afterOperation, revision, inventoryUnitSync) {
   const reviewVersion = query.get('reviewVersion') === '2' ? 2 : 1;
-  const envelope = { version: 1, reviewVersion, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
+  const envelope = { version: 1, reviewVersion, mixedBatchSync: true, warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, revision };
   if (typeof inventoryUnitSync === 'boolean') envelope.inventoryUnitSync = inventoryUnitSync;
   return envelope;
 }
@@ -516,7 +519,11 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
 // Run inside the same write transaction as the revision check. A local movement
 // can invalidate a response while the request is in flight.
 export function commitWarehouseBaseline(sync, update) {
-  if (update.directoryOnly) return sync.applyPendingDirectory(update);
+  if (update.directoryOnly) {
+    if (!sync.applyPendingDirectory(update)) return false;
+    sync.saveCapabilities(update);
+    return true;
+  }
   if (!sync.applyBaseline(update)) return false;
   if (update.baseline) sync.saveCheckpoint?.(update.checkpoint);
   sync.saveCapabilities(update);
@@ -570,7 +577,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
   }
   const update = {
     afterOperation, expectedRevision: revision, revision: payload.revision, baseline, directoryOnly,
-    reviewVersion: payload.reviewVersion, inventoryUnitSync,
+    reviewVersion: payload.reviewVersion, inventoryUnitSync, mixedBatchSync: payload.mixedBatchSync === true,
     deltaChanges: payload.delta?.changes ?? null, baseBaseline: payload.delta ? previous.baseline : null,
   };
   if (!refreshDirectory && baseline === null && revision && payload.revision === revision) {

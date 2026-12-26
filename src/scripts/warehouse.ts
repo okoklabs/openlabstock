@@ -14,7 +14,7 @@ type Member = { id: string; name: string; username: string; groupName?: string; 
 type BadgeStatus = 'ready' | 'active' | 'legacy' | 'revoked';
 type BadgeResult = { badgeStatus: BadgeStatus; code?: string };
 type Credentials = { name: string; badgeStatus: BadgeStatus; cardBound: boolean };
-type SyncStatus = WarehouseSyncProgress & { enabled: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
+type SyncStatus = WarehouseSyncProgress & { enabled: boolean; mixedBatchSync?: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
 type SyncReview = SyncStatus & { warehouseId?: string; deviceId?: string; awaitingReview?: boolean; blocked?: {
   reason: string; operationId: string; attempt?: number; occurredAt: string; direction: string; itemCount: number;
   canReduce: boolean; canVoid: boolean; decimalReview?: boolean;
@@ -538,6 +538,18 @@ function updateDefaultParty() {
     + (allCustom ? '（未使用）' : '');
 }
 
+function requiresSeparateBatches() {
+  return syncStatus.enabled && syncStatus.mixedBatchSync !== true;
+}
+
+function showPartyScope() {
+  const hint = element('party-sync-hint');
+  hint.hidden = !requiresSeparateBatches() || rows.size < 2;
+  hint.textContent = hint.hidden ? '' : `尚未确认服务器支持多个${partyName()}，请按${partyName()}分单登记。`;
+  // Preserve existing edits and reset buttons when the server changes mid-session.
+  cart.toggleAttribute('data-single-party', requiresSeparateBatches());
+}
+
 function addPartyControls(line: Line, title: HTMLElement, row: HTMLElement) {
   if (rows.size < 2 && line.counterparty === undefined) return;
   const fragment = element<HTMLTemplateElement>('line-party-controls').content.cloneNode(true) as DocumentFragment;
@@ -695,6 +707,7 @@ function drawCart() {
   }
   element('cart-count').textContent = `${rows.size} 项`;
   element('cart-empty').hidden = rows.size > 0;
+  showPartyScope();
   updateControls();
 }
 
@@ -1131,6 +1144,7 @@ onSubmit('confirm-form', async (event) => {
       groups.get(party)!.push(line);
     }
     const mixed = groups.size > 1;
+    if (mixed && requiresSeparateBatches()) return message(element('party-sync-hint').textContent!, true);
     const batch = {
       requestId: crypto.randomUUID(), type: direction, counterparty: mixed ? null : groups.keys().next().value ?? defaultParty, note: input('note').value,
       lines: [...rows.values()].map(({ item, quantity, choice, counterparty }) => {
@@ -1458,7 +1472,9 @@ onSubmit('personal-code-form', async (event) => {
 });
 
 function displaySync(status: SyncStatus) {
+  const previousScope = requiresSeparateBatches();
   syncStatus = status;
+  if (previousScope !== requiresSeparateBatches()) showPartyScope();
   const indicator = element('sync-indicator');
   indicator.hidden = false;
   indicator.toggleAttribute('data-attention', Boolean(status.conflict || (status.connection && !['online', 'checking'].includes(status.connection))));

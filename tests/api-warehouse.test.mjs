@@ -292,6 +292,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     let droppedReceipt;
     const delivered = [];
     let allowBaseline = false;
+    let allowProbe = false;
     let legacyReceiver = true;
     let unitSupport = true;
     let pauseUploads = true;
@@ -304,7 +305,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
     relay = createHttpServer(async (incoming, outgoing) => {
       try {
         const upload = incoming.method === 'POST';
-        if (upload ? pauseUploads : !allowBaseline) return outgoing.writeHead(503).end();
+        if (upload ? pauseUploads : !allowBaseline && (!allowProbe || incoming.url.includes('accounts=1'))) return outgoing.writeHead(503).end();
         if (upload && failuresAt[0] === delivered.length) {
           failuresAt.shift();
           return outgoing.writeHead(503).end();
@@ -322,6 +323,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
         if (!upload && upstream.ok) {
           const snapshot = JSON.parse(body);
           snapshot.inventoryUnitSync = unitSupport;
+          if (unitSupport !== true) snapshot.mixedBatchSync = unitSupport;
           body = JSON.stringify(snapshot);
           pulls.push(snapshot);
         }
@@ -477,6 +479,18 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       assert.equal((await putA(batch({ ...material(first, 1), counterparty: invalid }))).response.status, 400);
     }
     assert.equal((await putA({ ...mixed, counterparty: null })).response.status, 400);
+    const initial = await status(terminalA, ownerA);
+    assert.equal(initial.mixedBatchSync, false);
+    const balance = await read(terminalA, ownerA, first);
+    const rejected = await putA(mixed);
+    assert.equal(rejected.response.status, 409);
+    assert.match(rejected.payload.error, /分单/);
+    assert.equal(await read(terminalA, ownerA, first), balance);
+    assert.equal((await status(terminalA, ownerA)).pending, initial.pending);
+    allowProbe = true;
+    const probe = await direct(terminalA, ownerA, '/api/warehouse-sync/settings', { action: 'test' });
+    allowProbe = false;
+    assert.equal(probe.payload.mixedBatchSync, true, JSON.stringify(probe.payload));
     assert.equal((await putA(mixed)).response.status, 201);
     assert.equal((await putA(mixed)).response.status, 200);
     assert.equal((await putA({ ...mixed, counterparty: 'A303' })).response.status, 409);
@@ -614,6 +628,7 @@ test('两仓补传隔离余额，断线重启、丢回执防重及冲突复核�
       assert.equal(refreshed.response.status, 200, JSON.stringify(refreshed.payload));
       const saved = await status(terminalA, ownerA);
       assert.equal(saved.inventoryUnitSync, unitSupport ?? null);
+      assert.equal(saved.mixedBatchSync, unitSupport === true);
       assert.equal(saved.lastSyncAt, beforeRefresh.lastSyncAt);
       assert.equal(saved.blocked.operationId, reduceConflict.operationId);
       assert.equal(saved.blocked.attempt, reduceConflict.attempt);

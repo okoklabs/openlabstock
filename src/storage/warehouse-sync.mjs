@@ -328,6 +328,7 @@ export function warehouseSyncReader(database) {
     lastSyncAt: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_last_success'").get()?.value ?? null,
     canReviewAdjustments: () => ['1', '2'].includes(database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value),
     canReviewDecimals: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_review_version'").get()?.value === '2',
+    mixedBatchSync: () => database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_mixed_batches'").get()?.value === '1',
     inventoryUnitSync() {
       const stored = database.prepare("SELECT value FROM metadata WHERE key = 'warehouse_sync_inventory_units'").get()?.value;
       return stored === '1' ? true : stored === '0' ? false : null;
@@ -441,12 +442,13 @@ export function warehouseSyncWriter(database, clearSnapshot) {
       (operation_id, attempt, decision) VALUES (?, ?, ?)`).run(operationId, attempt, JSON.stringify(review)),
     markSyncSuccess: (time) => database.prepare(`INSERT INTO metadata (key, value) VALUES ('warehouse_sync_last_success', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(time),
-    saveCapabilities({ reviewVersion, inventoryUnitSync }) {
+    saveCapabilities({ reviewVersion, inventoryUnitSync, mixedBatchSync }) {
       database.prepare(`INSERT INTO metadata (key, value) VALUES
-        ('warehouse_sync_review_version', ?), ('warehouse_sync_inventory_units', ?)
+        ('warehouse_sync_review_version', ?), ('warehouse_sync_inventory_units', ?), ('warehouse_sync_mixed_batches', ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE metadata.value <> excluded.value`).run(
         reviewVersion === 2 ? '2' : reviewVersion === 1 ? '1' : '0',
         inventoryUnitSync === true ? '1' : inventoryUnitSync === false ? '0' : '',
+        mixedBatchSync === true ? '1' : '0',
       );
     },
     applyPendingDirectory({ afterOperation, revision, baseline, expectedRevision }) {

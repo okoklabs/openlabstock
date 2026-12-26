@@ -2,6 +2,12 @@ import { DEFAULT_RECORD_PAGE_SIZE } from './record-pagination.mjs';
 
 export { DEFAULT_RECORD_PAGE_SIZE };
 
+export function currentMonthRange(now = new Date()) {
+  const start = new Date(now.getFullYear(), now.getMonth(), 1);
+  const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  return { from: start.toISOString(), to: new Date(next.getTime() - 1).toISOString() };
+}
+
 export function recordRangeStart(range, now = new Date()) {
   if (range === 'all') return '';
   const current = new Date(now);

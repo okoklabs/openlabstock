@@ -249,6 +249,8 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
   pointer-events: none;
 }
 .cart-scroll, #search-options { min-height: 0; }
+#party-sync-hint { margin: 0 0 8px; font-size: 0.9rem; line-height: 1.5; }
+#register #cart[data-single-party] .change-party { display: none; }
 .cart-line > :first-child:has(.change-party:not([hidden])) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

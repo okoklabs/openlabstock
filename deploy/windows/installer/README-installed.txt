@@ -1,5 +1,10 @@
 OpenLabStock for Windows
 
+从开始菜单打开 OpenLabStock，首次启动时设置本机所有者密码。
+在「系统设置 → 数据管理」查看备份、下载完整账本或从旧电脑恢复。
+更新前请下载备份并停止旧版。升级后先核对库存。卸载程序会保留账本。
+可在「系统设置 → 系统状态」选择每天检查更新，不会自动安装。
+
 Start OpenLabStock from the Start menu. It runs the local inventory service in
 the background and opens http://127.0.0.1:4388 in your browser. Use Stop
 OpenLabStock before shutting down or upgrading when practical.
@@ -26,6 +31,6 @@ Uninstalling OpenLabStock removes the installed program but intentionally keeps
 the database and backups. Copy a verified backup to another device regularly.
 The Windows x64 portable ZIP remains available if you prefer not to install.
 
-The installer is not code-signed, so Windows SmartScreen may warn about an
-unknown publisher. Check the SHA-256 file and the included BUILD.txt, which
-identifies the source commit and verified package.
+Check the installer signature in Windows file properties. Unsigned builds
+may show an unknown publisher notice. Check the SHA-256 file and BUILD.txt
+against the release you selected.

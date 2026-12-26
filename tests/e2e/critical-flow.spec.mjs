@@ -239,10 +239,10 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await expect(restore).toBeFocused();
     expect((await readBootstrap(page)).transactionTotal).toBe(0);
     const longName = 'backup-' + 'a'.repeat(128) + '.sqlite';
-    await file.setInputFiles({ name: longName, mimeType: 'application/vnd.sqlite3', buffer: Buffer.from('invalid') });
+    await file.setInputFiles({ name: longName, mimeType: 'application/vnd.sqlite3', buffer: await readFile(backupPath) });
     await expect(restore).toBeHidden();
     await expect(password).toBeEnabled();
-    await expect(status).toBeEmpty();
+    await expect(status).toContainText('已识别 SQLite 格式');
     await verifyPassword(newPassword);
     await restore.click();
     await expect(confirmation).toContainText(longName);
@@ -256,11 +256,15 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await expect(restore).toBeHidden();
 
     await file.setInputFiles({ name: 'invalid-test.sqlite', mimeType: 'application/vnd.sqlite3', buffer: Buffer.from('not a sqlite database') });
-    await verifyPassword(newPassword);
-    await confirmRestore(400);
     await expect(status).toContainText('文件不是有效的 SQLite 数据库');
     await expect(restore).toBeHidden();
-    await expect(password).toBeEnabled();
+    await expect(password).toBeDisabled();
+    await expect(authorize).toBeDisabled();
+    await file.setInputFiles({ name: 'truncated.sqlite', mimeType: 'application/vnd.sqlite3', buffer: (await readFile(backupPath)).subarray(0, 128) });
+    await verifyPassword(newPassword);
+    await confirmRestore(400);
+    await expect(status).toContainText('原数据库已保留');
+    await expect(restore).toBeHidden();
     expect((await readBootstrap(page)).transactionTotal).toBe(0);
 
     await file.setInputFiles(backupPath);
@@ -299,6 +303,145 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
   } finally {
     await Promise.all([source.stop(), target?.stop()]);
   }
+});
+
+test('空账本首次入库后可添加成员、打印标签，成员扫码确认前库存不变', { tag: '@flow-first-ledger' }, async ({ page, browser }) => {
+  const password = 'local-first-stock';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
+    INITIAL_ADMIN_PASSWORD: password });
+  const member = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const login = async (tab, username) => {
+      await tab.locator('#login-username').fill(username);
+      await tab.locator('#login-password').fill(password);
+      await tab.locator('[data-login-form] button[type=submit]').click();
+      await expect(tab.locator('body')).toHaveClass(/auth-ready/);
+    };
+    await page.goto(app.url);
+    await login(page, 'warehouse-admin');
+    await page.locator('[data-first-inbound]').click();
+    await page.locator('#material-name').fill('样品瓶');
+    await page.locator('#material-category').fill('容器');
+    await page.locator('#material-unit').fill('盒');
+    await page.locator('#material-quantity').fill('12');
+    await page.locator('[data-transaction-form] button[type=submit]').click();
+    await expect(page.locator('[data-first-summary]')).toContainText('12 盒');
+    await page.locator('[data-first-member]').click();
+    await page.locator('#member-name').fill('测试成员');
+    await page.locator('#member-username').fill('first-member');
+    await page.locator('#member-password').fill(password);
+    await page.locator('[data-member-form] button[type=submit]').click();
+    await expect(page.locator('[data-modal="member"]')).toBeHidden();
+    await expect(page.locator('[data-first-member]')).toBeHidden();
+    await page.locator('[data-first-label]').click();
+    await expect(page.locator('[data-material-label-preview-image]')).toBeVisible();
+    await expect(page.locator('[data-modal="material-qr"]')).toContainText('本机地址');
+    const read = async () => (await page.request.get(app.url + '/api/bootstrap')).json();
+    const before = await read();
+    expect(before.materials).toHaveLength(1);
+    await member.goto(app.url + '/?material=' + before.materials[0].id);
+    await expect(member.locator('[data-qr-login-note]')).toBeVisible();
+    await expect(member.locator('#login-username')).toHaveValue('');
+    await login(member, 'first-member');
+    await expect(member.locator('#material-name')).toHaveValue('样品瓶');
+    await member.locator('#material-quantity').fill('2');
+    await member.locator('#material-person').fill('样品室');
+    expect((await read()).materials[0].quantity).toBe(12);
+    await member.locator('[data-transaction-form] button[type=submit]').click();
+    await expect(member.locator('[data-toast-detail]')).toContainText('当前可用 10 盒');
+    const after = await read();
+    expect(after.transactionTotal).toBe(2);
+    expect(after.materials[0].quantity).toBe(10);
+    expect(after.transactions[0]).toMatchObject({ type: 'out', quantity: 2, counterparty: '样品室', userName: '测试成员' });
+  } finally { await member.close(); await app.stop(); }
+});
+
+test('两人领用冲突时刷新余量，丢回执后重试原单，保存后刷新失败不误报', { tag: '@flow-login' }, async ({ page, request }) => {
+  const app = await startApp();
+  try {
+    const post = (path, data) => request.post(app.url + path, { data });
+    expect((await post('/api/login', { username: 'admin', password: 'admin123' })).ok()).toBe(true);
+    const create = await post('/api/transactions', { type: 'in', materialName: '样品瓶并发测试', quantity: 3, unit: '盒' });
+    const materialId = (await create.json()).transaction.materialId;
+    await page.goto(app.url + '/?material=' + materialId);
+    await page.locator('#login-username').fill('student');
+    await page.locator('#login-password').fill('demo123');
+    await page.locator('[data-login-form] button[type=submit]').click();
+    const submit = page.locator('[data-transaction-form] button[type=submit]');
+    const feedback = page.locator('[data-registration-feedback]');
+    const quantity = page.locator('#material-quantity');
+    await quantity.fill('3');
+    await page.locator('#material-person').fill('样品室');
+    expect((await post('/api/transactions', { type: 'out', materialId, quantity: 1 })).ok()).toBe(true);
+    await submit.click();
+    await expect(feedback).toContainText('库存不足');
+    await expect(page.locator('[data-material-hint]')).toContainText('当前库存 2 盒');
+    await expect(quantity).toHaveValue('3');
+    await expect(page.locator('#material-person')).toHaveValue('样品室');
+    const before = (await readBootstrap(page)).transactionTotal;
+    const requests = [];
+    await page.route('**/api/transactions', async route => {
+      requests.push(route.request().headers()['x-request-id']);
+      if (requests.length > 1) return route.continue();
+      const saved = await route.fetch();
+      expect(saved.status()).toBe(201);
+      await route.abort('connectionreset');
+    });
+    await quantity.fill('1');
+    await submit.click();
+    await expect(feedback).toContainText('重试原单');
+    await expect(submit).toBeInViewport({ ratio: 0.95 });
+    await quantity.fill('2');
+    await submit.click();
+    await expect(page.locator('[data-confirm-message]')).toContainText('避免重复记账');
+    await page.locator('[data-modal=confirm] .modal-footer [data-confirm-cancel]').click();
+    expect(requests).toHaveLength(1);
+    await quantity.fill('1');
+    await page.route('**/api/bootstrap', route => route.abort('internetdisconnected'), { times: 1 });
+    await submit.click();
+    await expect(page.locator('[data-toast].show')).toContainText('已保存');
+    await expect(page.locator('[data-toast-detail]')).toContainText('勿重复登记');
+    expect(requests[0]).toBeTruthy();
+    expect(requests).toEqual([requests[0], requests[0]]);
+    const after = await readBootstrap(page);
+    expect(after.materials.find(item => item.id === materialId).quantity).toBe(1);
+    expect(after.transactionTotal).toBe(before + 1);
+  } finally { await app.stop(); }
+});
+
+test('空账本可从故障通知进入数据管理，重试后回到简洁的备份摘要', { tag: '@flow-restore' }, async ({ page }) => {
+  const password = 'local-protection-test';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
+    INITIAL_ADMIN_PASSWORD: password });
+  try {
+    const response = await page.request.post(app.url + '/api/login', {
+      data: { username: 'warehouse-admin', password }, headers: { Origin: app.url },
+    });
+    expect(response.ok()).toBe(true);
+    let fault = true;
+    await page.route('**/api/admin/maintenance-status?scope=protection', route => fault
+      ? route.fulfill({ json: { kind: 'offsite', issue: 'drive', canRetry: true, location: '测试网络盘' } })
+      : route.continue());
+    await page.goto(app.url);
+    await expect(page.locator('[data-first-ledger]')).toBeVisible();
+    await expect(page.locator('[data-protection-alert]')).toBeVisible();
+    await page.locator('[data-open-notifications]').click();
+    await page.locator('[data-protection-notice]').click();
+    await expect(page.locator('[data-modal="notifications"]')).toBeHidden();
+    await expect(page.locator('[data-settings-tab=protection]')).toHaveCount(0);
+    await expect(page.locator('[data-settings-panel=data]')).toBeVisible();
+    await expect(page.locator('[data-protection-advice]')).toContainText('恢复网络连接');
+    await expect(page.locator('[data-protection-loss]')).toBeHidden();
+    fault = false;
+    await page.locator('[data-protection-run]').click();
+    await expect(page.locator('[data-protection-status]')).toContainText('数据已自动备份');
+    await expect(page.locator('[data-protection-result]')).toHaveText('已通过');
+    await expect(page.locator('[data-protection-notice]')).toBeHidden();
+    await expect(page.locator('[data-protection-alert]')).toBeHidden();
+    await expect(page.locator('[data-protection-loss]')).toBeHidden();
+    await page.getByText('查看备份详情').click();
+    await expect(page.locator('[data-protection-loss]')).toContainText('本机和备份同时损坏');
+  } finally { await app.stop(); }
 });
 
 test('空账本引导直达入库、配对和恢复，浏览各入口不会写入库存', { tag: '@flow-first-ledger' }, async ({ page }, testInfo) => {
@@ -383,6 +526,7 @@ test('已有本机库存不提供新建或切换入口，保留已有登记', { 
     const settings = await openSystemSettings(page, testInfo);
     await selectSettingsCategory(settings, 'data');
     await expect(settings.locator('[data-automatic-backup]')).toContainText('保留 14 天');
+    await settings.getByText('备份设置', { exact: true }).click();
     const choose = settings.getByRole('button', { name: '选择文件夹' });
     await expect(choose).toBeVisible();
     expect((await post('/api/admin/backup-copy', { action: 'set', path: 'ignored' })).status()).toBe(400);
@@ -429,10 +573,21 @@ test('已有本机库存不提供新建或切换入口，保留已有登记', { 
     await expect(message).toContainText('预览版 20301223-r10');
     await expect(download).toBeVisible();
     await expect(download).toHaveAttribute('href', 'https://github.com/okoklabs/openlabstock/releases/tag/20301223-r10');
+    await expect(settings.locator('[data-update-setup]')).toHaveAttribute('href',
+      'https://github.com/okoklabs/openlabstock/releases/download/20301223-r10/OpenLabStock-Setup-windows-x64-20301223-r10.exe');
     await settings.locator('.modal').screenshot({ path: testInfo.outputPath('windows-update.png') });
     await check.click();
     await expect(message).toContainText('当前没有更新');
     await expect(download).toBeHidden();
+    const automatic = settings.getByRole('checkbox', { name: '每天自动检查更新' });
+    await expect(automatic).not.toBeChecked();
+    expect(attempts).toBe(3);
+    await automatic.check();
+    await expect.poll(() => attempts).toBe(4);
+    await expect(check).toBeEnabled();
+    await automatic.uncheck();
+    await expect(message).toContainText('已关闭自动检查');
+    expect(attempts).toBe(4);
     expect((await readBootstrap(page)).startupPage).toBe('warehouse');
     await page.route('**/api/logout', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
     await page.goto(app.url + '/launch');
@@ -875,6 +1030,101 @@ test('小数出入库保留微量库存并拒绝零数量', async ({ page }, tes
   }
 });
 
+test('耗材标签预览、下载和单张打印一致，批量打印按所选耗材生成 A4', { tag: '@flow-print' }, async ({ page }, testInfo) => {
+  const checkPaper = async (width, height) => {
+    await expect(page.locator('body')).toHaveClass(/printing-material-label/);
+    const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
+    const boxes = [...pdf.toString('latin1').matchAll(/\/MediaBox\s*\[0 0 ([\d.]+) ([\d.]+)\]/g)];
+    expect(boxes).toHaveLength(1);
+    // Chromium rounds the CSS paper size to fractional PDF points.
+    expect(Math.abs(Number(boxes[0][1]) * 25.4 / 72 - width)).toBeLessThan(0.5);
+    expect(Math.abs(Number(boxes[0][2]) * 25.4 / 72 - height)).toBeLessThan(0.5);
+    await expect(page.locator('body')).not.toHaveClass(/printing-material-label/);
+    await expect(page.locator('[data-material-print-page-style]')).toHaveCount(0);
+  };
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  await page.goto(baseUrl);
+  await page.evaluate(() => {
+    window.print = () => {
+      const root = document.querySelector('[data-material-label-print-root]');
+      root.dataset.printed = root.dataset.printLayout;
+    };
+  });
+  const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
+  await page.locator(nav + ' [data-view-target="inventory"]').click();
+  await page.locator('[data-inventory-body] [data-material-info]:visible').first().click();
+  await page.locator('[data-material-info-qr]').click();
+  const modal = page.locator('[data-modal="material-qr"]');
+  const image = modal.locator('[data-material-label-preview-image]');
+  await expect(image).toBeVisible();
+  const preview = await image.getAttribute('src');
+  expect(preview).toMatch(/^data:image\/png;base64,/);
+  const download = page.waitForEvent('download');
+  await modal.locator('[data-download-material-label]').click();
+  const file = await download;
+  expect(await readFile(await file.path(), 'base64')).toBe(preview.split(',')[1]);
+  await modal.locator('[data-print-material-qr]').click();
+  const root = page.locator('[data-material-label-print-root]');
+  await expect(root).toHaveAttribute('data-printed', 'single');
+  expect(await root.locator('img').getAttribute('src')).toBe(preview);
+  await checkPaper(86, 54);
+  await modal.locator('[data-close-modal]').first().click();
+
+  await page.locator('[data-inventory-more]').click();
+  await page.locator('[data-inventory-action="batch"]').click();
+  const choices = page.locator('[data-batch-label-material]');
+  await choices.nth(0).check();
+  await choices.nth(1).check();
+  await page.locator('[data-batch-label-copies]').fill('2');
+  await page.locator('[data-print-batch-labels]').click();
+  await expect(root).toHaveAttribute('data-printed', 'a4');
+  const labels = await root.locator('img').evaluateAll(images => images.map(image => image.src));
+  expect(labels).toHaveLength(4);
+  expect(labels[0]).toBe(labels[1]);
+  expect(labels[2]).toBe(labels[3]);
+  expect(labels[0]).not.toBe(labels[2]);
+  await checkPaper(210, 297);
+});
+
+test('库存分页先匹配全库，搜索与切换状态回到第一页', { tag: '@flow-login' }, async ({ page }, testInfo) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  await page.route('**/api/bootstrap', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const sample = data.materials.find(item => item.active && item.trackingMode === 'quantity');
+    data.materials = Array.from({ length: 122 }, (_, i) => ({
+      ...sample, id: crypto.randomUUID(), name: '样品瓶 ' + (i + 1), active: i < 121,
+    }));
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(baseUrl);
+  const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
+  await page.locator(nav + ' [data-view-target="inventory"]').click();
+  const rows = page.locator('[data-inventory-body] tr');
+  await expect(rows).toHaveCount(50);
+  await expect(page.locator('[data-inventory-range]')).toHaveText('第 1–50 种，共 121 种');
+  await expect(page.locator('[data-inventory-previous]')).toBeDisabled();
+  const next = page.locator('[data-inventory-next]');
+  await next.click();
+  await next.click();
+  await expect(next).toBeDisabled();
+  await expect(rows).toHaveCount(21);
+  await page.locator('[data-inventory-previous]').click();
+  const search = page.locator('#inventory-search');
+  await search.fill('样品瓶 121');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('样品瓶 121');
+  await expect(page.locator('[data-inventory-pagination]')).toBeHidden();
+  await search.clear();
+  await expect(page.locator('[data-inventory-page]')).toHaveText('第 1 / 3 页');
+  await next.click();
+  await page.locator('[data-filter-select="stock"]').selectOption('archived', { force: true });
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('样品瓶 122');
+  await search.fill('无匹配');
+  await expect(page.locator('[data-inventory-empty]')).toBeVisible();
+});
+
 test('登录、二维码定位与确认登记只产生一次库存写入', { tag: '@flow-login' }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -954,6 +1204,31 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   }
 
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
+});
+
+test('图片扫码换采样比例识别后仍检查耗材归属，不自动写入', { tag: '@flow-login' }, async ({ page }) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'student', password: 'demo123' } });
+  await page.goto(baseUrl);
+  const before = await readBootstrap(page);
+  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  const scanner = page.getByRole('dialog', { name: '扫描耗材二维码' });
+  // Both are synthetic. The second pattern also misses at 75% until rotated.
+  const upload = page.locator('[data-scanner-image]');
+  for (const [url, width] of [
+    ['https://stock.example.test/?material=00000000-0000-4000-8000-000000000008', 258],
+    ['http://127.0.0.1:60522/?material=adb6f81e-e35b-4489-b099-dbb7f06f297e', 400],
+  ]) {
+    const buffer = await QRCode.toBuffer(url, { width, margin: 4, errorCorrectionLevel: 'M' });
+    await upload.setInputFiles({ name: 'label.png', mimeType: 'image/png', buffer });
+    await expect(upload).toHaveValue('');
+    await expect(scanner.getByRole('status')).toContainText('不在当前系统中');
+  }
+  const target = before.materials.find(item => item.active && item.trackingMode === 'quantity');
+  const label = await QRCode.toBuffer(baseUrl + '/?material=' + target.id, { width: 400 });
+  await upload.setInputFiles({ name: 'own.png', mimeType: 'image/png', buffer: label });
+  await expect(page.locator('#material-name')).toHaveValue(target.name);
+  await expect(page.locator('[data-modal="transaction"]')).toHaveClass(/open/);
+  expect((await readBootstrap(page)).transactionTotal).toBe(before.transactionTotal);
 });
 
 test('键盘扫码重试与旧域名标签只定位，不提交库存', { tag: '@flow-hid' }, async ({ page }, testInfo) => {
@@ -1436,6 +1711,30 @@ test('同步详情忽略提交前的慢响应，丢失确认时只查状态不�
   await expect(page.locator('#sync-review-summary')).toContainText('已同步到服务器 1 笔');
   await expect(page.locator('#sync-conflict')).toBeHidden();
   expect(writes).toBe(1);
+});
+
+test('未确认接收端支持时提示分单，仍可登记统一去向', { tag: '@flow-manual' }, async ({ page }) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  const { materials } = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  const items = materials.filter(item => item.trackingMode === 'quantity' && item.quantity > 2).slice(0, 2);
+  await page.route('**/api/warehouse/status', route => route.fulfill({ json: {
+    sync: { enabled: true, connection: 'online', pending: 0, conflict: 0 },
+  } }));
+  await page.goto(baseUrl + '/warehouse/');
+  await page.getByText('使用本机账号密码', { exact: true }).click();
+  await page.getByLabel('账号', { exact: true }).fill('student');
+  await page.getByLabel('密码', { exact: true }).fill('demo123');
+  await page.getByRole('button', { name: '开始登记' }).click();
+  const field = page.getByLabel('扫码或查找物品');
+  for (const item of items) {
+    await field.fill(baseUrl + '/?material=' + item.id);
+    await field.press('Enter');
+    await expect(page.locator('[data-item-id="' + item.id + '"]')).toBeVisible();
+  }
+  await expect(page.locator('#party-sync-hint')).toContainText('按去向分单');
+  await expect(page.getByRole('button', { name: /修改去向/ })).toHaveCount(0);
+  await page.locator('#counterparty').fill('A302');
+  await expect(page.getByRole('button', { name: '确认出库' })).toBeEnabled();
 });
 
 test('多去向登记丢失响应后刷新只查本人回执，不重发清单', { tag: '@flow-manual' }, async ({ page }) => {

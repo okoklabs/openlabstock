@@ -2,10 +2,30 @@
 param(
     [Parameter(Mandatory)][string]$PortableArchive,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$CompilerPath
+    [string]$CompilerPath,
+    [string]$SigningThumbprint,
+    [string]$TimestampUrl,
+    [string]$SignToolPath,
+    [switch]$RequireSignature
 )
 
 $ErrorActionPreference = 'Stop'
+$sign = $RequireSignature -or $PSBoundParameters.ContainsKey('SigningThumbprint') -or
+    $PSBoundParameters.ContainsKey('TimestampUrl') -or $PSBoundParameters.ContainsKey('SignToolPath')
+if ($sign) {
+    if ($SigningThumbprint -notmatch '^[a-f0-9]{40}$') { throw 'Expected the thumbprint of a code signing certificate.' }
+    if (![Uri]::IsWellFormedUriString($TimestampUrl, [UriKind]::Absolute) -or
+        ([Uri]$TimestampUrl).Scheme -ne 'https' -or ([Uri]$TimestampUrl).UserInfo) {
+        throw 'Specify a trusted HTTPS RFC 3161 timestamp URL.'
+    }
+    $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object {
+        $_.Thumbprint -eq $SigningThumbprint -and $_.HasPrivateKey -and
+        $_.NotBefore -le (Get-Date) -and $_.NotAfter -gt (Get-Date)
+    }
+    if (!$cert) { throw 'No current code signing certificate with a private key matched in CurrentUser/My.' }
+    if (!$SignToolPath) { $SignToolPath = (Get-Command signtool.exe -CommandType Application).Source }
+    $signTool = (Resolve-Path -LiteralPath $SignToolPath).ProviderPath
+}
 $archive = Get-Item -LiteralPath $PortableArchive
 $expectedHashPath = "$($archive.FullName).sha256"
 if (!(Test-Path -LiteralPath $expectedHashPath -PathType Leaf)) { throw 'Portable archive SHA-256 file is missing.' }
@@ -87,19 +107,32 @@ try {
     }
 
     $nsi = Join-Path $PSScriptRoot 'OpenLabStock.nsi'
+    $stagedInstaller = Join-Path $scratch.FullName $installerName
     $arguments = @(
         '/INPUTCHARSET', 'UTF8',
         "/DReleaseTag=$releaseTag",
         "/DArtifactSuffix=$artifactSuffix",
         "/DInstallerVersion=$installerVersion",
         "/DPayloadDir=$($payload.FullName)",
-        "/DOutputDir=$output",
+        "/DOutputDir=$($scratch.FullName)",
         $nsi
     )
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw "NSIS compiler exited with code $LASTEXITCODE." }
-    if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw 'NSIS did not create the expected installer.' }
-    $hash = (Get-FileHash -LiteralPath $installerPath).Hash.ToLowerInvariant()
+    if (!(Test-Path -LiteralPath $stagedInstaller -PathType Leaf)) { throw 'NSIS did not create the expected installer.' }
+    if ($sign) {
+        & $signTool sign /sha1 $SigningThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $stagedInstaller
+        if ($LASTEXITCODE -ne 0) { throw 'Installer signing or timestamp failed.' }
+        & $signTool verify /pa /all /tw $stagedInstaller
+        if ($LASTEXITCODE -ne 0) { throw 'Installer signature verification failed.' }
+        $signature = Get-AuthenticodeSignature -LiteralPath $stagedInstaller
+        if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
+            $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+            throw 'Installer signer or timestamp did not match.'
+        }
+    } else { Write-Warning 'Building an unsigned Windows installer.' }
+    $hash = (Get-FileHash -LiteralPath $stagedInstaller -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::Copy($stagedInstaller, $installerPath, $false)
     [IO.File]::WriteAllText($checksumPath, "$hash  $installerName`n")
     Get-Item -LiteralPath $installerPath, $checksumPath | Select-Object FullName, Length
 } finally {

@@ -165,6 +165,7 @@ const releaseProvenance = createReleaseProvenance({
 const required = [
   '.dockerignore', '.env.docker.example', 'Dockerfile', 'compose.yaml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
   'dist/index.html', 'server.mjs', 'storage.mjs', 'password.mjs', 'scripts/backup.mjs',
+  'scripts/pair-backup.mjs', 'scripts/restore-backup.mjs',
   'dist/warehouse/index.html', 'src/server/warehouse-terminal.mjs',
   'src/server/portable-workspace.mjs', 'src/server/portable-backup.mjs', 'src/components/FirstLedger.astro',
   'src/server/windows-update.mjs', 'scripts/release-version.mjs', 'src/server/backup-copy.mjs',

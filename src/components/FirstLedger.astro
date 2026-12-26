@@ -1,5 +1,5 @@
 ---
-import { ArrowDownToLine, ChevronRight, FileSpreadsheet, RefreshCw, RotateCcw } from 'lucide-react';
+import { ArrowDownToLine, ChevronRight, FileSpreadsheet, Printer, RefreshCw, RotateCcw, UserPlus, X } from 'lucide-react';
 ---
 <div data-first-ledger hidden>
   <h1>开始使用库存工作台</h1>
@@ -7,7 +7,8 @@ import { ArrowDownToLine, ChevronRight, FileSpreadsheet, RefreshCw, RotateCcw } 
   <div class="ledger-options">
     <button type="button" class="quick-action" data-first-inbound>
       <span class="quick-action-icon"><ArrowDownToLine size={19} /></span>
-      <span><strong>在本机登记第一笔入库</strong>输入耗材和数量，断网也能使用。</span><ChevronRight size={18} />
+      <span data-first-local><strong>在本机登记第一笔入库</strong>输入耗材和数量，断网也能使用。</span>
+      <span data-first-shared hidden><strong>登记第一笔入库</strong>填写名称、规格和现有数量，保存后即可打印标签。</span><ChevronRight size={18} />
     </button>
     <button type="button" class="quick-action" data-first-pair>
       <span class="quick-action-icon"><RefreshCw size={18} /></span>
@@ -24,7 +25,21 @@ import { ArrowDownToLine, ChevronRight, FileSpreadsheet, RefreshCw, RotateCcw } 
   </div>
 </div>
 
+<section class="ledger-next" data-first-next hidden aria-label="首次入库后续操作">
+  <strong data-first-summary></strong>
+  <button type="button" class="text-button" data-first-member><UserPlus size={17} />添加成员</button>
+  <button type="button" class="text-button" data-first-label><Printer size={17} />打印耗材标签</button>
+  <button type="button" class="icon-button" data-first-done aria-label="关闭首次入库提示"><X size={17} /></button>
+</section>
+
 <style>
+  .ledger-next { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 16px; padding: 8px 12px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); }
+  .ledger-next strong { flex: 1 1 180px; font-size: 14px; overflow-wrap: anywhere; }
+  @media (max-width: 600px) {
+    .ledger-next { display: grid; grid-template-columns: 1fr auto; }
+    .ledger-next .icon-button { grid-area: 1 / 2; }
+    .ledger-next .text-button { grid-column: 1 / -1; justify-content: flex-start; }
+  }
   [data-first-ledger] { max-width: 660px; margin: clamp(8px, 6vh, 68px) auto 24px; }
   h1 { font-size: 24px; margin: 0; line-height: 1.4; }
   p { margin: 6px 0 20px; color: var(--muted); font-size: 14px; line-height: 1.6; }

@@ -193,6 +193,12 @@ export function warehouseReceiverContract(test, openFixture) {
     const warehouse = await openFixture(t);
     const first = await warehouse.seedMaterial(3);
     const second = await warehouse.seedMaterial(4);
+    const setup = await baseline(warehouse, '', undefined, { initialize: '1' });
+    assert.equal(setup.body.mixedBatchSync, true);
+    const current = await baseline(warehouse, '');
+    const unchanged = await baseline(warehouse, '', undefined, { revision: current.body.revision });
+    assert.equal(unchanged.body.baseline, null);
+    assert.equal(unchanged.body.mixedBatchSync, true);
     const lines = [
       { kind: 'material', id: first, quantity: 1, counterparty: 'A302' },
       { kind: 'material', id: second, quantity: 2, counterparty: 'B305' },
