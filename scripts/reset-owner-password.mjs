@@ -40,7 +40,7 @@ if (args[0] === '--show-account') {
   console.log(`登录账号：${expected.username}`);
   process.exit(0);
 }
-const snapshot = spawnSync(process.execPath, [path.join(rootDir, 'scripts/backup.mjs'), '--keep-existing'], { stdio: 'inherit' });
+const snapshot = spawnSync(process.execPath, [path.join(rootDir, 'scripts/backup.mjs'), '--keep-existing'], { stdio: 'inherit', windowsHide: true });
 if (snapshot.status !== 0) throw new Error('备份未成功，未重置密码。请检查磁盘空间和数据目录权限。');
 
 const temporaryPassword = [...randomBytes(18)].map((byte) => alphabet[byte % alphabet.length]).join('');

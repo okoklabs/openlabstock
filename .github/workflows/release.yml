@@ -187,13 +187,32 @@ jobs:
         shell: pwsh
         run: ./deploy/windows/portable/smoke.ps1 -Archive "release-output/OpenLabStock-windows-x64-portable-$env:RELEASE_TAG.zip" -CheckBrowserCamera
 
+      - name: Transfer internal payload for Setup
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: setup-payload
+          path: |
+            release-output/OpenLabStock-windows-x64-portable-${{ needs.build.outputs.tag }}.zip
+            release-output/OpenLabStock-windows-x64-portable-${{ needs.build.outputs.tag }}.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Build and test the portable Windows EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path portable-output | Out-Null
+          ./deploy/windows/portable/build-exe.ps1 -Payload "release-output/OpenLabStock-windows-x64-portable-$env:RELEASE_TAG.zip" -OutputDirectory portable-output
+          ./deploy/windows/portable/smoke-exe.ps1 -Executable "portable-output/OpenLabStock-Portable-windows-x64-$env:RELEASE_TAG.exe"
+
       - name: Transfer verified Windows release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-portable
           path: |
-            release-output/OpenLabStock-windows-x64-portable-${{ needs.build.outputs.tag }}.zip
-            release-output/OpenLabStock-windows-x64-portable-${{ needs.build.outputs.tag }}.zip.sha256
+            portable-output/OpenLabStock-Portable-windows-x64-${{ needs.build.outputs.tag }}.exe
+            portable-output/OpenLabStock-Portable-windows-x64-${{ needs.build.outputs.tag }}.exe.sha256
+            portable-output/OpenLabStock-windows-x64-portable-${{ needs.build.outputs.tag }}.zip
+            portable-output/OpenLabStock-windows-x64-portable-${{ needs.build.outputs.tag }}.zip.sha256
           if-no-files-found: error
           compression-level: 0
 
@@ -218,10 +237,10 @@ jobs:
         with:
           node-version: 24
 
-      - name: Download verified portable ZIP
+      - name: Download internal payload for Setup
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: windows-portable
+          name: setup-payload
           path: release-input
 
       - name: Build Windows Setup.exe
@@ -294,16 +313,22 @@ jobs:
           archive="OpenLabStock-production-${GITHUB_REF_NAME}.tar.gz"
           manifest="OpenLabStock-production-${GITHUB_REF_NAME}.manifest.txt"
           portable="OpenLabStock-windows-x64-portable-${GITHUB_REF_NAME}.zip"
+          standalone="OpenLabStock-Portable-windows-x64-${GITHUB_REF_NAME}.exe"
           installer="OpenLabStock-Setup-windows-x64-${GITHUB_REF_NAME}.exe"
           gh release create "$GITHUB_REF_NAME" \
             "release-assets/production-archive/$archive" "release-assets/production-archive/$manifest" \
+            "release-assets/windows-portable/$standalone" "release-assets/windows-portable/$standalone.sha256" \
             "release-assets/windows-portable/$portable" "release-assets/windows-portable/$portable.sha256" \
             "release-assets/windows-installer/$installer" "release-assets/windows-installer/$installer.sha256" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --prerelease \
             --title "OpenLabStock Public Preview ${GITHUB_REF_NAME}" \
-            --notes "Public preview. Windows x64: install with OpenLabStock-Setup-windows-x64-${GITHUB_REF_NAME}.exe, or use the portable ZIP. Inventory data stays in the Windows user profile and is not removed by uninstall. The installer is unsigned; Windows may show an unknown-publisher or SmartScreen warning. Verify downloads with their .sha256 files. For the production tar.gz, use the matching manifest to verify SHA-256."
+            --notes "Windows x64 · [免安装便携版 EXE](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$standalone) · [安装版 EXE](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$installer)
+
+          便携版下载后直接双击，右键点击任务栏通知区图标可备份或退出。升级前先备份，再退出旧程序。库存保存在当前 Windows 用户目录，复制 EXE 不会带走账本。兼容 ZIP 内只有同一个 EXE。两个程序均未签名，请核对同名 .sha256 文件。
+
+          Public preview. Double-click the portable EXE or install with Setup. Inventory stays in your Windows profile. Both programs are unsigned. Windows may show a SmartScreen warning. Verify downloads against their .sha256 files and the server archive against its manifest."
 
   verify-downloads:
     needs: publish

@@ -109,6 +109,10 @@ test('GitHub publishes the tested production, Windows portable and installer ass
   assert.match(workflow, /cp "\.\.\/openlabstock-releases\/\$base\.tar\.gz" "\.\.\/openlabstock-releases\/\$base\.manifest\.txt" release-output\//);
   assert.match(workflow, /name: production-archive\s+path: \|\s+release-output\/OpenLabStock-production-.*\.tar\.gz\s+release-output\/OpenLabStock-production-.*\.manifest\.txt/);
   assert.match(workflow, /name: Test extracted Windows ZIP\s+shell: pwsh\s+run: .*portable\/smoke\.ps1/);
+  assert.match(workflow, /portable\/build-exe\.ps1 -Payload "release-output\//);
+  assert.match(workflow, /portable\/smoke-exe\.ps1 -Executable "portable-output\/OpenLabStock-Portable-windows-x64-/);
+  assert.equal(workflow.match(/name: setup-payload/g)?.length, 2);
+  assert.match(workflow, /"release-assets\/windows-portable\/\$standalone" "release-assets\/windows-portable\/\$standalone\.sha256"/);
   const installerSmoke = workflow.split('\n      - name: ')
     .find((step) => step.startsWith('Test clean install, upgrade and data-safe uninstall\n')) ?? '';
   assert.match(installerSmoke, /shell: pwsh[\s\S]*run: \|[\s\S]*installer\/smoke\.ps1 @smoke\b/);

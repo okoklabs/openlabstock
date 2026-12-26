@@ -104,7 +104,7 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     const recovery = page.getByText('忘记密码？', { exact: true });
     await recovery.press('Enter');
     await expect(recovery).toBeFocused();
-    await expect(page.locator('[data-local-password-recovery]')).toContainText('Reset Password.cmd');
+    await expect(page.locator('[data-local-password-recovery]')).toContainText('通知区的 OpenLabStock 图标，选择「重置本机管理员密码」');
     await expect(page.locator('[data-local-password-recovery]')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
     if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
@@ -2649,7 +2649,7 @@ test('已有卡绑定和出入库可用键盘完成，设备 Enter 不会提交�
   // Test password sign-in and manual checkout without a card or scanner.
   const help = page.locator('#warehouse-recovery summary');
   await help.click();
-  await expect(page.locator('#warehouse-recovery p').last()).toContainText('Reset Password.cmd');
+  await expect(page.locator('#warehouse-recovery p').last()).toContainText('通知区的 OpenLabStock 图标，选择「重置本机管理员密码」');
   await help.click();
   await badge.focus();
   await expect(page.getByRole('button', { name: '识别成员' })).toBeHidden();

@@ -25,6 +25,7 @@ export async function verifyDownloads({ version, commit, source }, download = fe
 
   const results = [];
   for (const name of [archiveName, 'OpenLabStock-windows-x64-portable-' + releaseTag + '.zip',
+    'OpenLabStock-Portable-windows-x64-' + releaseTag + '.exe',
     'OpenLabStock-Setup-windows-x64-' + releaseTag + '.exe']) {
     let digest = serverDigest;
     if (name !== archiveName) {
