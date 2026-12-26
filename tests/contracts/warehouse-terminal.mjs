@@ -23,12 +23,13 @@ export async function withTerminal(warehouse, run) {
     try {
       const path = new URL(req.url, 'http://127.0.0.1').pathname;
       const upload = [warehouseSyncReceivePath, warehouseSyncResolvePath].includes(path);
-      assert.ok(upload ? req.method === 'POST' : req.method === 'GET' && path === warehouseSyncBaselinePath);
+      const login = path === '/api/warehouse-sync/member-login';
+      assert.ok(upload || login ? req.method === 'POST' : req.method === 'GET' && path === warehouseSyncBaselinePath);
       const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
       assert.ok(token && token === warehouse.pairing.token, 'Terminal did not supply the paired device credential');
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const body = upload ? JSON.parse(Buffer.concat(chunks)) : undefined;
+      const body = upload || login ? JSON.parse(Buffer.concat(chunks)) : undefined;
       const reply = await warehouse.deviceRequest(req.url, { method: req.method, token, body });
       if (upload && reply.status === 200) {
         link.receipts.push(reply.body);

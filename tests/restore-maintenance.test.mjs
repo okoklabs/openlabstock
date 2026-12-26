@@ -1,10 +1,65 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { backupForSync } from '../src/server/sqlite-mutations.mjs';
+import { openStorage, validateBackupDatabase } from '../storage.mjs';
+import { makeStore } from './contracts/warehouse-store.mjs';
 import { freePort } from '../scripts/test-http-port.mjs';
 import { fetchForTest, login, request, startServer, stopServer } from './api-server.mjs';
+
+test('同步前备份写入或校验失败时不留空文件或损坏的副本', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ols-sync-failed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const partial of [true, false]) {
+    const storage = { createBackup(file) {
+      writeFileSync(file, partial ? '' : 'invalid');
+      if (partial) throw new Error('write failed');
+    } };
+    await assert.rejects(backupForSync(storage, dir), { statusCode: 503, message: partial ? /磁盘空间/ : /未通过检查/ });
+    assert.deepEqual(await readdir(dir), []);
+  }
+});
+
+test('长目录可创建同步前备份、下载和恢复数据库并保留恢复前副本', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ols-recovery-'));
+  const dir = path.join(root, '登记机 ' + 'x'.repeat(Math.max(1, 194 - root.length)));
+  const backups = path.join(dir, 'backups');
+  const origin = 'http://127.0.0.1:' + await freePort();
+  let child;
+  t.after(async () => {
+    await stopServer(child);
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  await mkdir(dir);
+  const db = await openStorage({ dataDir: root, createDefaultStore: () => makeStore(false), normalizeStore: value => value });
+  try {
+    const copy = await backupForSync(db, backups);
+    assert.match(path.basename(copy), /^pre-sync-.*\.sqlite$/);
+    assert.ok(validateBackupDatabase(copy).users > 0);
+  } finally { db.close(); }
+  child = await startServer(origin, dir);
+  const session = await login('admin', 'admin123', origin);
+  const headers = { Cookie: session.cookie };
+  const backup = await fetchForTest(origin + '/api/admin/database-backup', { headers });
+  assert.equal(backup.status, 200);
+  const bytes = Buffer.from(await backup.arrayBuffer());
+  const auth = await request('/api/admin/database-restore/authorize', {
+    origin, session, method: 'POST', body: { currentPassword: 'admin123' },
+  });
+  const response = await fetchForTest(origin + '/api/admin/database-restore', {
+    method: 'POST', body: bytes, headers: { ...headers, 'Content-Type': 'application/vnd.sqlite3',
+      'X-OpenLabStock-Restore-Token': auth.payload.token },
+  });
+  assert.equal(response.status, 200);
+  const files = await readdir(backups);
+  assert.equal(files.length, 2);
+  assert.ok(files.some(name => /^pre-restore-.*\.sqlite$/.test(name)));
+  assert.equal((await request('/api/bootstrap', { origin, session })).response.status, 401);
+  await login('admin', 'admin123', origin);
+});
 
 for (const failure of ['upload', 'rollback']) {
   test(`恢复中断时核对原库和回退文件 (${failure})`, async t => {

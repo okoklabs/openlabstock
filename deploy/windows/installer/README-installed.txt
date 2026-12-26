@@ -3,6 +3,8 @@ OpenLabStock for Windows
 从开始菜单打开 OpenLabStock，首次启动时设置本机所有者密码。
 在「系统设置 → 数据管理」查看备份、下载完整账本或从旧电脑恢复。
 更新前请下载备份并停止旧版。升级后先核对库存。卸载程序会保留账本。
+已配对的登记机请先升级库存服务器，使用实验室账号或网页「个人码」登记。
+个人文件请放在程序目录以外。卸载后目录中可能保留个人文件和旧版资源。
 可在「系统设置 → 系统状态」选择每天检查更新，不会自动安装。
 
 Start OpenLabStock from the Start menu. It runs the local inventory service in

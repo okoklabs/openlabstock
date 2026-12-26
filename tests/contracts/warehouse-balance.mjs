@@ -11,14 +11,13 @@ export function warehouseBalanceContract(test, openFixture) {
     assert.notEqual(a, b);
     assert.deepEqual(await fixture.balances(), { total: 11, transactions: 0, byWarehouse: { [a]: 1, [b]: 10 } });
     const stock = async desk => (await desk.request('/api/bootstrap')).materials.find(m => m.id === item).quantity;
+    const login = desk => desk.request('/api/login', { username: member.username, password: fixture.memberPassword }, '');
     const withdraw = async (desk, quantity) => {
-      const password = randomUUID();
-      await desk.request('/api/users/' + member.id + '/reset-password', { newPassword: password });
-      const session = await desk.request('/api/login', { username: member.username, password }, '');
+      const session = await login(desk);
       await desk.request('/api/transactions', { type: 'out', materialId: item, quantity, counterparty: 'Lab' }, session, 201);
       assert.equal((await desk.status()).pending, 1);
     };
-    return { ...fixture, stock, withdraw };
+    return { ...fixture, stock, withdraw, login };
   }
 
   test('分仓争用：调拨与网页出库不能同时扣走最后一件，成功方重试不重复扣减', async t => {
@@ -39,8 +38,9 @@ export function warehouseBalanceContract(test, openFixture) {
   });
 
   test('同仓最后一件：网页已出库，离线重复领用作废后不回增余额，也不借用其他仓库存', { timeout: 60000 }, async t => {
-    const { a, b, site, stock, withdraw, onlineWithdrawal, balances } = await setup(t);
+    const { a, b, site, stock, withdraw, login, onlineWithdrawal, balances } = await setup(t);
     await withTerminal(await site(a), async desk => {
+      await login(desk);
       desk.link.offline = true;
       await withdraw(desk, 1);
       const id = randomUUID();
@@ -62,10 +62,11 @@ export function warehouseBalanceContract(test, openFixture) {
   });
 
   test('分仓联验：双机断网领用与调拨冲突，重启后复核原单并恢复两仓余额', { timeout: 75000 }, async t => {
-    const { a, b, site, stock, transfer, withdraw, balances } = await setup(t);
+    const { a, b, site, stock, transfer, withdraw, login, balances } = await setup(t);
     const firstSite = await site(a);
     const secondSite = await site(b);
     await withTerminal(firstSite, first => withTerminal(secondSite, async second => {
+      await Promise.all([login(first), login(second)]);
       first.link.offline = second.link.offline = true;
       await Promise.all([withdraw(first, 1), withdraw(second, 2)]);
       assert.equal(await transfer(a, b, 0.5, randomUUID()), 201);

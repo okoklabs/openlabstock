@@ -212,10 +212,22 @@ function Invoke-Uninstaller {
     }
 }
 
-function Assert-Uninstalled {
+function Assert-Uninstalled([switch]$KeepUserFiles) {
     $exitCode = Invoke-Uninstaller
     if ($exitCode -ne 0) { throw "Uninstaller exited with code $exitCode." }
-    if (Test-Path -LiteralPath $installPath) { throw 'Uninstaller left the program directory behind.' }
+    foreach ($owned in @('Uninstall.exe', 'launcher.mjs', 'runtime\node.exe', 'app\server.mjs')) {
+        if (Test-Path -LiteralPath (Join-Path $installPath $owned)) { throw "Uninstaller left $owned behind." }
+    }
+    if (!$KeepUserFiles -and (Test-Path -LiteralPath $installPath)) { throw 'Uninstaller left the program directory behind.' }
+}
+
+function Assert-UserFiles {
+    foreach ($file in $userFiles) {
+        if (!(Test-Path -LiteralPath $file -PathType Leaf) -or [IO.File]::ReadAllText($file) -ne $sentinel) {
+            throw 'Setup changed a file outside its own package.'
+        }
+    }
+    Write-Output '[smoke] user files in the program directory and a nested folder are intact'
 }
 
 function Invoke-AdminLogin {
@@ -302,10 +314,14 @@ try {
     } | Out-Null
     Write-Output '[smoke] stop the initial service before candidate upgrade'
     Stop-OpenLabStock
+    $sentinel = [guid]::NewGuid().ToString('N')
+    $userFiles = @((Join-Path $installPath '个人备份.sqlite'), (Join-Path $installPath 'app\库存清单.csv'))
+    foreach ($file in $userFiles) { [IO.File]::WriteAllText($file, $sentinel) }
 
     if ($previous) {
         Write-Output "[smoke] cross-version upgrade $($initialInstaller.Name) to $($candidate.Name)"
         Install-OpenLabStock -Setup $candidate -Upgrade
+        Assert-UserFiles
         Start-OpenLabStock -ExpectedSetup $candidate
         Invoke-AdminLogin
         $snapshot = Invoke-RestMethod -Uri "$baseUrl/api/bootstrap" -NoProxy -WebSession $session -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
@@ -326,6 +342,10 @@ try {
 
     Write-Output '[smoke] candidate reinstall while retaining SQLite data'
     Install-OpenLabStock -Setup $candidate -Upgrade
+    Assert-UserFiles
+    foreach ($shortcut in @('OpenLabStock.lnk', 'Stop OpenLabStock.lnk', 'Backup OpenLabStock.lnk')) {
+        if (!(Test-Path -LiteralPath (Join-Path $shortcuts $shortcut) -PathType Leaf)) { throw "Missing shortcut after upgrade: $shortcut." }
+    }
     $recoveryShortcut = Join-Path $shortcuts '重置本机管理员密码.lnk'
     if (!(Test-Path -LiteralPath $recoveryShortcut -PathType Leaf)) { throw 'Missing owner recovery Start menu shortcut.' }
     $recoveryTarget, $recoveryArguments = Read-RecoveryShortcut $recoveryShortcut
@@ -417,12 +437,22 @@ try {
     }
 
     Write-Output '[smoke] uninstall without deleting database or backup'
-    Assert-Uninstalled
+    Assert-Uninstalled -KeepUserFiles
+    Assert-UserFiles
     if (Test-Path -LiteralPath (Join-Path $shortcuts '重置本机管理员密码.lnk')) { throw 'Uninstall left the owner recovery shortcut behind.' }
     if (!(Test-Path -LiteralPath $database -PathType Leaf) -or !(Get-ChildItem -LiteralPath $backupDirectory -Filter '*.sqlite' -File)) {
         throw 'Uninstall removed local data or backups.'
     }
 
+    Write-Output '[smoke] refuse fresh installation in a folder containing user files'
+    New-Item -Path 'HKCU:\Software\OpenLabStock' -Force | Out-Null
+    Set-ItemProperty -LiteralPath 'HKCU:\Software\OpenLabStock' -Name InstallDir -Value $installPath
+    $refused = Start-Process -FilePath $candidate.FullName -ArgumentList '/S' -PassThru -WindowStyle Hidden
+    if ((Wait-SmokeProcess $refused 120000 'Occupied folder check') -eq 0 -or (Test-Path -LiteralPath $uninstaller)) {
+        throw 'Setup accepted a non-empty folder without an installed application.'
+    }
+    Assert-UserFiles
+    $installPath = Join-Path $scratch.FullName 'OpenLabStock clean reinstall'
     Install-OpenLabStock
     Write-Output '[smoke] reinstall and verify retained inventory'
     Start-OpenLabStock

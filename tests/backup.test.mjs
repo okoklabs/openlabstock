@@ -82,6 +82,26 @@ test('备份脚本发布带校验清单的原子 SQLite 快照', async () => {
   }
 });
 
+test('较长的 Windows 备份目录不会因中间文件名过长而失败', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'ols-long-backup-'));
+  try {
+    await createDatabase(dataDir);
+    const backupDir = path.join(dataDir, '仓库备份 ' + 'x'.repeat(Math.max(1, 195 - dataDir.length)));
+    await run(process.execPath, ['scripts/backup.mjs'], {
+      cwd: rootDir, env: { ...process.env, DATA_DIR: dataDir, BACKUP_DIR: backupDir },
+    });
+    const files = (await readdir(backupDir)).sort();
+    assert.equal(files.length, 2);
+    assert.match(files[0], /\.sqlite$/);
+    assert.equal(files[1], files[0] + '.json');
+    const manifest = JSON.parse(await readFile(path.join(backupDir, files[1]), 'utf8'));
+    assert.equal(manifest.integrity, 'ok');
+    assert.equal(manifest.database, files[0]);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('备份校验失败时不会留下可误用的快照或清单', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-backup-invalid-'));
   const backupDir = path.join(dataDir, 'backups');

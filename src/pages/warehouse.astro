@@ -12,7 +12,8 @@ import '../styles/warehouse.css';
   </head>
   <body>
     <header class="warehouse-header">
-      <strong class="terminal-brand"><ScanLine size={24} aria-hidden="true" /> OpenLabStock <span>仓库登记</span></strong>
+      <strong class="terminal-brand" id="terminal-brand"><ScanLine size={24} aria-hidden="true" /> OpenLabStock <span>仓库登记</span></strong>
+      <strong class="terminal-brand" id="personal-brand" hidden><QrCode size={21} aria-hidden="true" /><bdi id="personal-site"></bdi></strong>
       <div class="header-actions">
         <span id="sync-indicator" class="sync-indicator" role="status" hidden></span>
         <a id="sync-review-link" href="/warehouse/?sync=1" hidden>同步详情</a>
@@ -42,7 +43,7 @@ import '../styles/warehouse.css';
         <div id="badge-camera-slot"></div>
         <details id="manual-login">
           <summary>使用账号密码</summary>
-          <p class="hint" id="local-login-help" hidden>登记机密码由管理员单独设置，和网页登录密码分开。没有登记机密码时，请刷卡或扫个人码。</p>
+          <p class="hint" id="local-login-help" hidden>使用实验室工作台的账号和密码。首次在这台电脑登记时请联网。</p>
           <form id="login-form" class="login-form">
             <label class="input-label"><span id="account-label">账号</span><input name="username" maxlength="120" autocomplete="username" required /></label>
             <label class="input-label"><span id="password-label">密码</span><input name="password" type="password" maxlength="128" autocomplete="off" required /></label>
@@ -52,8 +53,8 @@ import '../styles/warehouse.css';
         </div>
         <details id="warehouse-recovery">
           <summary>忘记密码？</summary>
-          <p class="hint">成员请联系实验室管理员重置。服务器所有者请联系服务器维护人员。</p>
-          <p class="hint">Windows 本机所有者请先保存登记，用启动软件的 Windows 账号在开始菜单打开「重置本机管理员密码」，便携版双击 Reset Password.cmd。按提示确认停服和备份，重启后用临时密码登录工作台。</p>
+          <p class="hint" id="member-recovery">成员请联系实验室管理员重置。服务器所有者请联系服务器维护人员。</p>
+          <p class="hint" id="device-recovery">Windows 本机所有者请先保存登记，用启动软件的 Windows 账号在开始菜单打开「重置本机管理员密码」，便携版双击 Reset Password.cmd。按提示确认停服和备份，重启后用临时密码登录工作台。</p>
         </details>
         <a id="badge-settings" class="low-link" href="/warehouse/?setup=1" hidden>管理个人码与卡片</a>
         <div class="warehouse-purpose">
@@ -216,6 +217,7 @@ import '../styles/warehouse.css';
           <button type="button" id="test-devices" aria-haspopup="dialog"><ScanBarcode size={20} aria-hidden="true" />设备自检</button>
           <button id="handoff-terminal" type="button"><LogOut size={16} aria-hidden="true" /><span id="handoff-terminal-label">退出并进入登记待机</span></button>
         </div>
+        <p class="hint" id="lab-code-help" hidden>请用自己的手机登录实验室网页，点顶部「个人码」即可查看、保存、作废或换发。原来在登记机上生成的旧码已停用。</p>
         <div class="member-picker" id="member-picker">
           <div class="input-label">
             <label for="member-search">查找成员</label>
@@ -243,20 +245,25 @@ import '../styles/warehouse.css';
           <div class="actions"><button type="button" id="device-done" class="primary">完成自检</button></div>
         </dialog>
         <div id="member-credentials" hidden>
-          <div class="credential-section">
+          <div class="credential-section" id="code-section">
             <h3 id="badge-heading">个人二维码</h3>
             <p id="badge-status" class="hint" aria-live="polite"></p>
             <form id="personal-code-form">
               <div class="actions">
                 <button id="view-badge" type="submit" class="primary" value="view" aria-controls="issued" aria-expanded="false"><QrCode size={18} aria-hidden="true" /><span id="view-badge-label">查看个人码</span></button>
-                <button id="replace-badge" type="submit" value="replace" hidden>更换个人码</button>
-                <button id="revoke-badge" type="submit" value="revoke" hidden>停用个人码</button>
               </div>
             </form>
             <div id="issued" hidden>
               <canvas id="badge-qr" role="img" aria-label="成员个人二维码"></canvas>
-              <button id="save-badge" type="button" aria-describedby="save-badge-help"><ArrowDownToLine size={16} aria-hidden="true" />保存 PNG</button>
+              <div class="actions">
+                <button id="save-badge" type="button" aria-describedby="save-badge-help"><ArrowDownToLine size={16} aria-hidden="true" />保存 PNG</button>
+                <button id="print-badge" type="button">打印个人码</button>
+              </div>
               <p class="hint" id="save-badge-help">可存到自己的设备或打印。此码只用于这台电脑的仓库登记，请勿转发。使用共用电脑时，请勿把图片留在下载目录。</p>
+            </div>
+            <div id="badge-management" class="actions">
+              <button id="replace-badge" form="personal-code-form" type="submit" value="replace" hidden>更换个人码</button>
+              <button id="revoke-badge" form="personal-code-form" type="submit" value="revoke" hidden>停用个人码</button>
             </div>
           </div>
           <div class="credential-section" id="card-section">

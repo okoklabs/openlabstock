@@ -12,8 +12,8 @@ type Line = { item: Item; quantity: number; choice: string; counterparty?: strin
 type Identity = { sessionId: string; receiptScope: string; name: string; group: string; expiresInMs: number; canExtend: boolean };
 type Member = { id: string; name: string; username: string; groupName?: string; cardBound: boolean };
 type BadgeStatus = 'ready' | 'active' | 'legacy' | 'revoked';
-type BadgeResult = { badgeStatus: BadgeStatus; code?: string };
-type Credentials = { name: string; badgeStatus: BadgeStatus; cardBound: boolean };
+type BadgeResult = { badgeStatus: BadgeStatus; code?: string; revision?: string };
+type Credentials = { name: string; badgeStatus: BadgeStatus; cardBound: boolean; revision?: string };
 type SyncStatus = WarehouseSyncProgress & { enabled: boolean; mixedBatchSync?: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
 type SyncReview = SyncStatus & { warehouseId?: string; deviceId?: string; awaitingReview?: boolean; blocked?: {
   reason: string; operationId: string; attempt?: number; occurredAt: string; direction: string; itemCount: number;
@@ -43,6 +43,8 @@ let memberSelectionVersion = 0;
 let badgeVisibilityVersion = 0;
 let badgeStatus: BadgeStatus | undefined;
 let ownCredentials = false;
+const labBadge = new URLSearchParams(location.search).get('mine') === 'lab';
+let badgeRevision: string | undefined;
 const viewBadge = button('view-badge');
 const replaceBadge = button('replace-badge');
 const revokeBadge = button('revoke-badge');
@@ -83,7 +85,7 @@ async function api<T>(path: string, body?: object, sessionId = identity?.session
   const headers: Record<string, string> = {};
   if (body) headers['Content-Type'] = 'application/json';
   if (sessionId) headers['X-Warehouse-Session'] = sessionId;
-  const response = await fetch(`/api/warehouse/${path}`, {
+  const response = await fetch(path === 'member-badge' ? '/api/member-badge' : `/api/warehouse/${path}`, {
     method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store', signal: AbortSignal.timeout(12_000),
   });
@@ -299,7 +301,7 @@ async function startCamera() {
       if (!key || key === lastCode) return;
       lastCode = key;
       if (readingBadge) {
-        if (!/^OLS1[A-F0-9]{32}$/i.test(code)) {
+        if (!/^OLS[12][A-F0-9]{32}$/i.test(code)) {
           setCameraStatus('请先扫个人码，识别成员后再扫物品。', true);
           return;
         }
@@ -858,11 +860,12 @@ async function identify(payload: { code: string } | { username: FormDataEntryVal
   } catch (error) {
     if (!(error instanceof RequestError) || error.status !== 401) throw error;
     if ('code' in payload) {
-      message('未识别到成员。请重扫个人码或刷已绑定的卡，也可改用账号密码。', true);
+      message(labCodes && /^OLS[12][A-F0-9]{32}$/i.test(payload.code.trim())
+        ? error.message : '未识别到成员。请重扫个人码或刷已绑定的卡，也可改用账号密码。', true);
     } else {
       message(element('local-login-help').hidden
         ? '账号或密码不正确。请重新输入，或点「忘记密码？」查看重置方法。'
-        : '请核对个人账号和登记机密码，也可以刷卡或扫个人码。', true);
+        : '请核对实验室账号和密码，也可以刷卡或扫个人码。', true);
       form('login-form').querySelector<HTMLInputElement>('[name="username"]')!.focus();
     }
     return;
@@ -927,7 +930,7 @@ async function lookupItem(value: string, viaCamera = false) {
   if (pending) return;
   if (!value) return loadCatalog(new URLSearchParams({ browse: 'categories' }));
   const report = viaCamera ? setCameraStatus : message;
-  if (/^OLS1[A-F0-9]{32}$/i.test(value)) {
+  if (/^OLS[12][A-F0-9]{32}$/i.test(value)) {
     report('这是个人码。请先点击「结束 / 换人」，再为下一位成员识别。', true);
     if (!viaCamera) {
       scan.value = '';
@@ -1017,7 +1020,7 @@ scan.addEventListener('input', (event) => {
   clearResults();
   const value = scan.value.trim();
   if (!value || (event as InputEvent).isComposing || value.length > 120 ||
-    /^(?:OLS1|https?:|[0-9]+$)/i.test(value) || inventoryTargetFromQrText(value)) return;
+    /^(?:OLS[12]|https?:|[0-9]+$)/i.test(value) || inventoryTargetFromQrText(value)) return;
   searchTimer = window.setTimeout(() => {
     if (!busy && !pending && document.activeElement === scan) void loadCatalog(new URLSearchParams({ q: value }), true);
   }, 300);
@@ -1238,6 +1241,9 @@ window.addEventListener('pageshow', (event) => {
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) hideBadge(); });
 
+button('print-badge').addEventListener('click', () => {
+  if (!busy && !document.hidden && !element('issued').hidden) window.print();
+});
 button('save-badge').addEventListener('click', () => {
   if (busy || document.hidden || element('issued').hidden) return;
   const canvas = element<HTMLCanvasElement>('badge-qr');
@@ -1286,16 +1292,17 @@ function updateBadgeControls() {
   const label = {
     ready: '首次查看时自动生成，无需管理员发码。',
     active: '个人码可用。再次查看不会改变二维码。',
-    legacy: ownCredentials ? '已保存的旧码仍可使用。如需查看新码，请联系管理员更换。' : '旧码仍可使用，但无法在本机重新显示。需要新码时再更换。',
-    revoked: ownCredentials ? '个人码已停用。请联系管理员重新启用，或用账号密码登记。' : '个人码已停用。重新启用会生成一个新码。',
+    legacy: '已保存的旧码仍可使用。需要新码时可自行换发。',
+    revoked: ownCredentials ? '个人码已作废。需要时可自行换发。' : '个人码已停用。重新启用会生成一个新码。',
   };
   element('badge-status').textContent = badgeStatus ? label[badgeStatus] : '正在读取个人码状态…';
   viewBadge.hidden = badgeStatus === 'legacy' || badgeStatus === 'revoked';
   viewBadge.disabled = !badgeStatus || busy;
-  replaceBadge.hidden = ownCredentials || !badgeStatus || badgeStatus === 'ready';
+  replaceBadge.hidden = !badgeStatus || badgeStatus === 'ready';
   replaceBadge.disabled = busy;
-  replaceBadge.textContent = badgeStatus === 'revoked' ? '重新启用个人码' : '更换个人码';
-  revokeBadge.hidden = ownCredentials || (badgeStatus !== 'active' && badgeStatus !== 'legacy');
+  replaceBadge.textContent = ownCredentials ? '换发个人码' : badgeStatus === 'revoked' ? '重新启用个人码' : '更换个人码';
+  revokeBadge.textContent = ownCredentials ? '作废个人码' : '停用个人码';
+  revokeBadge.hidden = badgeStatus !== 'active' && badgeStatus !== 'legacy';
   revokeBadge.disabled = busy;
 }
 
@@ -1445,21 +1452,27 @@ onSubmit('personal-code-form', async (event) => {
   const member = membersById.get(selectedMemberId);
   if ((!ownCredentials && !member) || !badgeStatus) return;
   const action = (event.submitter as HTMLButtonElement | null)?.value ?? 'view';
-  if (ownCredentials && action !== 'view') return;
   const selection = memberSelectionVersion;
   const hiding = action === 'view' && !element('issued').hidden;
   hideBadge();
   if (hiding) return;
   const visible = badgeVisibilityVersion;
-  if (action !== 'view') {
+  if (ownCredentials && action !== 'view') {
+    const title = action === 'revoke' ? '作废个人码' : '换发个人码';
+    const note = labBadge ? '登记机同步后才会拒绝旧码。若已丢失，请提醒实验室让离线的登记机联网。' : '已保存或打印的旧码将立即失效。';
+    if (!await confirmWarehouseAction(title + '？', note + '账号密码和已绑定的卡不受影响。', title)) return;
+  } else if (action !== 'view') {
     const title = action === 'revoke' ? '停用个人码' : badgeStatus === 'revoked' ? '重新启用个人码' : '更换个人码';
     const description = action === 'revoke' ? `${member?.name} 的旧码将立即失效。仍可使用已绑定的卡或账号密码登记。`
       : `将为 ${member?.name} 生成新码。此前保存的二维码不能再用。`;
     if (!await confirmWarehouseAction(title + '？', description, title)) return;
   }
-  const result = await api<BadgeResult>('badge', { action, ...(member ? { userId: member.id } : {}) });
+  const result = labBadge ? await api<BadgeResult>('member-badge', { action, revision: badgeRevision })
+    : await api<BadgeResult>('badge', { action, ...(member ? { userId: member.id } : {}) });
   if (selection !== memberSelectionVersion) return;
+  badgeRevision = result.revision;
   badgeStatus = result.badgeStatus;
+  if (labBadge && action !== 'view') message('登记机联网同步后，旧码将失效。');
   if (!result.code || visible !== badgeVisibilityVersion) return;
   const qr = await import('qrcode');
   const drawing = await qr.toCanvas(document.createElement('canvas'), result.code, { scale: 12 });
@@ -1476,6 +1489,11 @@ onSubmit('personal-code-form', async (event) => {
 function displaySync(status: SyncStatus) {
   const previousScope = requiresSeparateBatches();
   syncStatus = status;
+  if (status.enabled) {
+    element('local-login-help').textContent = status.connection === 'unreachable'
+      ? '当前离线。最近 24 小时内在这里登录过，可用原密码登记。也可以刷卡或扫个人码。'
+      : '使用实验室工作台的账号和密码。首次在这台电脑登记时请联网。';
+  }
   if (previousScope !== requiresSeparateBatches()) showPartyScope();
   const indicator = element('sync-indicator');
   indicator.hidden = false;
@@ -1675,11 +1693,12 @@ onSubmit('sync-retry-form', async () => {
 });
 
 // Retry only the initial read, never handoff, sign-in or a stock action.
+let labCodes = false;
 async function initialStatus() {
   let delay = 1500;
   for (;;) {
     try {
-      const result = await api<{ sync: SyncStatus }>('status');
+      const result = await api<{ sync: SyncStatus; labCodes?: boolean }>('status');
       message();
       return result;
     } catch (error) {
@@ -1698,24 +1717,59 @@ void run(async () => {
     history.replaceState(null, '', '/warehouse/');
   }
   const query = new URLSearchParams(location.search);
+  element('setup').classList.toggle('personal', query.has('mine'));
   if (query.has('sync') && !query.has('mine')) {
     element('sync-review').hidden = false;
     reviewTimer = window.setInterval(() => { if (!document.hidden && !busy) void refreshSyncReview(); }, 5_000);
     await refreshSyncReview();
     return;
   }
+  if (labBadge) {
+    ownCredentials = true;
+    const site = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? 'OpenLabStock' : location.host;
+    document.title = '我的个人码 · ' + site;
+    element('terminal-brand').hidden = true;
+    element('personal-site').textContent = site;
+    element('personal-brand').hidden = false;
+    element('warehouse-intro').hidden = true;
+    const credentials = await api<Credentials>('member-badge', { action: 'status' });
+    badgeStatus = credentials.badgeStatus;
+    badgeRevision = credentials.revision;
+    element('setup-title').textContent = '我的个人码';
+    element('badge-heading').textContent = credentials.name;
+    element('save-badge-help').textContent = '可长期保存或打印。登记机联网同步后即可扫码，断网也能用。请勿转发，丢失后请立即作废或换发。';
+    for (const id of ['member-picker', 'test-devices', 'handoff-terminal', 'card-section']) element(id).hidden = true;
+    element('setup').hidden = false;
+    element('member-credentials').hidden = false;
+    return;
+  }
   const status = await initialStatus();
+  labCodes = Boolean(status.labCodes);
+  if (labCodes) {
+    element('badge-help').textContent = '在实验室网页点「个人码」，对准扫码枪或摄像头。也可以直接刷卡。';
+    element('code-section').hidden = true;
+    element('badge-settings').textContent = '管理校园卡';
+    element('setup-title').textContent = '管理校园卡';
+  }
   displaySync(status.sync);
   if (status.sync.enabled) {
     element('manual-login').querySelector('summary')!.textContent = '用个人账号登记';
     element('account-label').textContent = '个人账号';
-    element('password-label').textContent = '登记机密码';
+    element('member-recovery').textContent = '请联系管理员在实验室工作台重置密码。改密后请联网登录一次。';
+    element('device-recovery').hidden = true;
     element('local-login-help').hidden = false;
     form('login-form').querySelector('input[name="password"]')!.setAttribute('aria-describedby', 'local-login-help');
   }
   if (query.has('mine')) {
     ownCredentials = true;
     element('warehouse-intro').hidden = true;
+    if (labCodes) {
+      element('setup-title').textContent = '我的个人码';
+      for (const id of ['member-picker', 'test-devices', 'handoff-terminal']) element(id).hidden = true;
+      element('lab-code-help').hidden = false;
+      element('setup').hidden = false;
+      return;
+    }
     const credentials = await api<Credentials>('credentials');
     badgeStatus = credentials.badgeStatus;
     element('setup-title').textContent = '我的仓库个人码';
@@ -1733,7 +1787,7 @@ void run(async () => {
     members.sort((a, b) => memberNameOrder.compare(a.name, b.name) || memberNameOrder.compare(a.username, b.username));
     for (const member of members) membersById.set(member.id, member);
     element('member-source').textContent = status.sync.enabled
-      ? '这里使用本机的成员名单。找不到服务器上的成员时，请先核对同步和账号状态。'
+      ? '使用实验室账号登记。找不到成员时，请联网更新名单，或请管理员查看账号是否已启用。'
       : '需添加或启用账号？';
     renderMemberMatches();
     element('setup').hidden = false;

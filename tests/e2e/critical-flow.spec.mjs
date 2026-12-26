@@ -1728,7 +1728,7 @@ test('未确认接收端支持时提示分单，仍可登记统一去向', { tag
   await page.goto(baseUrl + '/warehouse/');
   await page.getByText('用个人账号登记', { exact: true }).click();
   await page.getByLabel('个人账号', { exact: true }).fill('student');
-  await page.getByLabel('登记机密码', { exact: true }).fill('demo123');
+  await page.getByLabel('密码', { exact: true }).fill('demo123');
   await page.getByRole('button', { name: '开始登记' }).click();
   const field = page.getByLabel('扫码或查找物品');
   for (const item of items) {
@@ -2315,13 +2315,14 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     if (offline) return outgoing.destroy();
     const target = new URL(center.url + incoming.url);
     const upload = incoming.method === 'POST' && target.pathname === '/api/warehouse-sync/receive';
-    if (!upload && !(incoming.method === 'GET' && target.pathname === '/api/warehouse-sync/baseline')) {
+    const login = incoming.method === 'POST' && target.pathname === '/api/warehouse-sync/member-login';
+    if (!upload && !login && !(incoming.method === 'GET' && target.pathname === '/api/warehouse-sync/baseline')) {
       return outgoing.writeHead(404).end();
     }
     try {
       const chunks = [];
       for await (const chunk of incoming) chunks.push(chunk);
-      const response = await fetch(target, { method: incoming.method, body: upload ? Buffer.concat(chunks) : undefined,
+      const response = await fetch(target, { method: incoming.method, body: upload || login ? Buffer.concat(chunks) : undefined,
         headers: { Authorization: incoming.headers.authorization, 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(5_000) });
       const body = await response.text();
@@ -2372,8 +2373,24 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
 
     await page.context().route('**/*', (route) => new URL(route.request().url()).origin === terminal.url ? route.continue() : route.abort());
     const { show } = await installTestCamera(page);
+    await page.goto(`${terminal.url}/warehouse/?mine=1`);
+    await expect(page.locator('#lab-code-help')).toBeVisible();
+    await expect(page.locator('#view-badge')).toBeHidden();
+    await page.goto(`${terminal.url}/warehouse/`);
+    await page.locator('#badge').fill('OLS1' + 'A'.repeat(32));
+    await page.locator('#badge').press('Enter');
+    await expect(page.locator('#notice')).toContainText('这张旧码已停用');
+    await page.locator('#manual-login summary').click();
+    await page.locator('#login-form [name=username]').fill(user.username);
+    await page.locator('#login-form [name=password]').fill('camera-sync-fixture');
+    await page.getByRole('button', { name: '开始登记' }).click();
+    await expect(page.locator('#member-name')).toHaveText(user.name);
+    await page.locator('#end-session').click();
+    await expect(page.locator('#manual-login')).toBeVisible();
     await page.goto(`${terminal.url}/warehouse/?setup=1`);
     await selectWarehouseMember(page, user.username);
+    await expect(page.locator('#setup-title')).toHaveText('管理校园卡');
+    await expect(page.locator('#code-section')).toBeHidden();
     const card = '00007326';
     await page.getByLabel('读取卡号').fill(card);
     await page.getByRole('button', { name: '保存绑定' }).click();
@@ -2385,8 +2402,9 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     const manual = page.getByText('用个人账号登记', { exact: true });
     await manual.click();
     await expect(page.getByLabel('个人账号', { exact: true })).toBeVisible();
-    await expect(page.getByLabel('登记机密码', { exact: true })).toBeVisible();
-    await expect(page.locator('#local-login-help')).toContainText('和网页登录密码分开');
+    await expect(page.getByLabel('密码', { exact: true })).toBeVisible();
+    await expect(page.locator('#local-login-help')).toContainText('当前离线');
+    await expect(page.locator('#manual-login')).not.toContainText('登记机密码');
     await manual.click();
     const badge = page.getByLabel('个人码或卡号');
     await badge.fill(card);
@@ -3052,6 +3070,61 @@ test('系统设置在保存实验室信息和切换标签后只显示当前面�
   expect(hasHorizontalOverflow, `${testInfo.project.name} 的系统设置不应产生页面级横向滚动`).toBe(false);
 });
 
+test('网页成员自己查看、保存、打印、作废和换发固定个人码', { tag: '@flow-profile' }, async ({ page, request }, testInfo) => {
+  const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
+  try {
+    const url = center.url;
+    expect((await request.post(url + '/api/login', { data: { username: 'admin', password: 'admin123' } })).ok()).toBeTruthy();
+    expect((await request.post(url + '/api/warehouse-sync/settings', {
+      data: { action: 'pairing-code', origin: url },
+    })).ok()).toBeTruthy();
+    expect((await page.request.post(url + '/api/login', { data: { username: 'student', password: 'demo123' } })).ok()).toBeTruthy();
+    expect((await page.request.get(url + '/warehouse/')).status()).toBe(404);
+    await page.goto(url);
+    const quickCode = page.getByRole('link', { name: '我的个人码', exact: true });
+    await expect(quickCode).toBeVisible();
+    if (testInfo.project.name === 'desktop') {
+      const profile = await openSystemSettings(page, testInfo);
+      await profile.getByRole('link', { name: '查看我的个人码' }).click();
+    } else {
+      await quickCode.click();
+    }
+    await expect(page.locator('#setup-title')).toHaveText('我的个人码');
+    await expect(page.locator('#personal-site')).toHaveText('OpenLabStock');
+    await expect(page.locator('#terminal-brand')).toBeHidden();
+    await expect(page).toHaveTitle('我的个人码 · OpenLabStock');
+    await expect(page.locator('#member-picker')).toBeHidden();
+    await expect(page.locator('#handoff-terminal')).toBeHidden();
+    const canvas = page.locator('#badge-qr');
+    const show = async () => {
+      await page.locator('#view-badge').click();
+      await expect(canvas).toBeVisible();
+      return canvas.evaluate(node => node.toDataURL());
+    };
+    const original = await show();
+    await page.reload();
+    expect(await show()).toBe(original);
+    const download = page.waitForEvent('download');
+    await page.locator('#save-badge').click();
+    expect((await readFile(await (await download).path())).toString('base64')).toBe(original.split(',')[1]);
+    await page.emulateMedia({ media: 'print' });
+    await expect(canvas).toBeVisible();
+    await expect(page.locator('#print-badge')).toBeHidden();
+    await page.emulateMedia({ media: 'screen' });
+    await page.locator('#revoke-badge').click();
+    await page.locator('#confirm-credential').click();
+    await expect(page.locator('#badge-status')).toContainText('已作废');
+    await page.reload();
+    await expect(page.locator('#badge-status')).toContainText('已作废');
+    await expect(canvas).toBeHidden();
+    await page.locator('#replace-badge').click();
+    await page.locator('#confirm-credential').click();
+    await expect(canvas).toBeVisible();
+    expect(await canvas.evaluate(node => node.toDataURL())).not.toBe(original);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  } finally { await center.stop(); }
+});
+
 test('普通成员打开系统设置时只显示个人账号面板', { tag: '@flow-profile' }, async ({ page }, testInfo) => {
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
@@ -3092,7 +3165,9 @@ test('普通成员打开系统设置时只显示个人账号面板', { tag: '@fl
   const image = await readFile(await download.path());
   expect(image.equals(Buffer.from(expectedImage, 'base64'))).toBe(true);
   expect(image.readUInt32BE(16)).toBeGreaterThanOrEqual(384);
-  await expect(page.getByRole('button', { name: '更换个人码' })).toBeHidden();
+  await expect(page.getByRole('button', { name: '换发个人码' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '作废个人码' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '打印个人码' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   if (process.env.WAREHOUSE_QA_SCREENSHOTS) await page.screenshot({ path: testInfo.outputPath('own-warehouse-code.png') });
   const maintenance = await page.request.get(`${baseUrl}/api/admin/maintenance-status`);

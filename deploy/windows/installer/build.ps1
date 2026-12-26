@@ -106,6 +106,27 @@ try {
         $stream.Dispose()
     }
 
+    # Bake literal file paths into the uninstaller, independent of the live folder's
+    # contents. A user may have saved a spreadsheet or a backup alongside the app.
+    $relativeEntries = @(Get-ChildItem -LiteralPath $payload.FullName -Force -Recurse | ForEach-Object {
+        $relative = $_.FullName.Substring($payload.FullName.Length + 1)
+        if ($relative -match '["$*?:|<>\r\n]' -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unsafe entry in the installer file list.'
+        }
+        [pscustomobject]@{ Path = $relative; Directory = $_.PSIsContainer }
+    })
+    $removeList = Join-Path $scratch.FullName 'remove-files.nsh'
+    $guardList = Join-Path $scratch.FullName 'check-paths.nsh'
+    $commands = foreach ($entry in ($relativeEntries | Sort-Object { $_.Path.Length } -Descending)) {
+        $operation = if ($entry.Directory) { 'RMDir' } else { 'Delete' }
+        '{0} "$INSTDIR\{1}"' -f $operation, $entry.Path
+    }
+    $guards = foreach ($entry in ($relativeEntries | Sort-Object { $_.Path.Length })) {
+        '!insertmacro CheckInstallPath "$INSTDIR\{0}"' -f $entry.Path
+    }
+    [IO.File]::WriteAllLines($removeList, [string[]]$commands, [Text.UTF8Encoding]::new($true))
+    [IO.File]::WriteAllLines($guardList, [string[]]$guards, [Text.UTF8Encoding]::new($true))
+
     $nsi = Join-Path $PSScriptRoot 'OpenLabStock.nsi'
     $stagedInstaller = Join-Path $scratch.FullName $installerName
     $arguments = @(
@@ -115,6 +136,8 @@ try {
         "/DInstallerVersion=$installerVersion",
         "/DPayloadDir=$($payload.FullName)",
         "/DOutputDir=$($scratch.FullName)",
+        "/DRemoveList=$removeList",
+        "/DGuardList=$guardList",
         $nsi
     )
     & $compiler @arguments

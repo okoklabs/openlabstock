@@ -13,6 +13,17 @@ import { diffBaseline, isRegularBaseline, restoreBaseline } from '../../packages
 
 const isId = (value) => typeof value === 'string' && materialIdPattern.test(value);
 
+function validBadgeDirectory(directory) {
+  if (directory === undefined) return true; // Older receivers have no directory.
+  if (!directory || typeof directory !== 'object' || Array.isArray(directory)) return false;
+  const members = new Set();
+  for (const [digest, member] of Object.entries(directory)) {
+    if (!/^[a-f0-9]{64}$/.test(digest) || !isId(member) || members.has(member)) return false;
+    members.add(member);
+  }
+  return true;
+}
+
 function retryDelay(headers) {
   const value = headers?.get('retry-after')?.trim();
   if (!value) return 0;
@@ -189,6 +200,7 @@ export async function checkWarehouseConnection(config, { initialize = false, aft
   const url = new URL(warehouseSyncBaselinePath, config.destination);
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
   if (initialize) url.searchParams.set('initialize', '1');
+  if (initialize) url.searchParams.set('memberBadges', '1');
   if (initialize && history) url.searchParams.set('history', '1');
   if (initialize && history && reviewHistory) url.searchParams.set('historyIndex', '1');
   if (initialize && mergeAttempt) url.searchParams.set('mergeAttempt', mergeAttempt);
@@ -209,6 +221,7 @@ export async function checkWarehouseConnection(config, { initialize = false, aft
   const payload = await response.json().catch(() => null);
   if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
     || (payload.materialLabels !== undefined && !Array.isArray(payload.materialLabels))
+    || !validBadgeDirectory(payload.memberBadges)
     || payload.afterOperation !== afterOperation || !payload.baseline
     || payload.revision !== hash(JSON.stringify([1, afterOperation, payload.baseline])).toString('hex')
     || (initialize && !validSetupBaseline(payload.baseline))) {
@@ -235,7 +248,7 @@ export function queueWarehouseRegistration(view, config, user, registration, occ
 function queueOperation(view, config, user, content, occurredAt, recordIds) {
   if (config?.mode !== 'terminal') return;
   if (view.warehouseSync.isLocalSetupOwner(user.id)) {
-    throw failure(403, '请使用从服务器同步的成员账号登记。本机管理员负责设置和成员密码。');
+    throw failure(403, '请用个人账号、个人码或已绑定的卡登记。本机管理员仅负责设备设置。');
   }
   const lines = operationLines(content);
   if (lines.some(({ kind }) => kind === 'unit') && view.warehouseSync.inventoryUnitSync() === false) {
@@ -521,10 +534,14 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
 export function commitWarehouseBaseline(sync, update) {
   if (update.directoryOnly) {
     if (!sync.applyPendingDirectory(update)) return false;
+    if (update.memberBadges) sync.saveBadgeDirectory(update.memberBadges);
+    if (update.memberAccess) sync.reconcileLogins(update.memberAccess);
     sync.saveCapabilities(update);
     return true;
   }
   if (!sync.applyBaseline(update)) return false;
+  if (update.memberBadges) sync.saveBadgeDirectory(update.memberBadges);
+  if (update.memberAccess) sync.reconcileLogins(update.memberAccess);
   if (update.baseline) sync.saveCheckpoint?.(update.checkpoint);
   sync.saveCapabilities(update);
   sync.markSyncSuccess(new Date().toISOString());
@@ -532,9 +549,15 @@ export function commitWarehouseBaseline(sync, update) {
 }
 
 export function createWarehousePull(withStorageMutation) {
-  return (view, config, isCurrent) => pullWarehouseBaseline(view, config, (update) =>
+  return async (view, config, isCurrent) => {
+    const status = await pullWarehouseBaseline(view, config, (update) =>
     // A successful connection test can supersede this pull even while it waits for the writer.
-    withStorageMutation((write) => isCurrent() && commitWarehouseBaseline(write.warehouseSync, update)));
+      withStorageMutation((write) => isCurrent() && commitWarehouseBaseline(write.warehouseSync, update)));
+    if (status === 'unauthorized') {
+      await withStorageMutation(write => isCurrent() && write.warehouseSync.reconcileLogins({}));
+    }
+    return status;
+  };
 }
 
 export async function pullWarehouseBaseline(view, config, apply) {
@@ -544,6 +567,8 @@ export async function pullWarehouseBaseline(view, config, apply) {
   const refreshDirectory = view.warehouseSync.needsMemberDirectoryRefresh();
   const url = new URL(warehouseSyncBaselinePath, config.destination);
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2', accounts: '1' });
+  url.searchParams.set('memberAccess', '1');
+  url.searchParams.set('memberBadges', '1');
   if (!refreshDirectory) restoreCheckpoint(view.warehouseSync, config, revision);
   const previous = baselineCache.get(config);
   if (!refreshDirectory) {
@@ -564,7 +589,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
     return 'unreachable';
   }
   if (payload?.version !== 1 || payload.warehouseId !== config.warehouseId || payload.deviceId !== config.deviceId
-    || payload.afterOperation !== afterOperation) return 'attention';
+    || payload.afterOperation !== afterOperation || !validBadgeDirectory(payload.memberBadges)) return 'attention';
   const inventoryUnitSync = readInventoryUnitSync(payload.inventoryUnitSync);
   let baseline = payload.baseline;
   if ('delta' in payload) {
@@ -577,6 +602,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
   }
   const update = {
     afterOperation, expectedRevision: revision, revision: payload.revision, baseline, directoryOnly,
+    memberAccess: payload.memberAccess, memberBadges: payload.memberBadges ?? {},
     reviewVersion: payload.reviewVersion, inventoryUnitSync, mixedBatchSync: payload.mixedBatchSync === true,
     deltaChanges: payload.delta?.changes ?? null, baseBaseline: payload.delta ? previous.baseline : null,
   };
@@ -706,7 +732,7 @@ export function disableWarehouseDevice(view, actorId, deviceId) {
 
 // Keep a bounded set of delta cache keys only. Check the current binding on every request.
 const receiverScopes = new WeakMap();
-function authorizeScopedReceiver(view, deviceId, header) {
+export function authorizeScopedReceiver(view, deviceId, header) {
   const row = isId(deviceId) && view.lookupWarehouseDevice(deviceId);
   if (!row || row.digest?.length !== 32 || typeof header !== 'string' || !timingSafeEqual(hash(header), row.digest)) {
     throw failure(401, '登记机未绑定、已停用或凭证无效。');

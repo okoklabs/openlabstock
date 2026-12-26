@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { backupDigest } from '../src/server/instance-health.mjs';
 import { validateWarehouseBackup } from '../src/storage/warehouse-balances.mjs';
@@ -23,15 +23,20 @@ await mkdir(backupDir, { recursive: true });
 const createdAt = new Date().toISOString();
 const timestamp = createdAt.replace(/[-:.]/g, '');
 const backupPath = path.join(backupDir, `openlabstock-database-${timestamp}.sqlite`);
-const temporaryPath = `${backupPath}.partial-${process.pid}-${randomUUID()}`;
+// SQLite on Windows may reject a long staging name even when the final
+// snapshot fits. Stage in the same directory for a same-volume rename.
+const temporaryPath = path.join(backupDir, '.partial-' + randomBytes(12).toString('hex'));
 const manifestPath = `${backupPath}.json`;
-const temporaryManifestPath = `${manifestPath}.partial-${process.pid}-${randomUUID()}`;
+const temporaryManifestPath = `${temporaryPath}.json`;
 const quoteSqlString = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
 const source = new DatabaseSync(sourcePath);
 try {
   source.exec('PRAGMA busy_timeout = 10000;');
   source.exec(`VACUUM INTO ${quoteSqlString(temporaryPath)}`);
+} catch (error) {
+  await unlink(temporaryPath).catch(() => undefined);
+  throw error;
 } finally {
   source.close();
 }
