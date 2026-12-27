@@ -1,3 +1,4 @@
+import { setupInventoryImport } from './inventory-import';
 import type { TrackingMode, Material, InventoryStatus, ExpiryInfo, ExpiryAlert, InventoryBalance, InventoryUnit } from './inventory-types';
 import { setupMaterialLabels } from './material-labels';
 import { presentProtection, type ProtectionStatus } from './protection';
@@ -125,7 +126,6 @@ let workspaceSessionExpired = false;
 let scannedInventoryLink: { parameter: 'material' | 'unit'; id: string } | null = null;
 const expiredSessionMessage = '登录已失效，请重新登录。';
 let pendingStockRequest: { body: string; id: string; uncertain?: boolean } | null = null;
-let pendingSharedImportRequest: { file: File; id: string } | null = null;
 let toastTimer = 0;
 let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
 let transactionLoadPromise: Promise<boolean> | null = null;
@@ -534,6 +534,7 @@ function updateNavSelection(name: string) {
 }
 
 const switchView = (name = 'dashboard') => {
+  clearDailyReceipt();
   if (name === 'audit' && state?.user.role !== 'admin') name = 'dashboard';
   setInventoryMoreOpen(false);
   closeM3Menus();
@@ -545,6 +546,12 @@ const switchView = (name = 'dashboard') => {
 };
 
 const closeModals = () => {
+  if (transactionModal?.matches('.open.daily-fast') && !pendingStockRequest?.uncertain
+      && !transactionForm?.querySelector('button[type=submit]:disabled')) {
+    transactionForm?.reset();
+    updateMaterialSelection();
+  }
+  if (importModal?.classList.contains('open') && !inventoryImport.busy()) inventoryImport.reset();
   if (settingsModal?.classList.contains('open')) resetDatabaseRestore();
   if (warehouseSyncModal?.classList.contains('open')) resetWarehouseSync();
   scannedInventoryLink = null;
@@ -627,8 +634,10 @@ function scheduleMobileViewportUpdates() {
   window.setTimeout(updateMobileViewportMetrics, 420);
 }
 
-const openModal = (modal: Element | null) => {
+const openModal = (modal: Element | null, initialFocus?: HTMLElement | null) => {
   if (workspaceSessionExpired) return;
+  // A receipt from the previous action must not cover the next dialog's buttons.
+  $('[data-toast]')?.classList.remove('show');
   setInventoryMoreOpen(false);
   closeM3Menus();
   if (modal) lockModalPage();
@@ -640,6 +649,7 @@ const openModal = (modal: Element | null) => {
   if (modalBody) modalBody.scrollTop = 0;
   document.body.classList.toggle('modal-open', Boolean(modal));
   requestAnimationFrame(() => {
+    if (!modal?.classList.contains('open')) return;
     if (mobileDrawerMedia.matches) {
       const dialog = modal?.querySelector<HTMLElement>('.modal');
       if (dialog) {
@@ -648,7 +658,7 @@ const openModal = (modal: Element | null) => {
       }
       return;
     }
-    const target = modal && $$<HTMLElement>('input:not([type="file"]), textarea, .m3-select-trigger, button:not([data-close-modal])', modal)
+    const target = initialFocus ?? $$<HTMLElement>('input:not([type="file"]), textarea, .m3-select-trigger, button:not([data-close-modal])', modal)
       .find((element) => element.tabIndex >= 0 && !element.matches(':disabled, [aria-hidden="true"]') && element.getClientRects().length);
     target?.focus();
   });
@@ -1068,6 +1078,8 @@ function openMaterialInfo(materialId: string) {
   if (subtitle) subtitle.textContent = '完整信息与后续操作';
   const detailAction = $<HTMLButtonElement>('[data-material-info-detail]');
   const manageAction = $<HTMLButtonElement>('[data-material-info-manage]');
+  $('[data-count-one]')!.hidden = isTeamWorkspace || Boolean(state.pairedTerminal || state.warehouseSelection)
+    || !canManageInventory(state.user) || !material.active || material.trackingMode !== 'quantity';
   detailAction?.toggleAttribute('hidden', material.trackingMode === 'quantity');
   manageAction?.toggleAttribute('hidden', Boolean(state.warehouseSelection) || !canManageInventory(state.user));
   openModal(materialInfoModal);
@@ -1872,6 +1884,7 @@ function updateMaterialSelection() {
       ? '选择已有耗材，或直接填写新耗材名称入库'
       : '请选择已有耗材；新耗材请联系库存管理员建档';
   }
+  updateOutboundPreview(material);
   if (state?.warehouseSelection) {
     if (transactionSubtitle) transactionSubtitle.textContent = '只更新所选仓库的库存。';
     void updateWarehouseSelection(material);
@@ -1971,8 +1984,8 @@ function openTransactionForMaterial(material: Material, type: 'in' | 'out', pres
   if (materialInput) materialInput.value = material.name;
   suggestTransactionTime();
   updateMaterialSelection();
-  openModal(transactionModal);
-  if (!mobileDrawerMedia.matches) requestAnimationFrame(() => $<HTMLInputElement>('#material-quantity')?.focus());
+  // Skip the name autocomplete when the item was selected before opening.
+  openModal(transactionModal, $('#material-quantity'));
 }
 
 function materialForLabel(materials: Material[], id: string) {
@@ -2234,26 +2247,67 @@ function inventoryEventRows(events: InventoryEvent[]) {
   }).join('');
 }
 
+function actualMode() {
+  return Boolean(correctionTarget && !correctionTarget.inventoryUnitId && !correctionTarget.positionCode
+    && correctionTarget.operation !== 'dispose');
+}
+
+function updateCorrectionImpact() {
+  const record = correctionTarget;
+  if (!record) return null;
+  const input = $<HTMLInputElement>('#correction-quantity')!;
+  const impact = $('[data-correction-impact]')!;
+  const amount = input.valueAsNumber;
+  const actual = actualMode();
+  const undo = actual ? addQuantity(record.quantity, -amount) : amount;
+  if (!Number.isFinite(amount) || amount < 0 || undo === null || undo <= 0 || undo > record.quantity) {
+    impact.textContent = !input.value
+      ? '填入实际数量，确认前可以看到库存变化。'
+      : amount === record.quantity && actual ? '与原登记相同，无需更正。'
+        : amount > record.quantity && actual ? '实际数量更多，请另登记多出的部分。'
+          : '请核对数量和小数位数。';
+    return null;
+  }
+  const inbound = record.type === 'in';
+  const item = state?.materials.find(m => m.id === record.materialId && m.unit === record.unit);
+  const next = actual && item ? addQuantity(item.quantity, inbound ? -undo : undo) : null;
+  const action = inbound ? '扣减' : '补回';
+  const balance = next === null ? '' : next < 0 ? '当前库存不足，请先核对库存。'
+    : `库存 ${formatNumber(item!.quantity)} → ${formatNumber(next)} ${record.unit}。`;
+  impact.textContent = `${undo === record.quantity ? '整笔撤回，' : ''}将${action} ${formatNumber(undo)} ${record.unit}。${balance}原登记只可更正一次。`;
+  return undo;
+}
+$('#correction-quantity')?.addEventListener('input', updateCorrectionImpact);
+$('[data-reverse-all]')?.addEventListener('click', () => {
+  if (!actualMode()) return;
+  $<HTMLInputElement>('#correction-quantity')!.value = '0';
+  updateCorrectionImpact();
+});
+$$<HTMLButtonElement>('[data-reason]').forEach(button => button.addEventListener('click', () => {
+  $<HTMLTextAreaElement>('#correction-reason')!.value = button.dataset.reason!;
+}));
+
 function openTransactionCorrection(record: Transaction) {
   inventoryEventCorrectionTarget = null;
   correctionTarget = record;
   const positioned = Boolean(record.positionCode);
+  const actual = actualMode();
   const scope = record.accessScope === 'user' ? `成员自用 · ${record.ownerName || '历史成员'}` : record.accessScope === 'shared' ? '开放使用' : '';
   const details = [record.inventoryUnitLabel, record.statusName, scope, record.positionCode ? `位置 ${record.positionCode}` : ''].filter(Boolean).join(' · ');
   const summary = $('[data-correction-summary]');
   if (summary) summary.innerHTML = `<strong>${escapeHtml(record.type === 'in' ? '原入库' : '原领用 / 使用')} · ${escapeHtml(record.materialName)}</strong><span>${formatTime(record.occurredAt)} · ${escapeHtml(record.userName)} · ${formatNumber(record.quantity)} ${escapeHtml(record.unit)}${details ? `<br>${escapeHtml(details)}` : ''}</span>`;
-  const quantity = $<HTMLInputElement>('#correction-quantity');
-  if (quantity) {
-    quantity.value = String(record.quantity);
-    quantity.max = String(record.quantity);
-    quantity.disabled = positioned;
-  }
-  const hint = $('[data-correction-quantity-hint]');
-  if (hint) hint.textContent = positioned ? '按位置追踪的单件必须整笔冲销。' : `可冲销全部或部分数量，最多 ${formatNumber(record.quantity)} ${record.unit}。`;
-  const impact = $('[data-correction-impact]');
-  if (impact) impact.textContent = record.type === 'in'
-    ? '确认后将扣减相同数量，原入库记录保留并标记为已更正。'
-    : '确认后将补回相同数量，原领用 / 使用记录保留并标记为已更正。';
+  const quantity = $<HTMLInputElement>('#correction-quantity')!;
+  quantity.value = actual ? '' : String(record.quantity);
+  quantity.max = String(record.quantity);
+  quantity.placeholder = actual ? '填 0 撤回整笔' : '';
+  quantity.disabled = positioned;
+  $('label[for="correction-quantity"]')!.textContent = actual
+    ? (record.type === 'in' ? '实际入库数量' : '实际领用数量') : '冲销数量';
+  $('[data-reverse-all]')!.hidden = !actual;
+  $('[data-correction-quantity-hint]')!.textContent = actual
+    ? `原登记 ${formatNumber(record.quantity)} ${record.unit}。少记了请另补一笔差额。`
+    : positioned ? '按位置追踪的单件必须整笔冲销。' : `最多冲销 ${formatNumber(record.quantity)} ${record.unit}。`;
+  updateCorrectionImpact();
   const reason = $<HTMLTextAreaElement>('#correction-reason');
   if (reason) reason.value = '';
   openModal(correctionModal);
@@ -2262,6 +2316,8 @@ function openTransactionCorrection(record: Transaction) {
 function openInventoryEventCorrection(event: InventoryEvent) {
   correctionTarget = null;
   inventoryEventCorrectionTarget = event;
+  $('[data-reverse-all]')!.hidden = true;
+  $('label[for="correction-quantity"]')!.textContent = '冲销数量';
   const summary = $('[data-correction-summary]');
   if (summary) summary.innerHTML = `<strong>原使用登记 · ${escapeHtml(event.materialName)}</strong><span>${formatTime(event.occurredAt)} · ${escapeHtml(event.userName)} · ${formatNumber(event.quantity)}${event.inventoryUnitLabel ? `<br>${escapeHtml(event.inventoryUnitLabel)}` : ''}</span>`;
   const quantity = $<HTMLInputElement>('#correction-quantity');
@@ -2843,6 +2899,7 @@ function syncStocktakeCreateOptions() {
 function openStocktakeCreate() {
   const form = $<HTMLFormElement>('[data-stocktake-create-form]');
   form?.reset();
+  if (form) delete form.dataset.directCount;
   const name = $<HTMLInputElement>('#stocktake-create-name');
   if (name) name.value = `${new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long' }).format(new Date())}盘点`;
   syncStocktakeCreateOptions();
@@ -2970,6 +3027,95 @@ function renderNotifications() {
   list.innerHTML = [...expiryItems, ...lowItems].join('') || '<div class="empty-note">当前没有库存或有效期预警</div>';
 }
 
+let lastSaved: Transaction | undefined;
+function clearDailyReceipt() {
+  lastSaved = undefined;
+  $('[data-daily-saved]')!.hidden = true;
+}
+function showDailyReceipt(record: Transaction) {
+  clearDailyReceipt();
+  if (!state || isTeamWorkspace || state.pairedTerminal || state.warehouseSelection
+    || record.sourceType !== 'manual' || record.correctionOfId || record.correctedQuantity != null
+    || record.userId !== state.user.id || record.inventoryUnitId) return;
+  const banner = $('[data-daily-saved]')!;
+  lastSaved = record;
+  $('strong', banner)!.textContent = `${record.materialName} 已${record.type === 'in' ? '入库' : '领用'} · ${formatNumber(record.quantity)} ${record.unit}`;
+  banner.hidden = false;
+}
+$('[data-dismiss-last]')?.addEventListener('click', clearDailyReceipt);
+$('[data-correct-last]')?.addEventListener('click', () => {
+  if (lastSaved && lastSaved.userId === state?.user.id) openTransactionCorrection(lastSaved);
+});
+
+function renderRecentChoices(current: Bootstrap) {
+  const recent = $('[data-daily-recent]')!;
+  const choices = $('[data-recent-choices]')!;
+  choices.replaceChildren();
+  recent.hidden = true;
+  if (current.user.role === 'viewer' || current.warehouseSelection || current.pairedTerminal || isTeamWorkspace) return;
+  const byId = new Map(current.materials.map(item => [item.id, item]));
+  for (const id of current.recentlyUsedMaterialIds ?? []) {
+    const item = byId.get(id);
+    if (!item?.active || item.trackingMode !== 'quantity' || item.availableQuantity < 1) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button';
+    button.dataset.recentItem = id;
+    button.title = `${item.name} · 可用 ${formatNumber(item.availableQuantity)} ${item.unit}，确认后才扣库存`;
+    const name = document.createElement('span');
+    const action = document.createElement('b');
+    name.textContent = item.name;
+    action.textContent = `领 1 ${item.unit}`;
+    button.append(name, action);
+    choices.append(button);
+    if (choices.childElementCount === 3) break;
+  }
+  recent.hidden = !choices.childElementCount;
+}
+$('[data-recent-choices]')?.addEventListener('click', event => {
+  const id = (event.target as Element).closest<HTMLButtonElement>('[data-recent-item]')?.dataset.recentItem;
+  const item = state?.materials.find(m => m.id === id);
+  if (!item?.active || item.trackingMode !== 'quantity' || item.availableQuantity < 1 || state?.user.role === 'viewer') return;
+  if (pendingStockRequest?.uncertain || transactionForm?.querySelector('button[type=submit]:disabled')) {
+    openModal(transactionModal);
+    registrationFeedback('请先核对上一笔登记结果，避免重复领用。');
+    return;
+  }
+  openTransactionForMaterial(item, 'out');
+  transactionModal?.classList.add('daily-fast');
+  $('[data-transaction-subtitle]')!.textContent = '核对领用数量，保存后才扣库存。';
+  $('[data-fast-more]')!.hidden = false;
+  $('[data-fast-more]')!.setAttribute('aria-expanded', 'false');
+  entryQuantity.value = '1';
+  updateOutboundPreview(item);
+  if (!mobileDrawerMedia.matches) requestAnimationFrame(() => {
+    if (transactionModal?.matches('.open.daily-fast')) entryQuantity.select();
+  });
+});
+
+function updateOutboundPreview(item?: Material) {
+  const tools = $('[data-out-tools]')!;
+  tools.hidden = !item || currentTransactionType() !== 'out' || item.trackingMode !== 'quantity'
+    || Boolean(isTeamWorkspace || state?.warehouseSelection || state?.pairedTerminal);
+  if (tools.hidden || !item) return;
+  const amount = $<HTMLInputElement>('#material-quantity')!.valueAsNumber;
+  for (const button of $$<HTMLButtonElement>('[data-pick-amount]', tools)) {
+    button.disabled = Number(button.dataset.pickAmount) > item.availableQuantity;
+    button.setAttribute('aria-label', `领用 ${button.dataset.pickAmount} ${item.unit}`);
+  }
+  const balance = $('[data-out-balance]', tools)!;
+  const left = amount > 0 ? addQuantity(item.availableQuantity, -amount) : null;
+  balance.classList.toggle('insufficient', left !== null && left < 0);
+  balance.textContent = left === null ? `可用 ${formatNumber(item.availableQuantity)} ${item.unit}`
+    : left < 0 ? `库存不足，最多可领 ${formatNumber(item.availableQuantity)} ${item.unit}`
+      : `领用后还剩 ${formatNumber(left)} ${item.unit}`;
+}
+$('#material-quantity')?.addEventListener('input', () => updateOutboundPreview(materialFromInput()));
+$$<HTMLButtonElement>('[data-pick-amount]').forEach(button => button.addEventListener('click', () => {
+  entryQuantity.value = button.dataset.pickAmount!;
+  entryQuantity.dispatchEvent(new Event('input', { bubbles: true }));
+}));
+
 let dismissedLedgerOwner = '';
 let firstInboundOwner = '';
 function renderFirstLedger(current: Bootstrap) {
@@ -3027,6 +3173,7 @@ $('[data-first-restore]')?.addEventListener('click', () => openSettings('restore
 function renderDashboard() {
   if (!state) return;
   renderFirstLedger(state);
+  renderRecentChoices(state);
   $('[data-stat-items]')!.textContent = formatNumber(state.stats.items);
   const dashboard = state.stats.dashboard ?? {
     outOfStock: 0,
@@ -3539,7 +3686,8 @@ function showLogin(message = '', { notice = '', username = '' } = {}) {
   }
   registrationFeedback('');
   firstInboundOwner = '';
-  pendingSharedImportRequest = null;
+  inventoryImport.reset();
+  clearDailyReceipt();
   setMobileDrawer(false);
   state = null;
   recordPager.reset({ scope: 'all' });
@@ -3903,7 +4051,9 @@ $<HTMLFormElement>('[data-stocktake-create-form]')?.addEventListener('submit', a
     closeStocktakeSubdialog(stocktakeCreateModal);
     setStocktakeView('detail');
     renderStocktakeDetail();
-    toast('盘点任务已创建');
+    if (selectedMaterial && form.dataset.directCount === selectedMaterial.id && result.stocktake.items.length === 1) {
+      openStocktakeCount(result.stocktake.items[0].id);
+    } else toast('盘点任务已创建');
   } catch (failure) {
     toast((failure as Error).message || '盘点任务创建失败');
   } finally {
@@ -3987,7 +4137,7 @@ $<HTMLButtonElement>('[data-stocktake-complete]')?.addEventListener('click', asy
   const confirmed = await askConfirmation({
     title: '完成本次盘点？',
     message: ordinaryDifferences
-      ? `将锁定全部实盘结果，并为 ${ordinaryDifferences} 项普通耗材生成不可变库存调整流水。`
+      ? `将按实盘数量调整 ${ordinaryDifferences} 项普通耗材的库存，并保留调整记录。完成后不能再修改本次盘点。`
       : '将锁定全部实盘结果。完成后不能继续修改本批次。',
     confirmLabel: '完成盘点',
   });
@@ -4139,6 +4289,8 @@ for (const button of $$<HTMLButtonElement>('[data-pick-unit]', firstTools)) {
 }
 
 function setTransactionType(type: 'in' | 'out', first = false) {
+  transactionModal?.classList.remove('daily-fast', 'daily-expanded');
+  $('[data-fast-more]')!.hidden = true;
   const wasFirst = !firstTools.hidden;
   if (wasFirst !== first) {
     // Do not replace a unit or hide optional data already entered in a draft.
@@ -4178,6 +4330,10 @@ function setTransactionType(type: 'in' | 'out', first = false) {
   updateFirstPreview();
 }
 
+$('[data-fast-more]')?.addEventListener('click', event => {
+  const expanded = transactionModal?.classList.toggle('daily-expanded');
+  event.currentTarget.setAttribute('aria-expanded', String(expanded));
+});
 $$<HTMLButtonElement>('[data-open-modal], [data-first-inbound]').forEach((button) => button.addEventListener('click', () => {
   const first = button.hasAttribute('data-first-inbound') && state?.firstLedger === 'local'
     && state.user.isOwner && !isTeamWorkspace && !state.materials.length && state.transactionTotal === 0;
@@ -4207,7 +4363,7 @@ for (const id of ['material-quantity', 'inventory-operation-quantity', 'unit-qua
   const input = document.getElementById(id) as HTMLInputElement | null;
   if (!input) continue;
   input.form?.addEventListener('submit', (event) => {
-    if (input.disabled || input.valueAsNumber > 0) return;
+    if (input.disabled || input.valueAsNumber > 0 || (id === 'correction-quantity' && actualMode() && input.valueAsNumber === 0)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     input.setCustomValidity('请输入大于 0 的数量');
@@ -4309,7 +4465,7 @@ transactionForm?.addEventListener('submit', async (event) => {
     registrationFeedback('');
     const firstOwner = type === 'in' && state?.user.isOwner && !state.materials.length && state.transactionTotal === 0
       ? state.user.id : '';
-    let receipt: { syncQueued?: boolean };
+    let receipt: { syncQueued?: boolean; transaction?: Transaction };
     try {
       receipt = await api('/api/transactions', { method: 'POST', body, headers: { 'x-request-id': request.id } });
     } catch (error) {
@@ -4349,6 +4505,7 @@ transactionForm?.addEventListener('submit', async (event) => {
       toast(saved, '请刷新查看库存，勿重复登记');
       return;
     }
+    if (!firstOwner && !receipt.syncQueued && receipt.transaction) showDailyReceipt(receipt.transaction);
     const updated = !receipt.syncQueued && !state?.warehouseSelection && material
       ? state?.materials.find(item => item.id === material.id) : null;
     toast(saved,
@@ -4361,59 +4518,12 @@ transactionForm?.addEventListener('submit', async (event) => {
 });
 
 $$<HTMLButtonElement>('[data-open-import]').forEach((button) => button.addEventListener('click', () => openModal(importModal)));
-const importFile = $<HTMLInputElement>('[data-import-file]');
-const importConfirm = $<HTMLButtonElement>('[data-confirm-import]');
-const updateImportFileState = () => {
-  const file = importFile?.files?.[0];
-  if (importConfirm) importConfirm.disabled = !file;
-  const fileName = $('[data-import-file-name]');
-  if (fileName) fileName.textContent = file?.name ?? '尚未选择文件';
-};
-$<HTMLButtonElement>('[data-choose-import-file]')?.addEventListener('click', () => importFile?.click());
-importFile?.addEventListener('change', updateImportFileState);
-importConfirm?.addEventListener('click', async () => {
-  const file = importFile?.files?.[0];
-  if (!file) return;
-  importConfirm.disabled = true;
-  try {
-    const XLSX = await loadXlsx();
-    const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-    const sheetName = ['可导入库存', '逐耗材统计'].find((name) => workbook.SheetNames.includes(name)) ?? workbook.SheetNames[0];
-    if (!sheetName) throw new Error('文件中没有可读取的工作表');
-    const sheet = workbook.Sheets[sheetName];
-    const sourceRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-    const rows = sourceRows.map((row) => ({
-      name: row['耗材名称'] ?? row['名称'] ?? row.name,
-      category: row['分类'] ?? row.category,
-      quantity: row['当前库存'] ?? row['数量'] ?? row.quantity,
-      safetyStock: row['安全库存'] ?? row.safetyStock,
-      unit: row['单位'] ?? row.unit,
-      spec: row['规格'] ?? row.spec,
-    })).filter((row) => Object.values(row).some((value) => String(value ?? '').trim()));
-    if (!rows.length) throw new Error(`工作表“${sheetName}”中没有可导入的数据`);
-    if (!await askConfirmation({
-      title: '确认回导当前库存？',
-      message: `已从工作表“${sheetName}”识别 ${rows.length} 行。系统会把每行“当前库存”作为目标数量并生成差额流水，请确认继续。`,
-      confirmLabel: `导入 ${rows.length} 行`,
-    })) return;
-    if (isTeamWorkspace && pendingSharedImportRequest?.file !== file) {
-      pendingSharedImportRequest = { file, id: createStockRequestId() };
-    }
-    const request = pendingSharedImportRequest;
-    const result = await api<{ imported: number; adjustments: number }>('/api/import', {
-      method: 'POST', body: JSON.stringify({ rows }), headers: request ? { 'x-request-id': request.id } : undefined,
-    });
-    if (pendingSharedImportRequest === request) pendingSharedImportRequest = null;
-    closeModals();
-    importFile.value = '';
-    updateImportFileState();
-    await loadBootstrap();
-    toast(`成功导入 ${result.imported} 条数据，生成 ${result.adjustments} 笔库存流水`);
-  } catch (failure) {
-    toast((failure as Error).message);
-  } finally {
-    importConfirm.disabled = !importFile?.files?.length;
-  }
+const inventoryImport = setupInventoryImport({
+  modal: importModal!, materials: () => state?.materials ?? [], shared: () => isTeamWorkspace,
+  loadXlsx, number: formatNumber, createId: createStockRequestId, refresh: () => loadBootstrap(), close: closeModals, toast,
+  submit: (body, id) => api('/api/import', {
+    method: 'POST', body, headers: isTeamWorkspace ? { 'x-request-id': id } : undefined,
+  }),
 });
 
 $$<HTMLButtonElement>('[data-add-member], [data-first-member]').forEach((button) => button.addEventListener('click', () => {
@@ -4453,6 +4563,23 @@ $<HTMLButtonElement>('[data-inventory-body]')?.addEventListener('click', (event)
   }
   const actionButton = (event.target as Element).closest<HTMLButtonElement>('[data-material-action]');
   if (actionButton?.dataset.materialAction) openMaterialAction(actionButton.dataset.materialAction);
+});
+$('[data-count-one]')?.addEventListener('click', () => {
+  const material = state?.materials.find(item => item.id === materialInfoTargetId);
+  if (!state || !material?.active || material.trackingMode !== 'quantity' || !canManageInventory(state.user)
+    || state.pairedTerminal || state.warehouseSelection || isTeamWorkspace) return;
+  const target = modalReturnFocus;
+  materialInfoModal?.classList.remove('open');
+  stocktakeFilter = 'open';
+  setStocktakeView('list');
+  openModal(stocktakeModal);
+  modalReturnFocus = target;
+  void loadStocktakes();
+  openStocktakeCreate();
+  setStocktakeScopeMode('material');
+  $<HTMLInputElement>('#stocktake-create-material')!.value = material.name;
+  $<HTMLInputElement>('#stocktake-create-name')!.value = `单项盘点 · ${material.name}`.slice(0, 60);
+  $('[data-stocktake-create-form]')!.dataset.directCount = material.id;
 });
 $<HTMLButtonElement>('[data-material-info-detail]')?.addEventListener('click', () => {
   if (!materialInfoTargetId) return;
@@ -4827,6 +4954,12 @@ $<HTMLFormElement>('[data-correction-form]')?.addEventListener('submit', async (
   if (!record && !inventoryEvent) return;
   const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
+  if (submit?.disabled) return;
+  const quantity = updateCorrectionImpact();
+  if (record && quantity === null) {
+    $('#correction-quantity')?.focus();
+    return;
+  }
   if (submit) {
     submit.disabled = true;
     submit.classList.add('is-loading');
@@ -4836,7 +4969,7 @@ $<HTMLFormElement>('[data-correction-form]')?.addEventListener('submit', async (
     if (record) {
       await api(`/api/transactions/${encodeURIComponent(record.id)}/correction`, {
         method: 'POST',
-        body: JSON.stringify({ quantity: Number($<HTMLInputElement>('#correction-quantity')?.value), reason }),
+        body: JSON.stringify({ quantity, reason }),
       });
     } else if (inventoryEvent) {
       await api(`/api/inventory-events/${encodeURIComponent(inventoryEvent.id)}/correction`, {
@@ -4844,10 +4977,15 @@ $<HTMLFormElement>('[data-correction-form]')?.addEventListener('submit', async (
         body: JSON.stringify({ reason }),
       });
     }
+    clearDailyReceipt();
     closeModals();
-    await loadBootstrap();
-    await loadRecordPage(true);
-    toast('更正已记录，原记录保持不变');
+    try {
+      await loadBootstrap();
+      await loadRecordPage(true);
+      toast('更正已记录，原记录保持不变');
+    } catch {
+      toast('更正已保存', '请刷新核对库存，勿重复操作');
+    }
   } catch (failure) {
     toast((failure as Error).message);
   } finally {
@@ -6833,7 +6971,7 @@ function downloadCsv(filename: string, rows: Array<Array<unknown>>) {
 }
 
 $$<HTMLButtonElement>('[data-download-template]').forEach((button) => button.addEventListener('click', () => {
-  downloadCsv(`${exportPrefix()}-导入模板.csv`, [['耗材名称', '分类', '当前库存', '安全库存', '单位', '规格'], ['示例耗材', '塑料耗材', 20, 10, '盒', '100只/盒']]);
+  downloadCsv(`${exportPrefix()}-导入模板.csv`, [['耗材名称', '分类', '当前库存', '安全库存', '单位', '规格']]);
   toast('模板已下载');
 }));
 $<HTMLButtonElement>('[data-download-inventory]')?.addEventListener('click', async (event) => {
