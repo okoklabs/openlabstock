@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="272" height="50" viewBox="0 0 272 50" role="img" aria-labelledby="title">
+  <title id="title">下载 Windows x64 免安装版</title>
+  <rect width="272" height="50" rx="10" fill="#006b56"/>
+  <path d="M26 14v14m-6-6 6 6 6-6M17 29v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="Segoe UI, Microsoft YaHei, sans-serif" text-anchor="middle">
+    <text x="99" y="31" font-size="16" font-weight="600" fill="#fff">下载免安装版</text>
+    <path d="M160 14v22" stroke="#87cdb9"/>
+    <text x="214" y="30" font-size="13" font-weight="500" fill="#fff">Windows x64</text>
+  </g>
+</svg>
