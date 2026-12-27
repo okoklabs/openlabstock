@@ -3140,7 +3140,7 @@ async function sendStaticFile(request, response, filePath) {
   if (!cached) {
     const body = await readFile(filePath);
     const extension = path.extname(filePath).toLowerCase();
-    const revalidate = extension === '.html' || extension === '.webmanifest' || path.basename(filePath) === 'sw.js';
+    const revalidate = extension === '.html' || extension === '.webmanifest' || extension === '.ico' || path.basename(filePath) === 'sw.js';
     cached = {
       body,
       etag: `"${createHash('sha256').update(body).digest('hex').slice(0, 16)}"`,

@@ -157,7 +157,7 @@ GitHub 自部署模式以本地账号、单实验室上下文和 SQLite 为默�
 | `scripts/handoff.mjs` | 代码、完整 Git 历史、当前改动、文档上下文的安全交接、验包与恢复；不携带业务数据库 |
 | `scripts/maintenance.mjs` | 统一维护入口；明确区分数据库快照与代码交接包，不执行任意 shell |
 | `scripts/reset-owner-password.mjs` | 在服务器终端恢复系统所有者密码并清除其旧会话 |
-| `scripts/generate-pwa-icons.py` | 可重复生成普通、Apple 与 maskable PWA PNG 图标 |
+| `scripts/generate-pwa-icons.mjs` | 可重复生成普通、Apple 与 maskable PWA PNG 图标 |
 | `tests/api.test.mjs` | API、权限、并发、会话和生产初始化测试 |
 | `tests/api-warehouse.test.mjs` | 独立数据库的多仓登记、断网恢复和调拨联验 |
 | `tests/api-server.mjs` | API 测试共用的进程启动、健康检查、请求和关闭工具 |

@@ -28,6 +28,7 @@ function openBrowser(address) {
 
 const setupPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>设置 OpenLabStock</title>
+<link rel="icon" href="/favicon.ico">
 <style>
   *{box-sizing:border-box} body{margin:0;background:#f5f8fb;color:#15263b;font:16px/1.55 system-ui,sans-serif}
   main{width:min(100% - 32px,460px);margin:clamp(24px,12vh,120px) auto;padding:32px;border:1px solid #dbe4ef;border-radius:16px;background:#fff}
@@ -97,8 +98,12 @@ async function firstPassword(shouldStop) {
     const setup = createServer(async (request, response) => {
       response.setHeader('Cache-Control', 'no-store');
       response.setHeader('Connection', 'close');
-      response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'");
+      response.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'");
       const json = (status, body) => response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
+      if (request.headers.host === `${host}:${port}` && request.method === 'GET' && request.url === '/favicon.ico') {
+        const icon = await readFile(new URL('dist/favicon.ico', app)).catch(() => null);
+        if (icon) return response.writeHead(200, { 'Content-Type': 'image/x-icon' }).end(icon);
+      }
       if (request.headers.host !== `${host}:${port}` || request.url !== '/setup') return json(404, { error: '尚未完成设置。' });
       if (request.method === 'GET') return response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(setupPage);
       const suppliedToken = Buffer.from(String(request.headers['x-setup-token'] ?? ''));

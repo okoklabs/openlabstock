@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./public/icons/openlabstock-192-v1.png" alt="OpenLabStock logo" width="88" />
+  <img src="./public/icons/openlabstock-192-v2.png" alt="OpenLabStock logo" width="88" />
   <h1>OpenLabStock</h1>
   <h2>Inventory that keeps up with the laboratory bench</h2>
   <p>Manage ordinary consumables and track high-value or reusable lab items in the same workspace, with checkouts, QR registration, stocktakes, and item history.</p>

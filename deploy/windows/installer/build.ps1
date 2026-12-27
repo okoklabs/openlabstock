@@ -79,7 +79,7 @@ try {
     $releaseParts = $releaseTag -match '^(\d{4})(\d{2})(\d{2})-r([1-9]\d*)$'
     if (!$releaseParts) { throw 'Could not derive numeric installer version from the release tag.' }
     $installerVersion = '{0}.{1}.{2}.{3}' -f $Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4]
-    $iconPath = Join-Path $payload.FullName 'OpenLabStock.ico'
+    $iconPath = Join-Path $payload.FullName 'OpenLabStock-v2.ico'
     & (Join-Path $PSScriptRoot '..\write-icon.ps1') -IconPath $iconPath
 
     # Bake literal file paths into the uninstaller, independent of the live folder's

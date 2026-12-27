@@ -35,8 +35,9 @@ VIAddVersionKey /LANG=2052 "ProductVersion" "${ReleaseTag}"
 VIAddVersionKey /LANG=2052 "FileVersion" "${ReleaseTag}"
 VIAddVersionKey /LANG=2052 "FileDescription" "OpenLabStock Windows Installer"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "OpenLabStock contributors"
-Icon "${PayloadDir}\OpenLabStock.ico"
-UninstallIcon "${PayloadDir}\OpenLabStock.ico"
+; MUI sets the resource icons when it inserts its first page.
+!define MUI_ICON "${PayloadDir}\OpenLabStock-v2.ico"
+!define MUI_UNICON "${PayloadDir}\OpenLabStock-v2.ico"
 LicenseData "${PayloadDir}\app\LICENSE"
 
 !define MUI_ABORTWARNING
@@ -162,16 +163,17 @@ Section "OpenLabStock" MainSection
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "NoRepair" 1
 
   CreateDirectory "$SMPROGRAMS\OpenLabStock"
-  CreateShortCut "$SMPROGRAMS\OpenLabStock\OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Start OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
-  CreateShortCut "$SMPROGRAMS\OpenLabStock\Stop OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Stop OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
-  CreateShortCut "$SMPROGRAMS\OpenLabStock\Backup OpenLabStock.lnk" "$INSTDIR\Backup OpenLabStock.cmd" "" "$INSTDIR\OpenLabStock.ico"
-  CreateShortCut "$SMPROGRAMS\OpenLabStock\重置本机管理员密码.lnk" "$SYSDIR\cmd.exe" '/d /c ""$INSTDIR\Reset Password.cmd""' "$INSTDIR\OpenLabStock.ico"
+  CreateShortCut "$SMPROGRAMS\OpenLabStock\OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Start OpenLabStock.vbs"' "$INSTDIR\OpenLabStock-v2.ico"
+  CreateShortCut "$SMPROGRAMS\OpenLabStock\Stop OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Stop OpenLabStock.vbs"' "$INSTDIR\OpenLabStock-v2.ico"
+  CreateShortCut "$SMPROGRAMS\OpenLabStock\Backup OpenLabStock.lnk" "$INSTDIR\Backup OpenLabStock.cmd" "" "$INSTDIR\OpenLabStock-v2.ico"
+  CreateShortCut "$SMPROGRAMS\OpenLabStock\重置本机管理员密码.lnk" "$SYSDIR\cmd.exe" '/d /c ""$INSTDIR\Reset Password.cmd""' "$INSTDIR\OpenLabStock-v2.ico"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLabStock" "DisplayIcon" '"$INSTDIR\OpenLabStock-v2.ico",0'
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 SectionEnd
 
 Section "创建桌面快捷方式" DesktopShortcut
   SetShellVarContext current
-  CreateShortCut "$DESKTOP\OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Start OpenLabStock.vbs"' "$INSTDIR\OpenLabStock.ico"
+  CreateShortCut "$DESKTOP\OpenLabStock.lnk" "$SYSDIR\wscript.exe" '"$INSTDIR\Start OpenLabStock.vbs"' "$INSTDIR\OpenLabStock-v2.ico"
 SectionEnd
 
 Section "Uninstall"

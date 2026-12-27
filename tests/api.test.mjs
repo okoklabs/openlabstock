@@ -2076,8 +2076,8 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.match(page.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
   const pageHtml = await page.text();
   assert.match(pageHtml, /<link rel="manifest" href="\/manifest\.webmanifest">/);
-  assert.match(pageHtml, /<meta name="theme-color" content="#006b55">/);
-  assert.match(pageHtml, /<link rel="apple-touch-icon" href="\/icons\/openlabstock-180-v1\.png">/);
+  assert.match(pageHtml, /<meta name="theme-color" content="#005545">/);
+  assert.match(pageHtml, /<link rel="apple-touch-icon" href="\/icons\/openlabstock-180-v2\.png">/);
   assert.match(pageHtml, /data-open-scanner/);
   assert.match(pageHtml, /data-open-scanner-from-transaction/);
   assert.match(pageHtml, /data-material-qr/);
@@ -2132,7 +2132,15 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(unchangedManifest.headers.has('content-length'), false);
   assert.equal(unchangedManifest.headers.get('cache-control'), 'no-cache');
 
-  const iconResponse = await fetch(`${baseUrl}/icons/openlabstock-192-v1.png`);
+  assert.ok(pageHtml.includes('href="/icons/openlabstock-32-v2.png"'));
+  const favicon = await fetch(`${baseUrl}/favicon.ico`);
+  assert.equal(favicon.headers.get('content-type'), 'image/x-icon');
+  assert.equal(favicon.headers.get('cache-control'), 'no-cache');
+  const ico = Buffer.from(await favicon.arrayBuffer());
+  assert.equal(ico.readUInt16LE(2), 1);
+  assert.deepEqual(Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico[6 + i * 16] || 256),
+    [16, 20, 24, 32, 40, 48, 64, 256]);
+  const iconResponse = await fetch(`${baseUrl}/icons/openlabstock-192-v2.png`);
   assert.equal(iconResponse.status, 200);
   assert.equal(iconResponse.headers.get('content-type'), 'image/png');
   assert.match(iconResponse.headers.get('cache-control') ?? '', /max-age=31536000, immutable/);
@@ -2145,16 +2153,17 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(workerResponse.status, 200);
   assert.equal(workerResponse.headers.get('cache-control'), 'no-cache');
   const workerSource = await workerResponse.text();
-  assert.match(workerSource, /openlabstock-pwa-assets-v2/);
+  assert.match(workerSource, /openlabstock-pwa-assets-v3/);
   assert.doesNotMatch(workerSource, /2026\.8\.14-r42|\/icons\/labstock-/);
   const workerListeners = {};
+  const deletedCaches = [];
   const workerContext = {
     URL,
     Set,
     caches: {
       open: async () => ({ addAll: async () => undefined }),
-      keys: async () => [],
-      delete: async () => true,
+      keys: async () => ['openlabstock-pwa-assets-v2', 'openlabstock-pwa-assets-v3', 'unrelated'],
+      delete: async name => deletedCaches.push(name),
       match: async () => 'cached-icon',
     },
     fetch: async () => 'network',
@@ -2166,6 +2175,10 @@ test('完整的耗材、权限和成员管理流程', async () => {
     },
   };
   vm.runInNewContext(workerSource, workerContext);
+  let activated;
+  workerListeners.activate({ waitUntil: promise => { activated = promise; } });
+  await activated;
+  assert.deepEqual(deletedCaches, ['openlabstock-pwa-assets-v2']);
   let intercepted;
   const dispatchFetch = (request) => {
     intercepted = undefined;
@@ -2175,8 +2188,8 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(dispatchFetch({ method: 'GET', mode: 'cors', url: `${baseUrl}/api/bootstrap` }), undefined);
   assert.equal(dispatchFetch({ method: 'GET', mode: 'navigate', url: `${baseUrl}/` }), undefined);
   assert.equal(dispatchFetch({ method: 'GET', mode: 'cors', url: `${baseUrl}/manifest.webmanifest` }), undefined);
-  assert.equal(dispatchFetch({ method: 'POST', mode: 'cors', url: `${baseUrl}/icons/openlabstock-192-v1.png` }), undefined);
-  assert.equal(await dispatchFetch({ method: 'GET', mode: 'cors', url: `${baseUrl}/icons/openlabstock-192-v1.png` }), 'cached-icon');
+  assert.equal(dispatchFetch({ method: 'POST', mode: 'cors', url: `${baseUrl}/icons/openlabstock-192-v2.png` }), undefined);
+  assert.equal(await dispatchFetch({ method: 'GET', mode: 'cors', url: `${baseUrl}/icons/openlabstock-192-v2.png` }), 'cached-icon');
 
   const initialPublicSettings = await request('/api/public-settings');
   assert.equal(initialPublicSettings.response.status, 200);

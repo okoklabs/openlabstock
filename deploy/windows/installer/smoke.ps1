@@ -132,6 +132,40 @@ function Install-OpenLabStock {
     $expectedPackageVersion = '{0}.{1}.{2}-r{3}' -f $version.Major, $version.Minor, $version.Build, $version.Revision
     $packageVersion = (Get-Content -LiteralPath (Join-Path $installPath 'app\package.json') -Raw | ConvertFrom-Json).version
     if ($packageVersion -ne $expectedPackageVersion) { throw "Installer exited successfully but installed $packageVersion instead of $expectedPackageVersion." }
+    if ($Setup.FullName -eq $candidate.FullName) {
+        $icon = Join-Path $installPath 'OpenLabStock-v2.ico'
+        $webIcon = Join-Path $installPath 'app\dist\favicon.ico'
+        if ((Get-FileHash -LiteralPath $icon).Hash -ne (Get-FileHash -LiteralPath $webIcon).Hash) {
+            throw 'Installed shortcut icon does not match the application.'
+        }
+        # MUI can override a plain NSIS Icon directive with its own artwork.
+        Add-Type -AssemblyName System.Drawing
+        foreach ($binary in @($Setup.FullName, (Join-Path $installPath 'Uninstall.exe'))) {
+            $actual = [Drawing.Icon]::ExtractAssociatedIcon($binary)
+            $expected = [Drawing.Icon]::new($icon, $actual.Size)
+            $left = $actual.ToBitmap()
+            $right = $expected.ToBitmap()
+            try {
+                for ($y = 0; $y -lt $right.Height; $y++) {
+                    for ($x = 0; $x -lt $right.Width; $x++) {
+                        if ($left.GetPixel($x, $y).ToArgb() -ne $right.GetPixel($x, $y).ToArgb()) {
+                            throw "Unexpected executable icon: $binary"
+                        }
+                    }
+                }
+            } finally {
+                $left.Dispose(); $right.Dispose(); $actual.Dispose(); $expected.Dispose()
+            }
+        }
+        foreach ($shortcut in $shortcutPaths) {
+            # Read Unicode StringData directly, including localized paths and arguments.
+            $bytes = [IO.File]::ReadAllBytes($shortcut)
+            if ([Text.Encoding]::Unicode.GetString($bytes) -notlike '*OpenLabStock-v2.ico*' -and
+                [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1) -notlike '*OpenLabStock-v2.ico*') {
+                throw "Stale shortcut icon after installation: $shortcut"
+            }
+        }
+    }
     Assert-NoEdgeProfile "silent installation of $expectedPackageVersion"
     Write-Output "[smoke] installer installed $packageVersion"
 }

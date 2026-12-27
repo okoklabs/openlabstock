@@ -60,7 +60,7 @@ test('current repository satisfies the naming contract', () => {
   const metadata = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
   assert.equal(result.version, metadata.version);
   assert.match(result.releaseTag, /^\d{8}-r[1-9]\d*$/);
-  assert.equal(result.cacheName, 'openlabstock-pwa-assets-v2');
-  assert.equal(result.iconFiles, 4);
+  assert.equal(result.cacheName, 'openlabstock-pwa-assets-v3');
+  assert.equal(result.iconFiles, 5);
   assert.equal(result.outputNamespaces, 4);
 });

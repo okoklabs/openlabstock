@@ -16,10 +16,10 @@
 ## 当前实现
 
 - `public/manifest.webmanifest`：提供中性的应用名称、主题色、启动范围和安装图标；不声明固定或任意屏幕方向，由操作系统旋转锁和浏览器决定方向。
-- `public/icons/`：提供 180、192、512 px 图标及 Android maskable 图标；图标不包含具体实验室名称，方便复用部署。
+- `public/icons/`：提供 32、180、192、512 px 图标及 Android maskable 图标；图标不包含具体实验室名称，方便复用部署。
 - `public/sw.js`：只预缓存带版本文件名的 PNG 安装图标。
 - `src/scripts/app.ts`：只在 HTTPS 或 localhost 等安全上下文注册 Service Worker，并设置 `updateViaCache: none`。
-- `scripts/generate-pwa-icons.py`：可重复生成同一套 PNG 图标。
+- `scripts/generate-pwa-icons.mjs`：运行 `node scripts/generate-pwa-icons.mjs` 同步生成网页 PNG、官网标志与 Windows 共用的 `public/favicon.ico`。
 
 管理员上传的品牌图标和实验室名称仍会在登录页及工作台实时显示。主屏幕安装图标保持通用库存标识，避免不规则上传图片造成 Android maskable 裁切问题。
 

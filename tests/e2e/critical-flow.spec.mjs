@@ -3021,7 +3021,7 @@ test('系统设置在保存实验室信息和切换标签后只显示当前面�
   await expect(defaultIcon).toBeVisible();
   await expect.poll(() => defaultIcon.evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
   await expect(restoreIcon).toBeDisabled();
-  await dialog.locator('#settings-brand-file').setInputFiles(path.join(rootDir, 'public/icons/openlabstock-512-v1.png'));
+  await dialog.locator('#settings-brand-file').setInputFiles(path.join(rootDir, 'public/icons/openlabstock-512-v2.png'));
   await expect(customIcon).toBeVisible();
   await expect.poll(() => customIcon.evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
   await expect(defaultIcon).toBeHidden();
