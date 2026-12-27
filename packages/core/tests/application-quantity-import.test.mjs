@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executeQuantityImport } from '../src/application/inventory/execute-quantity-import.mjs';
+import { reviewQuantityImport } from '../src/application/inventory/quantity-import.mjs';
 
 const user = { id: 'user-1', name: 'Member', groupId: 'group-1' };
 const material = {
@@ -18,6 +19,37 @@ function createRepository({ materials = [material], group = { id: 'group-1', nam
     write: async (command) => writes.push(command),
   };
 }
+
+test('blank counts never clear existing inventory, optional blanks preserve data and explicit zeros still work', async () => {
+  for (const quantity of ['', ' ', undefined, null, false]) {
+    const repository = createRepository();
+    const result = await executeQuantityImport({ rows: [{ name: 'Filter', quantity }], repository, user });
+    assert.equal(result.ok, false);
+    assert.equal(repository.writes.length, 0);
+  }
+  const repository = createRepository();
+  const rows = [{ name: 'Filter', quantity: 0, spec: '', safetyStock: '' }];
+  await executeQuantityImport({ rows, repository, user });
+  assert.equal(repository.writes[0].materials[0].safetyStock, 1);
+  assert.equal(repository.writes[0].materials[0].spec, '50 per box');
+  assert.equal(repository.writes[0].transactions[0].quantity, 5);
+  assert.equal(repository.writes[0].transactions[0].sourceType, 'inventory_adjustment');
+  assert.equal(reviewQuantityImport([{ ...rows[0], safetyStock: 0 }], [material]).entries[0].safetyStock, 0);
+});
+
+test('preview reports worksheet row numbers together and stale snapshots reject the entire import', async () => {
+  const review = reviewQuantityImport([{ name: 'A', quantity: '', sheetRow: 4 }, { name: 'a', quantity: 2, sheetRow: 8 }], []);
+  assert.deepEqual(review.errors.map(issue => issue.number), [4, 8]);
+  for (const expected of [null, { ...material, quantity: 6 }, { ...material, updatedAt: 'old' }, { ...material, id: 'old' }]) {
+    const repository = createRepository();
+    const result = await executeQuantityImport({ rows: [{ name: 'new', quantity: 1 }, { name: 'Filter', quantity: 7, expected }], repository, user });
+    assert.equal(result.reason, 'conflict');
+    assert.equal(repository.writes.length, 0);
+  }
+  const batch = Array.from({ length: 500 }, (_, i) => ({ name: 'item' + i, quantity: i }));
+  assert.equal(reviewQuantityImport(batch, []).entries.length, 500);
+  assert.equal(reviewQuantityImport([...batch, material], []).ok, false);
+});
 
 test('quantity import commits one complete command after the plan is valid', async () => {
   const repository = createRepository();

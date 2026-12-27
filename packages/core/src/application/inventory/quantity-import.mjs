@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { addQuantity } from '../../domain/inventory/quantity.mjs';
 import { DEFAULT_EXPIRY_WARNING_DAYS } from '../../domain/inventory/expiry.mjs';
 import { normalizedMaterialName } from '../../domain/materials/name.mjs';
@@ -7,60 +6,85 @@ function failure(reason, error) {
   return { ok: false, reason, error };
 }
 
-export function planQuantityImport({ rows, materials, user, group, occurredAt = new Date().toISOString(), createId = randomUUID }) {
-  if (!Array.isArray(rows) || rows.length === 0) return failure('invalid', '文件中没有可导入的数据');
+const blank = value => value == null || (typeof value === 'string' && !value.trim());
+const numeric = value => !blank(value) && (typeof value === 'number' || typeof value === 'string') ? Number(value) : NaN;
+
+// Run the same checks before confirmation and inside the storage transaction.
+// A missing expected snapshot keeps the existing programmatic API compatible.
+export function reviewQuantityImport(rows, materials) {
+  if (!Array.isArray(rows) || !rows.length) return failure('invalid', '文件中没有可导入的数据');
   if (rows.length > 500) return failure('invalid', '单次最多导入 500 行，请拆分文件后重试');
-
-  const normalizedRows = [];
-  const names = new Set();
-  for (const [index, raw] of rows.entries()) {
-    const rowNumber = index + 2;
-    const name = String(raw?.name ?? '').trim();
-    const category = String(raw?.category ?? '').trim();
-    const quantity = Number(raw?.quantity);
-    const safetyStock = raw?.safetyStock === '' || raw?.safetyStock === undefined ? 0 : Number(raw.safetyStock);
-    const unit = String(raw?.unit ?? '').trim();
-    const spec = String(raw?.spec ?? '').trim();
-    if (!name || name.length > 120) return failure('invalid', `第 ${rowNumber} 行：耗材名称需为 1-120 个字符`);
-    if (!Number.isFinite(quantity) || quantity < 0) return failure('invalid', `第 ${rowNumber} 行：当前库存必须是大于或等于 0 的数字`);
-    if (category.length > 80) return failure('invalid', `第 ${rowNumber} 行：分类不能超过 80 个字符`);
-    if (!Number.isFinite(safetyStock) || safetyStock < 0) return failure('invalid', `第 ${rowNumber} 行：安全库存必须是大于或等于 0 的数字`);
-    if (unit.length > 20) return failure('invalid', `第 ${rowNumber} 行：单位不能超过 20 个字符`);
-    if (spec.length > 120) return failure('invalid', `第 ${rowNumber} 行：规格、型号不能超过 120 个字符`);
-    const normalizedName = normalizedMaterialName(name);
-    if (names.has(normalizedName)) return failure('invalid', `第 ${rowNumber} 行：文件中存在重复耗材“${name}”`);
-    names.add(normalizedName);
-    normalizedRows.push({ name, category, quantity, safetyStock, unit, spec, normalizedName });
+  const exact = new Map(materials.map(item => [item.name.toLowerCase(), item]));
+  const normalized = new Map(materials.map(item => [normalizedMaterialName(item.name), item]));
+  const names = new Map();
+  const entries = [];
+  const errors = [];
+  for (const [index, row] of rows.entries()) {
+    const number = Number.isSafeInteger(row?.sheetRow) && row.sheetRow > 0 ? row.sheetRow : index + 2;
+    const name = String(row?.name ?? '').trim();
+    const category = String(row?.category ?? '').trim();
+    const quantity = numeric(row?.quantity);
+    const unit = String(row?.unit ?? '').trim();
+    const spec = String(row?.spec ?? '').trim();
+    const key = normalizedMaterialName(name);
+    const existing = exact.get(name.toLowerCase());
+    const duplicate = existing ? null : normalized.get(key);
+    const safetyStock = blank(row?.safetyStock) ? existing?.safetyStock ?? 0 : numeric(row.safetyStock);
+    const delta = addQuantity(quantity, -(existing?.quantity ?? 0));
+    const issue = (message, reason = 'invalid') => errors.push({ number, name, reason, message });
+    if (!name || name.length > 120) issue('耗材名称需为 1-120 个字符');
+    else if (names.has(key)) issue(`文件中存在重复耗材“${name}”，与第 ${names.get(key)} 行重复`);
+    else names.set(key, number);
+    if (blank(row?.quantity)) issue('请填写当前库存。确实没有库存时填 0');
+    else if (!Number.isFinite(quantity) || quantity < 0) issue('当前库存必须是大于或等于 0 的数字');
+    else if (delta === null) issue(`耗材“${name}”的库存差额无法精确记录，请检查数量和小数位数`);
+    if (category.length > 80) issue('分类不能超过 80 个字符');
+    if (!Number.isFinite(safetyStock) || safetyStock < 0) issue('安全库存必须是大于或等于 0 的数字');
+    if (unit.length > 20) issue('单位不能超过 20 个字符');
+    if (spec.length > 120) issue('规格、型号不能超过 120 个字符');
+    if (duplicate) issue(`耗材“${name}”可能与已有耗材“${duplicate.name}”重复，请统一名称后再导入`, 'conflict');
+    if (existing && !existing.active) issue(`耗材“${existing.name}”已归档，请先恢复后再导入`, 'conflict');
+    if (existing && existing.trackingMode !== 'quantity') issue(`耗材“${existing.name}”启用了状态化库存，请使用库存单元导入，不能用普通库存表覆盖`, 'conflict');
+    if (existing && unit && unit !== existing.unit && existing.quantity !== 0) {
+      issue(`耗材“${existing.name}”当前仍有 ${existing.quantity} ${existing.unit} 库存，不能通过导入改为“${unit}”`, 'conflict');
+    }
+    const expected = row?.expected;
+    if (expected !== undefined && (existing
+      ? expected?.id !== existing.id || expected.quantity !== existing.quantity || expected.unit !== existing.unit || expected.updatedAt !== existing.updatedAt
+      : expected !== null)) {
+      issue(`“${name}”在预览后有变化，未导入任何行。请重新核对库存`, 'conflict');
+    }
+    entries.push({ number, existing, delta, name, quantity, safetyStock,
+      category: category || existing?.category || '未分类', unit: unit || existing?.unit || '件', spec: spec || existing?.spec || '' });
   }
+  const first = errors[0];
+  if (first) {
+    // The API identifies a conflict by material. The preview has the full list of row numbers.
+    const message = first.reason === 'conflict' ? first.message : `第 ${first.number} 行：${first.message}`;
+    return { ...failure(first.reason, message), errors };
+  }
+  return { ok: true, entries };
+}
 
+export function planQuantityImport({ rows, materials, user, group, occurredAt = new Date().toISOString(), createId = () => globalThis.crypto.randomUUID() }) {
+  const review = reviewQuantityImport(rows, materials);
+  if (!review.ok) return failure(review.reason, review.error);
   const materialChanges = [];
   const transactions = [];
-  const materialsByExactName = new Map(materials.map((material) => [material.name.toLowerCase(), material]));
-  const materialsByNormalizedName = new Map(materials.map((material) => [normalizedMaterialName(material.name), material]));
-  for (const raw of normalizedRows) {
-    const existing = materialsByExactName.get(raw.name.toLowerCase());
-    const duplicate = existing ? null : materialsByNormalizedName.get(raw.normalizedName);
-    if (duplicate) return failure('conflict', `耗材“${raw.name}”可能与已有耗材“${duplicate.name}”重复，请统一名称后再导入`);
-    if (existing && !existing.active) return failure('conflict', `耗材“${existing.name}”已归档，请先恢复后再导入`);
-    if (existing && existing.trackingMode !== 'quantity') return failure('conflict', `耗材“${existing.name}”启用了状态化库存，请使用库存单元导入，不能用普通库存表覆盖`);
-    if (existing && raw.unit && raw.unit !== existing.unit && existing.quantity !== 0) {
-      return failure('conflict', `耗材“${existing.name}”当前仍有 ${existing.quantity} ${existing.unit} 库存，不能通过导入改为“${raw.unit}”`);
-    }
-
-    const delta = existing ? addQuantity(raw.quantity, -existing.quantity) : raw.quantity;
-    if (delta === null) return failure('invalid', `耗材“${raw.name}”的库存差额无法精确记录，请检查数量和小数位数`);
+  for (const raw of review.entries) {
+    const { existing, delta } = raw;
     const material = existing ? {
       ...existing,
-      category: raw.category || existing.category,
+      category: raw.category,
       quantity: raw.quantity,
       safetyStock: raw.safetyStock,
-      unit: raw.unit || existing.unit,
+      unit: raw.unit,
       spec: raw.spec,
       updatedAt: occurredAt,
     } : {
-      id: createId(), name: raw.name, category: raw.category || '未分类', quantity: raw.quantity,
+      id: createId(), name: raw.name, category: raw.category, quantity: raw.quantity,
       safetyStock: raw.safetyStock, expiryWarningDays: DEFAULT_EXPIRY_WARNING_DAYS,
-      unit: raw.unit || '件', spec: raw.spec, trackingMode: 'quantity',
+      unit: raw.unit, spec: raw.spec, trackingMode: 'quantity',
       positionCodeHelp: '', usageContextHelp: '', active: true, updatedAt: occurredAt,
     };
     materialChanges.push(material);

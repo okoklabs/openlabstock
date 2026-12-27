@@ -305,6 +305,121 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
   }
 });
 
+test('日常库存：预览表格、防止旧库存覆盖、快速领用及按实际数量更正', { tag: '@flow-first-ledger' }, async ({ page }, testInfo) => {
+  const password = 'daily-stock-test';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: password });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    const post = (route, data) => page.request.post(app.url + route, { data, headers: { Origin: app.url } });
+    expect((await post('/api/login', { username: 'warehouse-admin', password })).ok()).toBe(true);
+    await page.goto(app.url);
+    await page.locator('[data-first-import]').click();
+    const modal = page.locator('[data-modal="import"]');
+    const confirm = modal.locator('[data-confirm-import]');
+    const preview = modal.locator('[data-import-review]');
+    const xlsx = await import('xlsx');
+    const book = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([['忽略此页']]), '汇总');
+    xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([
+      ['耗材名称', '当前库存', '单位', '规格', '安全库存'], ['丁腈手套', 10, '盒', 'M', 3], [], [], ['样品管', 5, '包'],
+    ]), '可导入库存');
+    await modal.locator('[data-import-file]').setInputFiles({
+      name: '库存.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: xlsx.write(book, { type: 'buffer', bookType: 'xlsx' }),
+    });
+    await expect(confirm).toBeEnabled();
+    await expect(preview).toContainText('10 盒');
+    await expect(preview).toContainText('第 5 行');
+    expect((await readBootstrap(page)).materials).toHaveLength(0);
+    await modal.screenshot({ path: testInfo.outputPath('daily-import.png') });
+    await confirm.click();
+    await expect(modal).toBeHidden();
+    await expect(page.locator('.dashboard-heading')).toBeVisible();
+    const item = (await readBootstrap(page)).materials.find(m => m.name === '丁腈手套');
+    await page.locator('.quick-list [data-open-import]').click();
+    await modal.locator('[data-import-file]').setInputFiles({
+      name: '盘点.csv', mimeType: 'text/csv', buffer: Buffer.from('名称,数量\n' + Array.from({ length: 500 }, (_, i) => '样品' + i + ',0').join('\n')),
+    });
+    await expect(confirm).toHaveText('确认导入 500 行');
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeHidden();
+    expect((await readBootstrap(page)).materials).toHaveLength(2);
+    await page.locator('[data-view-target=inventory]:visible').first().click();
+    await page.locator('[data-inventory-more]').click();
+    await page.locator('[data-inventory-action="import"]').click();
+    await modal.locator('summary').click();
+    const paste = modal.locator('[data-import-paste]');
+    await paste.fill('名称\t数量\n丁腈手套\t\n\n丁腈手套\t7');
+    await expect(preview).toContainText('第 2 行');
+    await expect(preview).toContainText('第 4 行');
+    await expect(confirm).toBeDisabled();
+    await paste.fill('名称\t数量\n丁腈手套\t8');
+    await expect(preview).toContainText('10 盒 → 8 盒');
+    expect((await post('/api/transactions', { type: 'out', materialId: item.id, quantity: 1 })).ok()).toBe(true);
+    await confirm.click();
+    await expect(modal.locator('[data-import-summary]')).toContainText('预览后有变化');
+    await expect(confirm).toBeDisabled();
+    await modal.locator('[data-import-refresh]').click();
+    await expect(preview).toContainText('9 盒 → 8 盒');
+    await confirm.click();
+    await expect(modal).toBeHidden();
+    const balance = async () => (await readBootstrap(page)).materials.find(m => m.id === item.id);
+    await expect.poll(balance).toMatchObject({ quantity: 8, safetyStock: 3, spec: 'M', unit: '盒' });
+    await page.locator('[data-view-target=dashboard]:visible').first().click();
+    const quick = page.locator('[data-recent-item]').first();
+    await expect(quick).toContainText('丁腈手套');
+    await quick.click();
+    await expect(page.locator('#material-quantity')).toHaveValue('1');
+    if (testInfo.project.name === 'desktop') await expect(page.locator('#material-quantity')).toBeFocused();
+    await expect(page.locator('[data-transaction-form] .m3-autocomplete.open')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-modal=transaction]')).toBeHidden();
+    await expect(page.locator('#material-quantity')).toHaveValue('');
+    await quick.click();
+    await expect(page.locator('#material-note')).toBeHidden();
+    await page.locator('[data-fast-more]').click();
+    await expect(page.locator('#material-note')).toBeVisible();
+    await page.locator('[data-fast-more]').click();
+    await page.locator('[data-pick-amount="5"]').click();
+    await expect(page.locator('[data-out-balance]')).toContainText('还剩 3 盒');
+    expect((await balance()).quantity).toBe(8);
+    await page.locator('[data-modal="transaction"]').screenshot({ path: testInfo.outputPath('daily-out.png') });
+    await page.locator('[data-transaction-form] button[type=submit]').click();
+    await page.locator('[data-correct-last]').click();
+    await page.getByLabel('实际领用数量').fill('3');
+    await expect(page.locator('[data-correction-impact]')).toContainText('补回 2 盒');
+    await page.locator('[data-reason="数量填错"]').click();
+    await page.locator('[data-modal=transaction-correction]').screenshot({ path: testInfo.outputPath('daily-correct.png') });
+    const save = page.locator('[data-correction-form] button[type=submit]');
+    await save.click();
+    await expect.poll(balance).toMatchObject({ quantity: 5 });
+    await quick.click();
+    await page.locator('[data-transaction-form] button[type=submit]').click();
+    await page.locator('[data-correct-last]').click();
+    await page.locator('[data-reverse-all]').click();
+    await page.locator('[data-reason="重复登记"]').click();
+    await save.click();
+    await expect(page.locator('[data-modal=transaction-correction]')).toBeHidden();
+    const final = await readBootstrap(page);
+    expect(final.transactions.filter(t => t.correctionOfId).map(t => t.quantity).sort()).toEqual([1, 2]);
+    expect(final.transactions.filter(t => t.sourceType === 'inventory_adjustment')).toHaveLength(3);
+    expect((await balance()).quantity).toBe(5);
+    await page.locator('[data-view-target=inventory]:visible').first().click();
+    await page.locator(`[data-inventory-body] [data-material-info="${item.id}"]:visible`).first().click();
+    await page.locator('[data-count-one]').click();
+    await expect(page.locator('#stocktake-create-material')).toHaveValue(item.name);
+    await page.locator('[data-stocktake-create-form] button[type=submit]').click();
+    await page.locator('#stocktake-counted-quantity').fill('7');
+    await page.locator('#stocktake-difference-reason').fill('清点发现两盒未入账');
+    await page.locator('[data-stocktake-count-form] button[type=submit]').click();
+    await page.locator('[data-stocktake-complete]').click();
+    await page.locator('[data-confirm-submit]').click();
+    await expect.poll(balance).toMatchObject({ quantity: 7 });
+    expect(errors).toEqual([]);
+  } finally { await app.stop(); }
+});
+
 test('空账本首次入库后可添加成员、打印标签，成员扫码确认前库存不变', { tag: '@flow-first-ledger' }, async ({ page, browser }) => {
   const password = 'local-first-stock';
   const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
