@@ -1565,15 +1565,16 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   await expect(actionCell).toHaveClass(/record-actions/);
   if (testInfo.project.name.startsWith('mobile')) {
     const row = correctionButton.locator('xpath=ancestor::tr[1]');
-    const [actionBox, typeBox, noteBox] = await Promise.all([
+    const [actionBox, timeBox, repeatBox] = await Promise.all([
       correctionButton.boundingBox(),
-      row.locator('.record-type').boundingBox(),
-      row.locator('.record-note').boundingBox(),
+      row.locator('.record-time').boundingBox(),
+      row.locator('[data-repeat-material]').boundingBox(),
     ]);
-    expect(actionBox && typeBox && noteBox).toBeTruthy();
-    expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(noteBox.x);
-    expect(actionBox.y).toBeGreaterThanOrEqual(typeBox.y);
-    expect(actionBox.y).toBeLessThan(noteBox.y);
+    expect(actionBox && timeBox && repeatBox).toBeTruthy();
+    expect(actionBox.x).toBeGreaterThanOrEqual(timeBox.x + timeBox.width);
+    expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(repeatBox.x);
+    expect(actionBox.y).toBeCloseTo(repeatBox.y, 0);
+    expect(actionBox.y + actionBox.height / 2).toBeCloseTo(timeBox.y + timeBox.height / 2, 0);
   }
 
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);

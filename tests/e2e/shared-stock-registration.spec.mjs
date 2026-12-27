@@ -400,14 +400,15 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
   const probe = { ...existingMaterial, id: '6980b71a-3877-49c4-9f75-448c9f432328', name: '探针', trackingMode: 'tracked', availableQuantity: 0 };
   const empty = { ...existingMaterial, id: '228e80ff-3375-4873-9209-54b23ab4ad95', name: '空盒', availableQuantity: 0 };
   const writes = await serveWorkspace(page, { materials: [existingMaterial, probe, empty], userId,
-    build: testInfo.project.name === 'desktop' ? local : hosted });
+    role: 'admin', build: testInfo.project.name === 'tablet-900x1200' ? hosted : local });
   const occurredAt = '2026-10-06T08:00:00.000Z';
   const record = { id: 'test-history', userId, userName: '甲', type: 'out', materialId: existingMaterial.id,
     materialName: '旧名称', sourceType: 'manual', quantity: 9, unit: '盒', counterparty: '旧去向', note: '旧备注', occurredAt };
   const items = [
     { kind: 'transaction', occurredAt, record },
     { kind: 'event', occurredAt, event: { ...record, id: 'test-use', eventType: 'use', materialId: probe.id,
-      materialName: probe.name, inventoryUnitId: 'old-unit', inventoryUnitLabel: '已用探针盒' } },
+      materialName: probe.name, inventoryUnitId: 'old-unit', inventoryUnitLabel: '探针盒 A · 第 3 排第 6 格',
+      counterparty: '低温实验室 · 样品表面形貌测量', note: '样品编号 SAMPLE-2026-10-06-TEST-0402' } },
     { kind: 'transaction', occurredAt, record: { ...record, id: 'test-missing', materialId: 'removed' } },
     { kind: 'transaction', occurredAt, record: { ...record, id: 'test-empty', materialId: empty.id } },
     { kind: 'transaction', occurredAt, record: { ...record, id: 'test-corrected', correctedQuantity: 0 } },
@@ -420,6 +421,25 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
   await page.locator('[data-record-scope=mine]').click();
   const repeat = page.locator('[data-repeat-material]');
   await expect(repeat).toHaveCount(2);
+  if (testInfo.project.name.startsWith('mobile')) {
+    const row = page.locator('.record-row').filter({ has: page.locator('[data-repeat-material="' + probe.id + '"]') });
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const { actions, textWidth, cardWidth, time } = await row.evaluate(node => ({
+        actions: Array.from(node.querySelectorAll('.record-actions button'), el => el.getBoundingClientRect().toJSON()),
+        textWidth: node.querySelector('.record-context').clientWidth, cardWidth: node.clientWidth,
+        time: node.querySelector('.record-time').getBoundingClientRect().toJSON(),
+      }));
+      expect(actions).toHaveLength(3);
+      expect(textWidth).toBeGreaterThanOrEqual(cardWidth - 28);
+      for (const [i, action] of actions.entries()) {
+        expect(Math.min(action.width, action.height)).toBeGreaterThanOrEqual(44);
+        expect(action.left).toBeGreaterThanOrEqual(actions[i - 1]?.right ?? time.right);
+        expect(action.y).toBeCloseTo(actions[0].y, 0);
+      }
+      await page.screenshot({ path: testInfo.outputPath('actions-' + width + '.png'), animations: 'disabled' });
+    }
+  }
   await page.screenshot({ path: testInfo.outputPath('repeat.png'), animations: 'disabled' });
   const glyph = locator => locator.locator('svg').evaluate(node => node.innerHTML);
   const registerIcon = await glyph(page.locator('.mobile-register'));

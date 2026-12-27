@@ -296,7 +296,6 @@ import '../styles/team-workspace.css';
         vertical-align: middle;
       }
       .record-repeat:hover { background: color-mix(in srgb, var(--primary) 18%, var(--surface)); }
-      .record-repeat + .record-action-list { margin-left: 4px; vertical-align: middle; }
       .record-action-button svg { width: 17px; height: 17px; }
       .record-action-state { display: inline-flex; align-items: center; min-height: 32px; color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
       .record-actions-empty { color: var(--muted); font-size: 14px; }
@@ -1110,7 +1109,7 @@ import '../styles/team-workspace.css';
         .records-panel .record-user { grid-area: user; justify-self: end; color: var(--muted); font-size: 12px; }
         .records-panel .record-user .mini-avatar { width: 20px; height: 20px; }
         .records-panel .record-context { grid-area: context; padding-top: 3px !important; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-        .records-panel .records-panel .record-row > td.record-context { display: block; overflow-wrap: anywhere; }
+        .records-panel .record-row > td.record-context { display: block; overflow-wrap: anywhere; }
         .record-context-label { display: inline; color: var(--muted); font-weight: 700; }
         .records-panel .record-note { grid-area: note; color: var(--ink); font-size: 12px; }
         .records-panel .record-actions { grid-area: actions; display: none; width: auto; min-width: 0; padding-top: 7px !important; border-top: 1px solid #e7ece9 !important; }
@@ -1237,40 +1236,39 @@ import '../styles/team-workspace.css';
         .records-panel table, .recent-records-panel table, .records-panel tbody, .recent-records-panel tbody { display: block; width: 100%; }
         .records-panel thead, .recent-records-panel thead { display: none; }
         .records-panel tbody, .recent-records-panel tbody { display: grid; gap: 10px; }
-        .records-panel .record-row, .recent-records-panel .record-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; grid-template-areas: "type material quantity" "type time user" "type context context" "type note note"; gap: 5px 10px; min-height: 116px; padding: 14px; border: 1px solid #dce4df; border-radius: 8px; background: var(--surface); }
-        .recent-records-panel .record-row { grid-template-areas: "type material quantity" "type time user" "type note note"; min-height: 94px; }
-        .records-panel .record-row > td, .recent-records-panel .record-row > td { display: flex; align-items: center; height: auto; min-width: 0; padding: 0; border: 0; }
-        .record-type { grid-area: type; align-self: stretch; justify-content: center; border-right: 1px solid #e7ece9 !important; }
-        .record-type .type-chip { align-self: flex-start; justify-content: center; width: 46px; min-height: 30px; }
-        .record-material { grid-area: material; }
-        .record-material-wrap { min-width: 0; gap: 8px; }
-        .record-material-wrap strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .record-material-icon { display: none; }
-        .record-quantity { grid-area: quantity; justify-self: end; font-size: 13px; }
-        .record-time { grid-area: time; font-size: 11px !important; }
-        .record-user { grid-area: user; justify-self: end; color: var(--muted); font-size: 11px !important; }
-        .record-user .mini-avatar { width: 20px; height: 20px; }
-        .record-context { grid-area: context; padding-top: 3px !important; color: var(--muted); font-size: 11px !important; }
-        .records-panel .record-row > td.record-context { display: block; overflow-wrap: anywhere; }
-        .record-context-label { display: inline; color: var(--muted); font-weight: 700; }
-        .record-note { grid-area: note; color: var(--ink); font-size: 12px !important; }
-        .records-panel .record-row { grid-template-areas: "type material quantity" "actions time user" "actions context context" "actions note note"; }
-        .records-panel .record-type, .records-panel .record-actions { border-right: 1px solid #e7ece9 !important; }
-        .records-panel .record-actions { grid-area: actions; display: none; width: auto; min-width: 0; align-self: stretch; padding: 4px 5px 0 0 !important; }
-        .records-panel .record-actions.has-action-buttons { display: flex; align-items: flex-start; justify-content: center; }
-        .records-panel .record-actions.has-action-buttons .record-action-list { width: 46px; flex-direction: column; align-items: center; gap: 4px; }
-        .records-panel .record-actions.has-action-buttons .record-action-button { width: 40px; height: 40px; }
-        .records-panel .record-actions.has-action-state { grid-area: auto; grid-column: 1 / -1; grid-row: 5; display: flex; justify-content: flex-end; width: auto; padding: 7px 0 0 !important; border-top: 1px solid #e7ece9 !important; border-right: 0 !important; }
-        .records-panel .record-actions.has-action-state .record-action-list { width: 100%; }
-        /* The scope already identifies the operator. Use that space for the next action. */
-        .records-panel .record-row:has(.record-repeat) {
-          grid-template-areas: "type material quantity" "actions time repeat" "actions context repeat" "actions note note";
+        /* Let the title, text and footer wrap independently. Action count must not constrain the text. */
+        :is(.records-panel, .recent-records-panel) .record-row {
+          display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px;
+          padding: 12px 12px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
         }
-        .records-panel .record-row:has(.record-repeat) > .record-user { display: none; }
-        .records-panel .record-row > .record-actions:has(.record-repeat) { display: contents; }
-        .records-panel .record-repeat { grid-area: repeat; justify-self: end; align-self: center; }
-        .records-panel .record-repeat + .record-action-list { grid-area: actions; justify-self: center; margin: 0; }
-        .records-panel .record-row:has(.record-repeat) :is(.record-time, .record-context) { overflow-wrap: anywhere; white-space: normal; }
+        :is(.records-panel, .recent-records-panel) .record-row > td {
+          display: flex; align-items: center; height: auto; min-width: 0; padding: 0; border: 0;
+        }
+        .record-type { order: 1; }
+        .record-type .type-chip { min-height: 26px; padding: 3px 8px; }
+        .record-material { order: 2; flex: 1 1 0; }
+        .record-material-wrap { min-width: 0; }
+        .record-material-copy { overflow-wrap: anywhere; white-space: normal; }
+        .record-material-icon { display: none; }
+        .record-quantity { order: 3; max-width: 40%; text-align: right; overflow-wrap: anywhere; white-space: normal; }
+        .records-panel .record-row > td.record-context, .record-row > td.record-note {
+          order: 4; flex: 0 0 100%; overflow-wrap: anywhere; white-space: normal;
+          font-size: 13px !important; line-height: 1.45; margin-top: 6px;
+        }
+        .records-panel .record-row > td.record-context { display: block; }
+        .record-context-label { display: inline; font-weight: 650; }
+        .record-row > td.record-note { color: var(--ink); }
+        .records-panel .record-row > td[data-empty] { display: none; }
+        .record-row::after { content: ""; order: 5; flex-basis: 100%; margin-top: 6px; }
+        .record-time, .record-user { color: var(--muted); font-size: 12px !important; min-height: 24px; }
+        .record-time { order: 6; white-space: nowrap; }
+        .record-user { order: 7; flex: 1 1 0; }
+        .record-user .mini-avatar { display: none; }
+        .records-panel .record-actions { order: 8; margin-left: auto; width: auto; max-width: 100%; }
+        .records-panel .record-action-list { flex-wrap: wrap; gap: 2px; }
+        .records-panel .record-action-button { width: 44px; height: 44px; color: var(--muted); }
+        .records-panel .record-action-button svg { width: 19px; height: 19px; }
+        .records-panel .record-action-state { white-space: normal; overflow-wrap: anywhere; }
         .audit-panel { border: 0; background: transparent; overflow: visible; }
         .audit-panel .table-scroll { overflow: visible; }
         .audit-table, .audit-table tbody { display: block; width: 100%; }

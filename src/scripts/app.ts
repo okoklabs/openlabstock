@@ -1974,13 +1974,12 @@ function repeatRegistration(record: Transaction | InventoryEvent) {
 }
 
 function recordActionCell(actions: string[], record: Transaction | InventoryEvent) {
-  const repeat = repeatRegistration(record);
-  const visibleActions = actions.filter(Boolean).join('');
+  const visibleActions = [...actions, repeatRegistration(record)].filter(Boolean).join('');
   const actionClass = visibleActions.includes('record-action-button') ? ' has-action-buttons' : '';
   const stateClass = visibleActions.includes('record-action-state') ? ' has-action-state' : '';
-  return `<td class="record-actions${visibleActions || repeat ? ' has-actions' : ''}${actionClass}${stateClass}">${repeat}${visibleActions
+  return `<td class="record-actions${visibleActions ? ' has-actions' : ''}${actionClass}${stateClass}">${visibleActions
     ? `<span class="record-action-list">${visibleActions}</span>`
-    : repeat ? '' : '<span class="record-actions-empty" title="此记录没有可直接执行的操作" aria-label="此记录没有可直接执行的操作">—</span>'}</td>`;
+    : '<span class="record-actions-empty" title="此记录没有可直接执行的操作" aria-label="此记录没有可直接执行的操作">—</span>'}</td>`;
 }
 
 function transactionRows(records: Transaction[], recent = false) {
@@ -2008,7 +2007,7 @@ function transactionRows(records: Transaction[], recent = false) {
     const detailAction = record.inventoryUnitId
       ? `<button class="icon-button record-action-button" type="button" title="查看库存单元明细" aria-label="查看库存单元明细" data-open-record-unit="${escapeHtml(record.inventoryUnitId)}">${document.querySelector('[data-inventory-detail-icon]')?.innerHTML ?? ''}</button>`
       : '';
-    return `<tr class="record-row" ${attributes}><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-context"><span class="record-context-label">${record.type === 'out' ? '去向' : '来源'}：</span>${escapeHtml(record.counterparty || '-')}</td><td class="record-note"><span class="record-note-copy">${escapeHtml(record.note || '-')}</span></td>${recordActionCell([action, detailAction], record)}</tr>`;
+    return `<tr class="record-row" ${attributes}><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-context"${record.counterparty ? '' : ' data-empty'}><span class="record-context-label">${record.type === 'out' ? '去向' : '来源'}：</span>${escapeHtml(record.counterparty || '-')}</td><td class="record-note"${record.note ? '' : ' data-empty'}><span class="record-note-copy">${escapeHtml(record.note || '-')}</span></td>${recordActionCell([detailAction, action], record)}</tr>`;
   }).join('');
 }
 
@@ -2037,7 +2036,7 @@ function inventoryEventRows(events: InventoryEvent[]) {
     const chipLabel = event.eventType === 'use' ? '使用' : event.eventType === 'use_correction' ? '更正' : '变更';
     const contextLabel = useEvent ? '使用位置 / 项目：' : '变更内容：';
     const context = useEvent ? event.counterparty || '-' : change;
-    return `<tr class="record-row" data-record-type="${useEvent ? 'use' : 'inventory_event'}" data-occurred-at="${escapeHtml(event.occurredAt)}"><td class="record-time">${formatTime(event.occurredAt)}</td><td class="record-type"><span class="type-chip adjustment">${chipLabel}</span></td><td class="record-material">${material}</td><td class="record-quantity">${formatNumber(event.quantity)}${unit ? ` ${escapeHtml(unit)}` : ''}</td><td class="record-user">${user}</td><td class="record-context"><span class="record-context-label">${contextLabel}</span>${escapeHtml(context)}</td><td class="record-note"><span class="record-note-copy">${escapeHtml(event.note || '-')}</span></td>${recordActionCell([correctionAction, detailAction], event)}</tr>`;
+    return `<tr class="record-row" data-record-type="${useEvent ? 'use' : 'inventory_event'}" data-occurred-at="${escapeHtml(event.occurredAt)}"><td class="record-time">${formatTime(event.occurredAt)}</td><td class="record-type"><span class="type-chip adjustment">${chipLabel}</span></td><td class="record-material">${material}</td><td class="record-quantity">${formatNumber(event.quantity)}${unit ? ` ${escapeHtml(unit)}` : ''}</td><td class="record-user">${user}</td><td class="record-context"${context && context !== '-' ? '' : ' data-empty'}><span class="record-context-label">${contextLabel}</span>${escapeHtml(context)}</td><td class="record-note"${event.note ? '' : ' data-empty'}><span class="record-note-copy">${escapeHtml(event.note || '-')}</span></td>${recordActionCell([detailAction, correctionAction], event)}</tr>`;
   }).join('');
 }
 
