@@ -1,10 +1,11 @@
 const CACHE_PREFIX = 'openlabstock-pwa-assets-';
-const CACHE_NAME = 'openlabstock-pwa-assets-v2';
+const CACHE_NAME = 'openlabstock-pwa-assets-v3';
 const INSTALL_ASSETS = [
-  '/icons/openlabstock-180-v1.png',
-  '/icons/openlabstock-192-v1.png',
-  '/icons/openlabstock-512-v1.png',
-  '/icons/openlabstock-maskable-512-v1.png',
+  '/icons/openlabstock-32-v2.png',
+  '/icons/openlabstock-180-v2.png',
+  '/icons/openlabstock-192-v2.png',
+  '/icons/openlabstock-512-v2.png',
+  '/icons/openlabstock-maskable-512-v2.png',
 ];
 const INSTALL_PATHS = new Set(INSTALL_ASSETS);
 

@@ -132,6 +132,21 @@ function Install-OpenLabStock {
     $expectedPackageVersion = '{0}.{1}.{2}-r{3}' -f $version.Major, $version.Minor, $version.Build, $version.Revision
     $packageVersion = (Get-Content -LiteralPath (Join-Path $installPath 'app\package.json') -Raw | ConvertFrom-Json).version
     if ($packageVersion -ne $expectedPackageVersion) { throw "Installer exited successfully but installed $packageVersion instead of $expectedPackageVersion." }
+    if ($Setup.FullName -eq $candidate.FullName) {
+        $icon = Join-Path $installPath 'OpenLabStock-v2.ico'
+        $webIcon = Join-Path $installPath 'app\dist\favicon.ico'
+        if ((Get-FileHash -LiteralPath $icon).Hash -ne (Get-FileHash -LiteralPath $webIcon).Hash) {
+            throw 'Installed shortcut icon does not match the application.'
+        }
+        foreach ($shortcut in $shortcutPaths) {
+            # Read Unicode StringData directly, including localized paths and arguments.
+            $bytes = [IO.File]::ReadAllBytes($shortcut)
+            if ([Text.Encoding]::Unicode.GetString($bytes) -notlike '*OpenLabStock-v2.ico*' -and
+                [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1) -notlike '*OpenLabStock-v2.ico*') {
+                throw "Stale shortcut icon after installation: $shortcut"
+            }
+        }
+    }
     Assert-NoEdgeProfile "silent installation of $expectedPackageVersion"
     Write-Output "[smoke] installer installed $packageVersion"
 }

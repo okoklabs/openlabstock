@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./public/icons/openlabstock-192-v1.png" alt="OpenLabStock 标志" width="88" />
+  <img src="./public/icons/openlabstock-192-v2.png" alt="OpenLabStock 标志" width="88" />
   <h1>OpenLabStock</h1>
   <h2>让实验室库存真正跟得上实验台</h2>
   <p>从普通耗材到高价值、可复用或需逐件追踪的实验室物品，把出入库、扫码登记、盘点与追溯放进同一个工作台。</p>

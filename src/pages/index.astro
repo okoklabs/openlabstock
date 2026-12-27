@@ -56,14 +56,15 @@ import '../styles/team-workspace.css';
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="description" content="OpenLabStock 实验室耗材管理工作台" />
-    <meta name="theme-color" content="#006b55" />
+    <meta name="theme-color" content="#005545" />
     <meta name="color-scheme" content="light" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="耗材管理" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/icons/openlabstock-180-v1.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/openlabstock-32-v2.png" />
+    <link rel="apple-touch-icon" href="/icons/openlabstock-180-v2.png" />
     <title>OpenLabStock · 实验室耗材管理</title>
     <style is:global>
       :root {
@@ -105,6 +106,7 @@ import '../styles/team-workspace.css';
       .brand { display: flex; align-items: center; gap: 11px; padding: 0 10px 25px; }
       .brand > span:nth-child(2), .login-brand > span:last-child { min-width: 0; flex: 1; }
       .brand-mark { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 12px; color: white; background: var(--primary); box-shadow: 0 2px 5px rgba(0,75,59,.18); }
+      .brand-mark:has([data-default-brand-icon]:not([hidden]):not(.is-hidden)) { background: transparent; box-shadow: none; }
       .brand-mark img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
       .brand-name { font-size: 18px; font-weight: 740; letter-spacing: 0; }
       .brand-sub { display: block; max-width: 100%; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 500; margin-top: 1px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1431,7 +1433,7 @@ import '../styles/team-workspace.css';
   <body class="auth-checking">
     <div class="startup-loader" data-startup-loader role="status" aria-live="polite">
       <div class="startup-loader-content">
-        <div class="startup-brand"><span class="brand-mark"><img src="/icons/openlabstock-512-v1.png" data-default-brand-icon alt="" width="20" height="20" /><img data-brand-icon alt="" hidden /></span><span><span class="brand-name" data-app-name>OpenLabStock</span><span class="brand-sub" data-lab-name>实验室耗材管理系统</span></span></div>
+        <div class="startup-brand"><span class="brand-mark"><img src="/icons/openlabstock-512-v2.png" data-default-brand-icon alt="" width="20" height="20" /><img data-brand-icon alt="" hidden /></span><span><span class="brand-name" data-app-name>OpenLabStock</span><span class="brand-sub" data-lab-name>实验室耗材管理系统</span></span></div>
         <p class="startup-title">正在打开工作台</p>
         <div class="m3-linear-progress" aria-hidden="true"></div>
         <p class="startup-status default">正在读取库存与账号信息</p>
@@ -1441,7 +1443,7 @@ import '../styles/team-workspace.css';
     </div>
     <section class="login-screen" data-login-screen>
       <div class="login-main">
-        <div class="login-brand"><span class="brand-mark"><img src="/icons/openlabstock-512-v1.png" data-default-brand-icon alt="" width="20" height="20" /><img data-brand-icon alt="" hidden /></span><span><span class="brand-name" data-app-name>OpenLabStock</span><span class="brand-sub" data-lab-name>实验室耗材管理系统</span></span></div>
+        <div class="login-brand"><span class="brand-mark"><img src="/icons/openlabstock-512-v2.png" data-default-brand-icon alt="" width="20" height="20" /><img data-brand-icon alt="" hidden /></span><span><span class="brand-name" data-app-name>OpenLabStock</span><span class="brand-sub" data-lab-name>实验室耗材管理系统</span></span></div>
         <h1><span data-standalone-only>登录内部工作台</span><span data-team-only>登录库存工作台</span></h1>
         <p data-standalone-only>使用实验室分配的账号登录，查看或登记耗材。</p>
         <p data-team-only>使用课题组分配的账号登录。</p>
@@ -1493,7 +1495,7 @@ import '../styles/team-workspace.css';
     <div class="app-shell">
       <aside class="sidebar" id="primary-navigation" aria-label="主导航">
         <div class="brand">
-          <span class="brand-mark"><img src="/icons/openlabstock-512-v1.png" data-default-brand-icon alt="" width="18" height="18" /><img data-brand-icon alt="" hidden /></span>
+          <span class="brand-mark"><img src="/icons/openlabstock-512-v2.png" data-default-brand-icon alt="" width="18" height="18" /><img data-brand-icon alt="" hidden /></span>
           <span><span class="brand-name" data-app-name>OpenLabStock</span><span class="brand-sub">实验室耗材台账</span></span>
           <button class="icon-button team-drawer-close" type="button" aria-label="关闭导航" title="关闭导航" data-team-only data-close-mobile-drawer><X size={19} /></button>
         </div>
@@ -1805,7 +1807,7 @@ import '../styles/team-workspace.css';
                 </div>
                 <div class="brand-upload">
                   <span class="brand-upload-preview">
-                    <img src="/icons/openlabstock-512-v1.png" data-brand-preview-default alt="默认图标预览" width="25" height="25" />
+                    <img src="/icons/openlabstock-512-v2.png" data-brand-preview-default alt="默认图标预览" width="25" height="25" />
                     <img data-brand-preview-image alt="图标预览" hidden />
                   </span>
                   <div class="brand-upload-actions">

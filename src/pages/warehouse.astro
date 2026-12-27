@@ -8,11 +8,13 @@ import '../styles/warehouse.css';
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/openlabstock-32-v2.png" />
+    <link rel="apple-touch-icon" href="/icons/openlabstock-180-v2.png" />
     <title>仓库登记 · OpenLabStock</title>
   </head>
   <body>
     <header class="warehouse-header">
-      <strong class="terminal-brand" id="terminal-brand"><ScanLine size={24} aria-hidden="true" /> OpenLabStock <span>仓库登记</span></strong>
+      <strong class="terminal-brand" id="terminal-brand"><img src="/icons/openlabstock-32-v2.png" width="28" height="28" alt="" /> OpenLabStock <span>仓库登记</span></strong>
       <strong class="terminal-brand" id="personal-brand" hidden><QrCode size={21} aria-hidden="true" /><bdi id="personal-site"></bdi></strong>
       <div class="header-actions">
         <span id="sync-indicator" class="sync-indicator" role="status" hidden></span>

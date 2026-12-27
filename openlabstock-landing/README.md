@@ -15,7 +15,7 @@
 - 扫码登记区的手机界面由 HTML/CSS 直接渲染，保持真实手机比例，放大与全屏演示时文字仍然清晰。
 - `assets/scan-demo-qr.png`：网站长页扫码登记章节使用的页面演示二维码，不是耗材业务二维码。
 - `assets/openlabstock-site-qr.png`：A4 宣传页使用的产品主页二维码，指向 `https://openlabstock.com/`，进入后可查看扫码登记流程。
-- `assets/openlabstock-icon.png`：默认品牌图标；与应用的 `public/icons/openlabstock-512-v1.png` 保持字节一致。PWA 的不同尺寸图标由同一标识生成，产品截图和 A4 宣传页也使用这一套图标。
+- `assets/openlabstock-icon.png`：默认品牌图标；与应用的 `public/icons/openlabstock-512-v2.png` 保持字节一致。PWA 的不同尺寸图标由同一标识生成，产品截图和 A4 宣传页也使用这一套图标。
 - `assets/landing-desktop-preview.png` 与 `assets/landing-mobile-preview.png`：最终桌面、手机首屏验收预览；桌面图同时作为社交分享图。
 
 直接双击 `index.html` 即可预览，不需要安装依赖或启动服务。正式官网包只包含 `index.html`、`flyer-a4.html`、`styles.css`、`script.js` 和 `assets/`；本 README、部署说明与发布脚本仅供源码维护，不会复制到公网目录。

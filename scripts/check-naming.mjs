@@ -5,15 +5,16 @@ import { isPackageReleaseVersion, releaseArtifactNames, releaseTuple } from './r
 
 const canonicalRepository = 'git+https://github.com/okoklabs/openlabstock.git';
 const canonicalIconFiles = [
-  'openlabstock-180-v1.png',
-  'openlabstock-192-v1.png',
-  'openlabstock-512-v1.png',
-  'openlabstock-maskable-512-v1.png',
+  'openlabstock-32-v2.png',
+  'openlabstock-180-v2.png',
+  'openlabstock-192-v2.png',
+  'openlabstock-512-v2.png',
+  'openlabstock-maskable-512-v2.png',
 ];
 const manifestIconContract = [
-  ['/icons/openlabstock-192-v1.png', '192x192', 'any'],
-  ['/icons/openlabstock-512-v1.png', '512x512', 'any'],
-  ['/icons/openlabstock-maskable-512-v1.png', '512x512', 'maskable'],
+  ['/icons/openlabstock-192-v2.png', '192x192', 'any'],
+  ['/icons/openlabstock-512-v2.png', '512x512', 'any'],
+  ['/icons/openlabstock-maskable-512-v2.png', '512x512', 'maskable'],
 ];
 
 function calendarDay(parts) {
@@ -50,7 +51,7 @@ export function validatePwaNaming({ manifest, workerSource, pageSource, readmeSo
     if (!workerSource.includes(`/icons/${icon}`)) failures.push(`Service Worker does not install /icons/${icon}`);
     if (!generatorSource.includes(`"${icon}"`)) failures.push(`PWA icon generator does not produce ${icon}`);
   }
-  if (!pageSource.includes('/icons/openlabstock-180-v1.png') || !pageSource.includes('/icons/openlabstock-512-v1.png')) {
+  if (!pageSource.includes('/icons/openlabstock-180-v2.png') || !pageSource.includes('/icons/openlabstock-512-v2.png')) {
     failures.push('Application page does not use the canonical OpenLabStock touch/default icons');
   }
   if (!readmeSources.every((source) => source.includes('openlabstock-'))) {
@@ -109,7 +110,7 @@ export function checkRepositoryNaming(rootDir, { now = new Date() } = {}) {
       readFileSync(path.join(rootDir, 'README.en.md'), 'utf8'),
       readFileSync(path.join(rootDir, 'openlabstock-landing', 'README.md'), 'utf8'),
     ],
-    generatorSource: readFileSync(path.join(rootDir, 'scripts', 'generate-pwa-icons.py'), 'utf8'),
+    generatorSource: readFileSync(path.join(rootDir, 'scripts', 'generate-pwa-icons.mjs'), 'utf8'),
     iconFiles,
   });
   failures.push(...pwa.failures);
