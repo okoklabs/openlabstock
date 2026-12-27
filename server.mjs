@@ -701,6 +701,7 @@ function publicSettings(settings) {
     labName: String(settings?.labName ?? defaultSettings.labName),
     brandIcon: icon ? brandIconUrl(icon.version) : '',
     ...(portableMode ? { loginUsername: 'warehouse-admin' } : {}),
+    ...(warehouseSyncConfig?.mode === 'terminal' ? { pairedTerminal: true } : {}),
     ...(workspace ? { workspaceLabel: warehouseSyncConfig ? '已配对' : workspaceSlot === 'connected' ? '等待配对' : '本机数据' } : {}),
   };
 }

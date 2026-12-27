@@ -19,7 +19,8 @@ import '../styles/warehouse.css';
       <div class="header-actions">
         <span id="sync-indicator" class="sync-indicator" role="status" hidden></span>
         <a id="sync-review-link" href="/warehouse/?sync=1" hidden>同步详情</a>
-        <a href="/">返回工作台</a>
+        <a id="return-workbench" href="/">返回工作台</a>
+        <button id="exit-workbench" type="button" hidden><LogOut size={16} aria-hidden="true" /><span id="exit-workbench-label">退出工作台账号</span></button>
       </div>
     </header>
     <main>
@@ -217,7 +218,6 @@ import '../styles/warehouse.css';
         <div class="cart-heading credentials-heading">
           <h2 id="setup-title">个人码与卡片</h2>
           <button type="button" id="test-devices" aria-haspopup="dialog"><ScanBarcode size={20} aria-hidden="true" />设备自检</button>
-          <button id="handoff-terminal" type="button"><LogOut size={16} aria-hidden="true" /><span id="handoff-terminal-label">退出并进入登记待机</span></button>
         </div>
         <p class="hint" id="lab-code-help" hidden>请用自己的手机登录实验室网页，点顶部「个人码」即可查看、保存、作废或换发。原来在登记机上生成的旧码已停用。</p>
         <div class="member-picker" id="member-picker">
@@ -269,15 +269,22 @@ import '../styles/warehouse.css';
             </div>
           </div>
           <div class="credential-section" id="card-section">
-            <h3><Nfc size={22} aria-hidden="true" />校园卡 / NFC 卡</h3>
+            <h3><Nfc size={22} aria-hidden="true" />刷卡登记</h3>
             <p id="card-status" class="hint" aria-live="polite">先选择成员。</p>
             <form id="card-form">
               <input id="card" aria-label="读取卡号" placeholder="请直接刷卡，也可手动输入卡号" type="password" maxlength="128" autocomplete="off" aria-describedby="card-help card-preview" required />
               <p id="card-preview" role="status" hidden></p>
-              <p id="card-help" class="hint">刷卡不会自动保存，也不会改写卡片。</p>
+              <p id="card-help" class="hint">可用门禁卡、校园卡或 NFC 卡等，读卡器需能输入卡号。点击「保存绑定」才会生效，不会改写卡片。</p>
               <div class="actions"><button id="bind-card" type="submit" class="primary" value="bind" disabled>保存绑定</button><button id="unbind-card" type="submit" value="unbind" formnovalidate disabled>解绑卡片</button></div>
             </form>
           </div>
+        </div>
+        <div id="handoff-area" hidden>
+          <div>
+            <h3>共用电脑交接</h3>
+            <p class="hint" id="handoff-help">退出你的工作台账号，下一位即可刷卡或扫码登记。</p>
+          </div>
+          <button id="handoff-terminal" type="button" aria-describedby="handoff-help"><LogOut size={16} aria-hidden="true" /><span id="handoff-terminal-label">退出账号并打开登记页</span></button>
         </div>
       </section>
     </main>

@@ -81,9 +81,13 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
     };
   }
 
-  function requireWorkBenchUser(view, request) {
+  function workbenchUser(view, request) {
     const session = getSession(request);
-    const actor = session && view.readActiveUser(session.userId);
+    return session && view.readActiveUser(session.userId);
+  }
+
+  function requireWorkBenchUser(view, request) {
+    const actor = workbenchUser(view, request);
     if (!actor) throw failure(403, '请先登录本机工作台。');
     return actor;
   }
@@ -100,8 +104,11 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
     const route = `${request.method} ${url.pathname}`;
     switch (route) {
       case 'GET /api/warehouse/status': {
-        // A refreshed shared terminal always starts at the identification screen.
-        return sendJson(response, 200, { enabled: true, idleMs, sync: syncOverview(view), ...(labCodes() && { labCodes: true }) });
+        // The workbench session is independent of the member scanning items.
+        // Only expose which controls to show. Protected routes check the actor again.
+        const actor = workbenchUser(view, request);
+        const workbench = actor ? (actor.role === 'admin' ? 'admin' : 'signed-in') : null;
+        return sendJson(response, 200, { enabled: true, idleMs, workbench, sync: syncOverview(view), ...(labCodes() && { labCodes: true }) });
       }
       case 'GET /api/warehouse/members': {
         const actor = requireWorkBenchUser(view, request);
@@ -169,7 +176,7 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
         const input = await readJsonBody(request);
         const badge = typeof input?.code === 'string' ? input.code.trim().toUpperCase() : '';
         if (labCodes() && badgePattern.test(badge)) {
-          return sendJson(response, 401, { error: '这张旧码已停用。请在实验室网页打开「我的个人码」，或改用账号密码、校园卡登记。' }, sessionCookie('', 0));
+          return sendJson(response, 401, { error: '这张旧码已停用。请在实验室网页打开「我的个人码」。也可以刷卡或输入账号密码登记。' }, sessionCookie('', 0));
         }
         const teamBadge = labCodes() && /^OLS2[A-F0-9]{32}$/.test(badge);
         const badgeHash = teamBadge || badgePattern.test(badge) ? digest(badge) : '';

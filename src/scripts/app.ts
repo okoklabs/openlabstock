@@ -82,7 +82,7 @@ type UnitStats = { unit: string; totalIn: number; totalOut: number; inRecords: n
 type MaterialStats = { materialId: string; currentUnit: UnitStats; otherUnits: UnitStats[]; lastInAt: string | null; lastOutAt: string | null };
 type TrendPoint = { label: string; in: number; out: number };
 type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showExpiry: boolean };
-type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; workspaceLabel?: string; alertPreferences: AlertPreferences };
+type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; pairedTerminal?: boolean; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
 type Bootstrap = { memberBadge?: boolean; pairedTerminal?: boolean; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
@@ -3398,6 +3398,7 @@ function openMemberAction(memberId: string) {
   if (resetInput && resetButton) {
     resetInput.closest('.member-action-section')?.toggleAttribute('hidden', Boolean(state.pairedTerminal));
     resetInput.disabled = isCurrentUser || member.isOwner;
+    $<HTMLInputElement>('#member-reset-password-confirm')!.disabled = resetInput.disabled;
     resetButton.disabled = isCurrentUser || member.isOwner;
     resetButton.title = member.isOwner ? '系统所有者密码只能由本人修改' : isCurrentUser ? '请在系统设置中修改当前账号密码' : '';
   }
@@ -3424,7 +3425,7 @@ function openMemberAction(memberId: string) {
   if (!credentials.hidden) {
     const status = $('[data-member-warehouse-status]', credentials)!;
     const editor = $<HTMLAnchorElement>('[data-edit-member-warehouse]', credentials)!;
-    $('span', editor)!.textContent = state.pairedTerminal || state.memberBadge ? '管理校园卡' : '查看个人码与管理卡片';
+    $('span', editor)!.textContent = state.pairedTerminal || state.memberBadge ? '管理卡片' : '查看个人码与管理卡片';
     const memberQuery = new URLSearchParams({ userId: member.id });
     editor.href = '/warehouse/?' + new URLSearchParams({ setup: '1', member: member.id });
     status.textContent = '正在读取登记凭证…';
@@ -3432,7 +3433,7 @@ function openMemberAction(memberId: string) {
       .then(({ badgeStatus, cardBound, labCodes }) => {
         if (memberActionTargetId !== member.id) return;
         if (labCodes) {
-          status.textContent = cardBound ? '本机已绑定校园卡。' : '本机尚未绑定校园卡。';
+          status.textContent = cardBound ? '本机已绑定卡片。' : '本机尚未绑定卡片。';
           return;
         }
         const badgeLabel = { ready: '首次查看自动生成', active: '可用', legacy: '旧码可用，无法重新显示', revoked: '已停用' }[badgeStatus];
@@ -3564,7 +3565,13 @@ function openNewMaterialAction() {
   openModal(materialActionModal);
 }
 
-function renderBranding(settings: Pick<LabSettings, 'appName' | 'labName' | 'brandIcon' | 'workspaceLabel'>) {
+function renderBranding(settings: Pick<LabSettings, 'appName' | 'labName' | 'brandIcon' | 'workspaceLabel' | 'pairedTerminal'>) {
+  if (!isTeamWorkspace) {
+    $('.login-form-title')!.textContent = settings.pairedTerminal ? '实验室账号登录' : '成员账号登录';
+    $('[data-login-scope]')!.textContent = settings.pairedTerminal
+      ? '这台电脑已配对。成员使用实验室账号登录，维护设备可用本机管理员账号。'
+      : '使用本机已启用的成员账号登录，操作权限由角色决定。';
+  }
   $$('[data-app-name]').forEach((node) => {
     node.textContent = settings.appName;
     node.setAttribute('title', settings.appName);
@@ -3823,7 +3830,7 @@ async function initialize() {
       const usernameHint = $('[data-login-username-hint]');
       const usernameLabel = $('[data-login-username]');
       if (result.settings.loginUsername && usernameInput && usernameHint && usernameLabel) {
-        usernameInput.value = result.settings.loginUsername;
+        if (!result.settings.pairedTerminal) usernameInput.value = result.settings.loginUsername;
         usernameLabel.textContent = result.settings.loginUsername;
         usernameHint.removeAttribute('hidden');
       }
@@ -4995,9 +5002,34 @@ $<HTMLFormElement>('[data-correction-form]')?.addEventListener('submit', async (
     }
   }
 });
+// Confirmation stays in the form. The API receives only the chosen password.
+function passwordsMatch(form: HTMLFormElement) {
+  const confirm = $<HTMLInputElement>('[data-confirm-for]', form)!;
+  const password = $<HTMLInputElement>('#' + confirm.dataset.confirmFor, form)!;
+  if (confirm.disabled || password.disabled) return false;
+  if (confirm.value === password.value) return true;
+  confirm.setAttribute('aria-invalid', 'true');
+  $('#' + confirm.id + '-error', form)!.hidden = false;
+  confirm.focus();
+  confirm.select();
+  return false;
+}
+
+for (const confirm of $$<HTMLInputElement>('[data-confirm-for]')) {
+  const form = confirm.form!;
+  const clear = () => {
+    confirm.removeAttribute('aria-invalid');
+    $('#' + confirm.id + '-error', form)!.hidden = true;
+  };
+  form.addEventListener('reset', clear);
+  confirm.addEventListener('input', clear);
+  $('#' + confirm.dataset.confirmFor, form)!.addEventListener('input', clear);
+}
+
 $<HTMLFormElement>('[data-member-form]')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  if (!passwordsMatch(form)) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -5498,7 +5530,7 @@ function ensureWarehouseSyncModal() {
         helpTitle.textContent = '哪些数据会同步？';
         const info = document.createElement('p');
         info.className = 'field-hint';
-        info.textContent = '成员资料由服务器更新。个人码由本人在实验室网页查看和换发，校园卡在本机「成员管理」中绑定。';
+        info.textContent = '成员资料由服务器更新。个人码由本人在实验室网页查看和换发，卡片在本机「成员管理」中绑定。';
         const included = document.createElement('p');
         included.className = 'field-hint';
         memberHelp.append(helpTitle, included, info);
@@ -6185,7 +6217,7 @@ function syncSettingsPanels() {
   $('[data-open-warehouse]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal;
   const manager = $('[data-manage-warehouse-badges]')!;
   manager.hidden = !state?.warehouseCredentials || !canManageMembers(state.user);
-  $('span', manager)!.textContent = state?.pairedTerminal || state?.memberBadge ? '管理校园卡' : '个人码与卡片';
+  $('span', manager)!.textContent = state?.pairedTerminal || state?.memberBadge ? '管理卡片' : '个人码与卡片';
   $('[data-open-personal-code]')!.hidden = !state?.memberBadge;
   const personal = $('[data-my-warehouse-credentials]')!;
   personal.hidden = Boolean(state?.localMaintenance) || (!state?.warehouseCredentials && !state?.memberBadge);
@@ -6558,6 +6590,7 @@ $<HTMLFormElement>('[data-reset-member-password]')?.addEventListener('submit', a
   event.preventDefault();
   if (!memberActionTargetId) return;
   const form = event.currentTarget;
+  if (!passwordsMatch(form)) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -6750,6 +6783,7 @@ $<HTMLButtonElement>('[data-delete-member]')?.addEventListener('click', async ()
 $<HTMLFormElement>('[data-password-form]')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  if (!passwordsMatch(form)) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {

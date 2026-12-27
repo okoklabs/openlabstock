@@ -50,7 +50,7 @@ test('warehouse login: offline proof is bound to this member, device and the las
   const firstLogin = () => prepareMemberLogin(config, { accessEpoch: () => undefined, findLogin: () => undefined },
     input, () => assert.fail('A server error must never enable offline access'));
   reply = () => Response.json({ error: '请先登录' }, { status: 401 });
-  await assert.rejects(firstLogin(), { statusCode: 503, message: /更新库存服务器.*校园卡/ });
+  await assert.rejects(firstLogin(), { statusCode: 503, message: /更新库存服务器.*卡片/ });
   reply = () => Response.json({ error: '账号或密码不正确。' }, { status: 401 });
   assert.deepEqual(await firstLogin(), { denied: true, rejected: null });
   for (const status of [302, 404, 429, 503]) {
