@@ -3226,7 +3226,9 @@ test('记录页自定义时间段保持紧凑并用于导出请求', { tag: '@fl
   const view = page.locator('[data-view="transactions"]');
   if (testInfo.project.name.startsWith('mobile')) {
     // The default list should start after the title/actions and two rows of filters.
-    const layout = await view.evaluate(node => {
+    const layout = await view.evaluate(async node => {
+      // Fractional translateY during the view transition distorts 44px DOMRects in Chromium.
+      await Promise.all(node.getAnimations().map(animation => animation.finished));
       const box = selector => node.querySelector(selector).getBoundingClientRect();
       const heading = box('.page-heading');
       return {
