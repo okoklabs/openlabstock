@@ -53,6 +53,10 @@ const auditFresh = !force && !process.argv.includes('--refresh-audit')
 run('check:naming', ['run', 'check:naming']);
 if (!publicFresh) run('check:public', ['run', 'check:public']);
 if (!docsFresh) run('check:docs', ['run', 'check:docs']);
+// Fail on registry or policy errors before the more expensive build and regression.
+if (!licensesFresh) run('check:licenses', ['run', 'check:licenses']);
+if (!auditFresh) run('production-audit', ['audit', '--prod']);
+const auditTime = new Date().toISOString();
 let testedRuntime = currentRuntime;
 if (!runtimeFresh) {
   run('astro', ['run', 'check']);
@@ -61,8 +65,6 @@ if (!runtimeFresh) {
   assertStableInputs(currentRuntime, testedRuntime, { allowBuild: true });
   run('tests', ['test']);
 }
-if (!licensesFresh) run('check:licenses', ['run', 'check:licenses']);
-if (!auditFresh) run('production-audit', ['audit', '--prod']);
 
 const verifiedState = verificationState(rootDir);
 assertStableInputs(testedRuntime, verifiedState);
@@ -78,7 +80,7 @@ const receipt = {
   node: process.version,
   checks: ['naming', 'public-boundary', 'docs', 'licenses', 'astro', 'build', 'tests', 'production-audit'],
   licenses: licensesFresh ? existing.licenses : { fingerprint: verifiedLicenses.fingerprint, verifiedAt: new Date().toISOString() },
-  audit: auditFresh ? existing.audit : { fingerprint: verifiedDependencies.fingerprint, verifiedAt: new Date().toISOString(), node: process.version },
+  audit: auditFresh ? existing.audit : { fingerprint: verifiedDependencies.fingerprint, verifiedAt: auditTime, node: process.version },
 };
 writeFileSync(path.join(rootDir, VERIFICATION_RECEIPT), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
 console.log(`Verification receipt: ${VERIFICATION_RECEIPT}`);

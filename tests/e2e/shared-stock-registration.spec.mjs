@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
 import { createBuildInfo } from '../../src/server/build-info.mjs';
+import { installTestCamera } from './warehouse-test-camera.mjs';
 
 const workspaceUrl = 'https://stock-regression.example.test';
 const hosted = createBuildInfo({ deploymentMode: 'hosted', authMode: 'fine', storageMode: 'postgres',
@@ -27,9 +28,9 @@ const existingMaterial = {
 test.use({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai' });
 
 // Serve the real build while isolating the shared API from any deployed workspace.
-async function serveWorkspace(page, { role = 'member', materials = [], build = hosted, signedIn = true, owner = false, warehouseSettings }) {
+async function serveWorkspace(page, { role = 'member', materials = [], recentlyUsedMaterialIds = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [] }) {
   const user = {
-    id: '6af51843-e527-4dee-9e03-11aa91f54b33',
+    id: userId ?? '6af51843-e527-4dee-9e03-11aa91f54b33',
     username: 'stock-regression',
     name: '回归测试成员',
     note: '',
@@ -60,10 +61,10 @@ async function serveWorkspace(page, { role = 'member', materials = [], build = h
     materials,
     materialStats: [],
     inventorySummaries: [],
-    expiryAlerts: [],
+    expiryAlerts,
     transactions: [],
     transactionTotal: 0,
-    recentlyUsedMaterialIds: [],
+    recentlyUsedMaterialIds,
     stats: {
       items: materials.length,
       categories: new Set(materials.map((material) => material.category)).size,
@@ -115,6 +116,16 @@ for (const build of [hosted, local]) {
     await expect(page.locator('[data-fine-login-link]')).toBeVisible({ visible: build === hosted });
     await expect(page.locator('[data-login-warehouse]')).toBeVisible({ visible: build === local });
     if (build === local) await expect(page.locator('[data-login-sync]')).toContainText('尚未收到成员登录信息');
+    const recovery = page.getByRole('button', { name: '忘记密码？' });
+    await recovery.click();
+    const help = page.getByRole('dialog', { name: '忘记密码' });
+    await expect(help).toBeInViewport({ ratio: 1 });
+    await expect(help.locator('[data-local-password-recovery]')).toBeVisible({ visible: build === local });
+    await expect(help.locator('[data-login-recovery]')).toContainText(build === hosted ? '组内账号' : '成员密码');
+    await help.getByRole('button', { name: '返回登录' }).click();
+    await expect(recovery).toBeFocused();
+    await expect(page.locator('[data-fine-login-link]')).toBeVisible({ visible: build === hosted });
+    await expect(page.locator('[data-login-warehouse]')).toBeVisible({ visible: build === local });
   });
 }
 
@@ -190,6 +201,349 @@ test('窄屏能核对规格和完整的安全库存，仍可打开耗材详情',
   expect(writes).toHaveLength(0);
 });
 
+test('托管工作台补货提醒和标签按账号保存，已读不遮蔽有效期提醒', async ({ page }, testInfo) => {
+  const materials = [{ ...existingMaterial, safetyStock: 8 }];
+  const expiryAlerts = [{
+    materialId: existingMaterial.id, materialName: existingMaterial.name, inventoryUnitLabel: '一号箱',
+    status: 'expiring', quantity: 2, unit: '盒', expiryDate: '2026-12-28', daysRemaining: 1,
+  }];
+  const writes = await serveWorkspace(page, { role: 'viewer', materials, expiryAlerts });
+  const bell = page.locator('[data-open-notifications]');
+  const dot = page.locator('[data-notification-dot]');
+  const action = page.locator('[data-alert-restock]');
+  const read = page.locator('[data-stock-read]');
+  const template = page.locator('[data-label-template="single"] [data-template-select]');
+  await bell.click();
+  await expect(page.locator('[data-low-stock-count]')).toHaveText('1');
+  await expect(action).toHaveText('查看明细');
+  await read.click();
+  await expect(dot).not.toHaveClass(/is-hidden/);
+  await action.click();
+  await expect(page.locator('[data-transaction-form]')).toBeHidden();
+  await page.locator('[data-material-info-qr]').click();
+  await template.selectOption('compact', { force: true });
+  await expect(page.locator('[data-material-label-preview-image]')).toBeVisible();
+  await expect(page.locator('[data-print-material-qr]')).toBeInViewport();
+  await page.locator('.qr-modal').screenshot({ path: testInfo.outputPath('hosted-template.png'), animations: 'disabled' });
+  await page.reload();
+  await bell.click();
+  await expect(read).toBeHidden();
+  await action.click();
+  await page.locator('[data-material-info-qr]').click();
+  await expect(template).toHaveValue('compact');
+  expect(writes).toHaveLength(0);
+
+  await serveWorkspace(page, { role: 'viewer', materials, userId: 'bc4ac555-b848-4852-9323-f46aedfb218c' });
+  await bell.click();
+  await expect(read).toBeVisible();
+  await read.click();
+  await expect(dot).toHaveClass(/is-hidden/);
+  await action.click();
+  await page.locator('[data-material-info-qr]').click();
+  await expect(template).toHaveValue('standard');
+});
+
+test('浏览器禁用存储时仍能确认补货和用键盘选择模板', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Blocked', 'SecurityError'); } });
+  });
+  await serveWorkspace(page, { role: 'viewer', materials: [{ ...existingMaterial, safetyStock: 8 }] });
+  await page.setViewportSize({ width: 680, height: 375 });
+  await page.locator('[data-open-notifications]').click();
+  await page.locator('[data-stock-read]').click();
+  await expect(page.locator('[data-stock-unread]')).toContainText('仅本次有效');
+  await page.locator('[data-alert-restock]').click();
+  await page.locator('[data-material-info-qr]').click();
+  const template = page.locator('[data-label-template="single"]');
+  await template.locator('.m3-select-trigger').press('Enter');
+  await expect(template.getByRole('option', { name: '标准' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(template.locator('select')).toHaveValue('compact');
+  await expect(template.locator('[data-template-hint]')).toContainText('仅本次使用');
+  await expect(page.locator('[data-print-material-qr]')).toBeInViewport();
+});
+
+test('库存明细切换时旧请求不能覆盖当前耗材，只读成员可用键盘查看', async ({ page }, testInfo) => {
+  const first = { ...existingMaterial, name: '一号瓶', trackingMode: 'tracked' };
+  const second = { ...first, id: '20b8e89a-133e-4370-9e68-517a014df0a4', name: '二号瓶', quantity: 17, availableQuantity: 17 };
+  const writes = await serveWorkspace(page, { role: 'viewer', materials: [first, second] });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const requested = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/api/inventory-units?*', async route => {
+    const material = route.request().url().includes(first.id) ? first : second;
+    if (material === first) {
+      requested.resolve();
+      await release.promise;
+    }
+    const summary = { sharedUsable: material.quantity, reservedUsable: 0, unavailable: 0, total: material.quantity };
+    const unit = {
+      id: '27b97b3e-606b-481a-a360-f17f8cd711c5', unitType: 'lot', active: true,
+      label: 'A', displayLabel: '批次 A', quantity: material.quantity, expiry: { status: 'none' },
+      balances: [{ statusId: 'available', statusName: '可用', displayCode: 'A-01', positionCode: 'A-01',
+        usable: true, quantity: material.quantity, accessScope: 'shared' }],
+    };
+    await route.fulfill({ json: { material, summary, statuses: [{ id: 'available', name: '可用', active: true, usable: true }], units: [unit] } });
+  });
+  await page.route('**/api/inventory-events?*', route => route.fulfill({ json: { events: [], total: 0 } }));
+  await page.locator('[data-view-target="inventory"]:visible').first().click();
+  const open = async item => {
+    await page.locator('[data-inventory-body] [data-material-info="' + item.id + '"]:visible').first().click();
+    await expect(page.locator('[data-material-info-manage]')).toBeHidden();
+    await page.locator('[data-material-info-detail]').click();
+  };
+  const dialog = page.locator('[data-modal="inventory-detail"]');
+  const close = dialog.locator('.modal-header [data-close-modal]');
+  const late = page.waitForResponse(response => response.url().includes('inventory-units?materialId=' + first.id));
+  try {
+    await open(first);
+    await requested.promise;
+    await expect(dialog.locator('[data-detail-loading]')).toBeVisible();
+    await close.click();
+    await open(second);
+    await expect(dialog.locator('[data-tracking-total]')).toHaveText('17 盒');
+  } finally {
+    release.resolve();
+  }
+  await (await late).finished();
+  await expect(dialog.locator('[data-show-unit-create]')).toBeHidden();
+  await dialog.locator('[data-tracking-tab="units"]').press('ArrowRight');
+  await expect(dialog.getByRole('tab', { name: '库存状态' })).toBeFocused();
+  await expect(dialog.locator('[data-status-create-form]')).toBeHidden();
+  await page.keyboard.press('End');
+  await expect(dialog.locator('[data-tracking-event-meta]')).toHaveText('共 0 条');
+  await page.keyboard.press('Home');
+  await expect(dialog.locator('#inventory-detail-title')).toHaveText(second.name);
+  await expect(dialog.locator('[data-tracking-total]')).toHaveText('17 盒');
+  await expect(dialog.locator('[role="tabpanel"]:visible')).toHaveCount(1);
+  await dialog.locator('[data-unit-toggle]').click();
+  await expect(dialog.locator('.tracking-unit-details')).toContainText('A-01');
+  await expect(dialog.locator('[data-unit-balance-use], [data-team-unit-change-status], [data-unit-in]')).toHaveCount(0);
+  await expect(dialog.locator('.modal-footer > [data-close-modal]')).toBeInViewport();
+  expect(await dialog.locator('.modal-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.locator('.modal').screenshot({ path: testInfo.outputPath('inventory.png'), animations: 'disabled' });
+  expect(errors).toEqual([]);
+  expect(writes).toHaveLength(0);
+});
+
+test('库存搜索按名称和规格找同一项，直接领用，详情可入库，确认前不写入', async ({ page }, testInfo) => {
+  const item = { ...existingMaterial, spec: '20 mL/支' };
+  const other = { ...item, id: '17c8971b-caf2-4d27-a0a8-d9843e91477d', name: '移液管架', spec: '10 mL' };
+  const writes = await serveWorkspace(page, { materials: [other, item] });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.locator('[data-view-target="inventory"]:visible').first().click();
+  const search = page.locator('#inventory-search');
+  const global = page.locator('#global-search');
+  if (await global.isVisible()) {
+    await page.locator('[data-filter-select="stock"]').evaluate(el => {
+      el.value = 'low';
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await global.fill('无菌移液管');
+    await global.press('Enter');
+    await expect(page.locator('[data-filter-select="stock"]')).toHaveValue('active');
+  }
+  await search.fill('２０ＭＬ  移液管');
+  const row = page.locator('[data-inventory-body] tr');
+  await expect(row).toHaveCount(1);
+  await expect(row.locator('.stock-item')).toContainText(item.name);
+  const take = row.getByRole('button', { name: '领用 无菌移液管' });
+  await expect(take).toBeVisible();
+  await expect(take).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('search.png'), animations: 'disabled' });
+  await take.click();
+  const dialog = page.locator('[data-modal="transaction"]');
+  await expect(dialog.locator('#material-name')).toHaveValue(item.name);
+  await expect(dialog.locator('#material-quantity')).toHaveValue('1');
+  await dialog.getByRole('button', { name: '数量加一' }).click();
+  await expect(dialog.locator('[data-out-balance]')).toContainText('还剩 3 盒');
+  expect(writes).toEqual([]);
+  await dialog.locator('button[type=submit]').click();
+  await expect(dialog).toBeHidden();
+  expect(writes[0].body).toMatchObject({ type: 'out', materialId: item.id, quantity: 2 });
+  await row.locator('button.stock-item').click();
+  await page.locator('[data-modal="material-info"]').getByRole('button', { name: '入库', exact: true }).click();
+  await expect(dialog.locator('#material-quantity')).toHaveValue('');
+  await dialog.getByRole('button', { name: '数量加一' }).click();
+  await expect(dialog.locator('#material-quantity')).toHaveValue('1');
+  await dialog.locator('#material-quantity').fill('5');
+  await expect(dialog.locator('[data-out-balance]')).toContainText('入库后共 10 盒');
+  await page.screenshot({ path: testInfo.outputPath('inbound.png'), animations: 'disabled' });
+  expect(writes).toHaveLength(1);
+  await dialog.locator('button[type=submit]').click();
+  await expect(dialog).toBeHidden();
+  expect(writes[1].body).toMatchObject({ type: 'in', materialId: item.id, quantity: 5 });
+  expect(errors).toEqual([]);
+});
+
+test('最近领用并排仅显示耗材名，选中后可修改数量再确认', async ({ page }, testInfo) => {
+  const names = ['无水乙醇', '乙醇', '口罩'];
+  const materials = names.map((name, i) => ({ ...existingMaterial, name, id: existingMaterial.id.slice(0, -1) + i }));
+  const writes = await serveWorkspace(page, {
+    materials, recentlyUsedMaterialIds: materials.map(item => item.id),
+    build: testInfo.project.name === 'desktop' ? local : hosted,
+  });
+  const choices = page.locator('[data-recent-item]');
+  await expect(choices).toHaveText(names);
+  for (const width of [page.viewportSize().width, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const boxes = await choices.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    expect(new Set(boxes.map(box => Math.round(box.top))).size).toBe(1);
+    expect(boxes.every(box => box.right <= width && box.height >= 44)).toBe(true);
+    await page.locator('[data-daily-recent]').screenshot({ path: testInfo.outputPath('recent-' + width + '.png') });
+  }
+  await choices.nth(1).click();
+  await expect(page.locator('#material-name')).toHaveValue('乙醇');
+  const plus = page.getByRole('button', { name: '数量加一' });
+  const minus = page.getByRole('button', { name: '数量减一' });
+  await expect(minus).toBeDisabled();
+  await plus.click({ clickCount: 2 });
+  await expect(page.locator('#material-quantity')).toHaveValue('3');
+  await page.locator('#material-quantity').fill('5');
+  await expect(plus).toBeDisabled();
+  await minus.click();
+  await expect(page.locator('#material-quantity')).toHaveValue('4');
+  await page.locator('#material-quantity').fill('0.1');
+  await plus.click();
+  await expect(page.locator('#material-quantity')).toHaveValue('1.1');
+  await minus.click();
+  await expect(page.locator('#material-quantity')).toHaveValue('0.1');
+  await expect(minus).toBeDisabled();
+  await expect(page.locator('[data-transaction-form] button[type=submit]')).toBeInViewport({ ratio: 0.99 });
+  expect(writes).toHaveLength(0);
+});
+
+test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能保存', async ({ page }, testInfo) => {
+  const writes = await serveWorkspace(page, { build: testInfo.project.name === 'desktop' ? local : hosted, materials: [existingMaterial] });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.mobile-nav [data-view-target="inventory"]').click();
+  await page.locator('[data-row-register]:visible').first().click();
+  const dialog = page.locator('[data-modal="transaction"]');
+  const save = dialog.locator('button[type=submit]');
+  const quantity = page.locator('#material-quantity');
+  const unit = page.locator('#material-unit');
+  for (const [width, height] of [[390,844], [360,640], [320,568]]) {
+    await page.setViewportSize({ width, height });
+    await expect(save).toBeInViewport({ ratio: 0.99 });
+    await page.screenshot({ path: testInfo.outputPath('quick-' + width + '.png'), animations: 'disabled' });
+    const qty = await quantity.boundingBox();
+    const unitBox = await unit.boundingBox();
+    expect(qty.y).toBeCloseTo(unitBox.y, 0);
+    expect(qty.x + qty.width).toBeLessThan(unitBox.x);
+    const [minus, plus] = await page.locator('[data-amount-step]').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    expect(minus.y).toBeCloseTo(qty.y, 0);
+    expect(plus.y).toBeCloseTo(qty.y, 0);
+    expect(minus.x + minus.width).toBeCloseTo(qty.x, 0);
+    expect(qty.x + qty.width).toBeCloseTo(plus.x, 0);
+    expect(Math.min(plus.width, minus.width, plus.height, minus.height)).toBeGreaterThanOrEqual(44);
+    expect(await page.locator('[data-out-balance]').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await dialog.locator('.modal-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await quantity.focus();
+  await page.setViewportSize({ width: 390, height: 410 });
+  await quantity.fill('2');
+  await expect(save).toBeInViewport({ ratio: 0.99 });
+  await expect(quantity).toBeInViewport({ ratio: 0.99 });
+  await page.screenshot({ path: testInfo.outputPath('keyboard.png'), animations: 'disabled' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dialog.locator('[data-close-modal]').first().click();
+  await page.locator('[data-open-modal="out"]:visible').first().click();
+  await page.locator('#material-name').fill(existingMaterial.name);
+  await page.locator('.m3-autocomplete-option:visible').first().click();
+  await expect(quantity).toHaveValue('1');
+  await expect(save).toBeInViewport({ ratio: 0.99 });
+  await expect(page.locator('#material-note')).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath('regular.png'), animations: 'disabled' });
+  await page.locator('[data-fast-more]').click();
+  await expect(page.locator('#material-note')).toBeVisible();
+  await expect(save).toBeInViewport({ ratio: 0.99 });
+  expect(writes).toHaveLength(0);
+});
+
+test('托管扫码枪支持入库，库存搜索框可识别标签，库存不足时不预填', async ({ page }, testInfo) => {
+  const item = { ...existingMaterial, quantity: 0, availableQuantity: 0 };
+  const writes = await serveWorkspace(page, { materials: [item] });
+  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  const code = page.locator('#scanner-code');
+  await expect(code).toBeVisible();
+  if (testInfo.project.name === 'desktop') await expect(code).toBeFocused();
+  await page.locator('[data-scan-transaction-type="in"]').click();
+  await code.fill('https://other.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d');
+  await code.press('Enter');
+  await expect(page.locator('[data-scanner-status]')).toContainText('不在当前系统');
+  await code.fill(item.id);
+  await code.press('Enter');
+  const dialog = page.locator('[data-modal="transaction"]');
+  await expect(dialog.locator('[data-transaction-type="in"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog.locator('#material-name')).toHaveValue(item.name);
+  await dialog.locator('[data-close-modal]').first().click();
+  await page.locator('[data-view-target="inventory"]:visible').first().click();
+  await expect(page.getByRole('button', { name: '入库 无菌移液管' })).toBeVisible();
+  await page.locator('#inventory-search').fill(workspaceUrl + '/?material=' + item.id);
+  await page.locator('#inventory-search').press('Enter');
+  await expect(dialog.locator('#material-name')).toHaveValue(item.name);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('#material-quantity')).toHaveValue('');
+  expect(writes).toEqual([]);
+});
+
+test('工作台前后摄像头按方向预览，翻转不改变识别和写入', async ({ page }, testInfo) => {
+  const camera = await installTestCamera(page);
+  const writes = await serveWorkspace(page, { materials: [existingMaterial] });
+  for (const facing of ['user', 'environment']) {
+    await camera.setSize(960, 540, facing);
+    await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+    await page.locator('[data-start-scanner]').click();
+    const mirror = page.locator('[data-scan-mirror]');
+    await expect(mirror).toBeVisible();
+    await expect(mirror).toHaveAttribute('aria-pressed', String(facing === 'user'));
+    const viewport = await page.locator('[data-scanner-viewport]').boundingBox();
+    expect(viewport.width / viewport.height).toBeCloseTo(16/9, 2);
+    const guide = await page.locator('.scanner-guide').boundingBox();
+    expect(guide.width).toBeLessThan(viewport.height);
+    await mirror.click();
+    await expect(mirror).toHaveAttribute('aria-pressed', String(facing !== 'user'));
+    if (facing === 'user') await page.locator('.scanner-modal').screenshot({ path: testInfo.outputPath('scanner.png') });
+    await camera.show(workspaceUrl + '/?material=' + existingMaterial.id);
+    await expect(page.locator('[data-modal=transaction]')).toBeVisible();
+    await expect(page.locator('#material-name')).toHaveValue(existingMaterial.name);
+    await expect.poll(camera.lastTrack).toBe('ended');
+    await page.locator('[data-modal=transaction] [data-close-modal]').first().click();
+  }
+  expect(writes).toHaveLength(0);
+});
+
+test('托管导入携带预览基线，匹配规格并保留已有资料', async ({ page }) => {
+  const item = { ...existingMaterial, spec: '20 mL', safetyStock: 3 };
+  await serveWorkspace(page, { role: 'admin', owner: true, materials: [item] });
+  await page.locator('[data-open-modal="in"]:visible').first().click();
+  await page.locator('#material-name').fill('２０ml 管');
+  await page.locator('.m3-autocomplete-option:visible').filter({ hasText: item.name }).click();
+  await expect(page.locator('#material-quantity')).toBeFocused();
+  await page.locator('[data-modal=transaction] [data-close-modal]').first().click();
+  await page.locator('[data-view-target="inventory"]:visible').first().click();
+  await page.locator('[data-inventory-more]').click();
+  await page.locator('[data-inventory-action="import"]').click();
+  const dialog = page.locator('[data-modal=import]');
+  await dialog.locator('summary').click();
+  await dialog.locator('[data-import-paste]').fill('耗材名称（必填）\t当前库存（必填）\t规格/型号（选填）\n无菌移液管\t4\t');
+  const received = Promise.withResolvers();
+  await page.route('**/api/import', async route => {
+    received.resolve(route.request().postDataJSON());
+    await route.fulfill({ status: 409, json: { error: '预览后有变化，请重新核对库存' } });
+  });
+  await dialog.locator('[data-confirm-import]').click();
+  const { rows } = await received.promise;
+  expect(rows[0]).toMatchObject({ sheetRow: 2, spec: '20 mL', safetyStock: 3, quantity: 4,
+    expected: { id: item.id, quantity: 5, updatedAt: item.updatedAt, unit: item.unit } });
+  await expect(dialog.locator('[data-confirm-import]')).toBeDisabled();
+  await expect(dialog.locator('[data-import-refresh]')).toBeVisible();
+});
+
 test('只读成员可扫码查库存，不能进入出入库表单', async ({ page }) => {
   const writes = await serveWorkspace(page, { role: 'viewer', materials: [existingMaterial] });
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
@@ -198,6 +552,7 @@ test('只读成员可扫码查库存，不能进入出入库表单', async ({ pa
   await expect(page.locator('#member-action-role option[value="viewer"]')).toHaveText('只读成员');
   await page.goto(workspaceUrl + '/?material=' + existingMaterial.id);
   await expect(page.locator('[data-material-info-title]')).toHaveText(existingMaterial.name);
+  await expect(page.locator('[data-info-register]:visible, [data-row-register]:visible')).toHaveCount(0);
   await expect(page.locator('[data-modal="transaction"]')).toBeHidden();
   expect(writes).toHaveLength(0);
 });

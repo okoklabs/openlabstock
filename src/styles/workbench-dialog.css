@@ -1,0 +1,47 @@
+.workbench-dialog .dialog-heading {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  max-height: min(28dvh, 168px);
+  overflow: auto;
+}
+
+.workbench-dialog .modal-header > .icon-button { flex: none; }
+.workbench-dialog .dialog-heading p:empty { display: none; }
+
+.workbench-dialog .dialog-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.workbench-dialog > .modal-footer,
+.workbench-dialog .dialog-form > .modal-footer {
+  flex: none;
+  border-top: 1px solid var(--line);
+  padding: 12px 20px;
+  gap: 8px;
+}
+
+.workbench-dialog .material-info-item.wide { grid-column: 1 / -1; }
+.workbench-dialog .material-info-item:nth-child(-n + 2) strong {
+  font-size: 18px;
+  color: var(--primary-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-dialog .member-action-list [data-save-member-info] {
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.workbench-dialog .member-action-summary > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-height: 480px) {
+  .modal.workbench-dialog > .modal-header { padding-block: 6px; }
+  .workbench-dialog > .modal-footer,
+  .workbench-dialog .dialog-form > .modal-footer { padding-block: 6px; }
+}

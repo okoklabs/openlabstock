@@ -1,4 +1,4 @@
-import { compareReleaseVersions, releaseArtifactNames } from '../../scripts/release-version.mjs';
+import { compareReleaseVersions, releaseArtifactNames, windowsExecutableNames } from '../../scripts/release-version.mjs';
 
 const feed = 'https://api.github.com/repos/okoklabs/openlabstock/releases?per_page=20';
 
@@ -14,12 +14,9 @@ export function availableWindowsRelease(releases, current) {
   }
   if (!latest) throw new Error('Missing published release');
   const tag = latest.tag_name;
-  const portable = compareReleaseVersions(tag, '20261227-r2') >= 0
-    ? `OpenLabStock-Portable-windows-x64-${tag}.exe`
-    : `OpenLabStock-windows-x64-portable-${tag}.zip`;
-  const files = [`OpenLabStock-Setup-windows-x64-${tag}.exe`, portable];
+  const windowsExecutables = windowsExecutableNames(tag);
   const uploaded = new Set(latest.assets?.filter(a => a?.state === 'uploaded' && a.size > 0).map(a => a.name));
-  if (!files.every(name => uploaded.has(name) && uploaded.has(name + '.sha256'))) {
+  if (!windowsExecutables.every(name => uploaded.has(name) && uploaded.has(name + '.sha256'))) {
     throw new Error('Incomplete Windows release');
   }
   return { tag, available: compareReleaseVersions(tag, current) > 0, preview: latest.prerelease === true };

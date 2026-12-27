@@ -16,7 +16,7 @@ $hash = (Get-FileHash -LiteralPath $archive.FullName).Hash
 $expected = (Get-Content -LiteralPath ($archive.FullName + '.sha256') -Raw).Trim()
 if ($expected -ne "$hash  $($archive.Name)") { throw 'Windows payload SHA-256 mismatch.' }
 $name = "OpenLabStock-Portable-windows-x64-$tag.exe"
-foreach ($file in @($name, "$name.sha256", $archive.Name, ($archive.Name + '.sha256'))) {
+foreach ($file in @($name, "$name.sha256")) {
     if (Test-Path -LiteralPath (Join-Path $target $file)) { throw "Output already exists: $file" }
 }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -24,7 +24,6 @@ $stage = New-Item -ItemType Directory -Path (Join-Path $target ('.portable-' + [
 $icon = Join-Path $stage.FullName 'app.ico'
 $metadata = Join-Path $stage.FullName 'Build.cs'
 $exe = Join-Path $stage.FullName $name
-$zip = Join-Path $stage.FullName $archive.Name
 try {
     & (Join-Path $PSScriptRoot '..\write-icon.ps1') -IconPath $icon
     @"
@@ -41,22 +40,14 @@ internal static class Build {
         "/win32icon:$icon" "/resource:$($archive.FullName),payload.zip" /reference:System.IO.Compression.dll `
         /reference:System.Drawing.dll /reference:System.Windows.Forms.dll $metadata (Join-Path $PSScriptRoot 'Portable.cs')
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)) { throw 'Portable EXE build failed.' }
-    # Clients through 20261227-r1 check for a ZIP by name. The public compatibility
-    # ZIP contains only the EXE. Setup continues to consume the internal payload.
-    $bundle = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
-    try {
-        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($bundle, $exe, $name, [IO.Compression.CompressionLevel]::NoCompression) | Out-Null
-    } finally { $bundle.Dispose() }
-    foreach ($path in @($exe, $zip)) {
-        $digest = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
-        [IO.File]::WriteAllText("$path.sha256", "$digest  $([IO.Path]::GetFileName($path))" + [char]10)
-    }
-    foreach ($path in @($exe, "$exe.sha256", $zip, "$zip.sha256")) {
+    $digest = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$exe.sha256", "$digest  $name" + [char]10)
+    foreach ($path in @($exe, "$exe.sha256")) {
         [IO.File]::Move($path, (Join-Path $target ([IO.Path]::GetFileName($path))))
     }
-    Write-Output "Built $name with its single-file compatibility ZIP."
+    Write-Output "Built $name and its SHA-256 checksum."
 } finally {
-    foreach ($path in @($icon, $metadata, $exe, "$exe.sha256", $zip, "$zip.sha256")) {
+    foreach ($path in @($icon, $metadata, $exe, "$exe.sha256")) {
         if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
     }
     [IO.Directory]::Delete($stage.FullName)

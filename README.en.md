@@ -43,7 +43,9 @@ If the confirmation is missing, check **库存活动** before saving again to av
 ## Everyday tasks
 
 - **Start with a spreadsheet.** As an administrator, choose **批量导入库存**. Drop a file or use **从 Excel 直接粘贴** to paste a table. Include the columns `name` and `quantity`. Enter the total on hand, including explicit zeros, with one item per row and up to 500 rows. Review the changes before confirming.
-- **Check out a familiar item.** Select it under **最近领用**, pick or type a quantity and check the remaining balance. Stock changes when you save.
+- **Use the Excel template.** The first sheet marks the two required fields. The second sheet shows examples. Blank optional cells preserve the existing unit, specification, category and safety stock.
+- **Find and register an item.** Search by name and specification together, then choose **领用** to take stock or open the item to receive stock. You can also scan a label. If your camera moves the wrong way, switch the mirror preview. Check the quantity and choose **保存记录** to save.
+- **Check out a familiar item.** Select its name under **最近领用**, use + and − or type a quantity, then check the remaining balance. Stock changes when you save.
 - **Correct an overstatement.** Choose **更正这笔**. If you recorded 5 boxes and took 3, enter 3 and select a reason. Saving puts 2 boxes back. If you recorded too few, register the difference separately.
 - **Reconcile a physical count.** As an administrator, open a quantity-tracked item and choose **盘点这项**. Enter the count, explain any difference and confirm completion. The adjustment stays in the history.
 
@@ -54,7 +56,8 @@ If the confirmation is missing, check **库存活动** before saving again to av
 *These screenshots show the Windows app with synthetic data. A new inventory starts empty.*
 
 - **Checkouts and usage.** Select an existing supply to record a checkout. For reusable equipment, log individual uses without reducing the quantity.
-- **QR labels.** Print a [label](./docs/QR_CODE_WORKFLOW.md) for an item or box. A scan finds the item. Stock changes only after confirmation. You can also type a name.
+- **Restocking.** The bell shows supplies at or below their safety level. Open an item to record a delivery or check its details. Read status is local to your account in this browser. Another drop in availability triggers a new alert.
+- **QR labels.** Choose a standard, compact or custom [label](./docs/QR_CODE_WORKFLOW.md) for an item or box. A scan finds the item. Stock changes only after confirmation. You can also type a name.
 - **Counts and corrections.** Compare a physical count with the recorded balance, explain discrepancies and retain the original history.
 - **Item tracking.** Count gloves by the box or [track individual items](./docs/INVENTORY_TRACKING.md) by box and position, condition, user or expiry date.
 - **Alerts and reports.** Set stock thresholds, check upcoming expirations and export balances, movement history and usage by group.

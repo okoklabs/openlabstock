@@ -1,0 +1,198 @@
+---
+import { Activity, AlertTriangle, Bell, Building2, Check, ChevronLeft, ChevronRight, Database, Plus, QrCode, RefreshCw, RotateCcw, ShieldCheck, Tags, Upload, Users } from 'lucide-react';
+import WorkbenchDialog from './WorkbenchDialog.astro';
+import AlertSettings from './AlertSettings.astro';
+---
+<WorkbenchDialog name="settings" title="系统设置" class="settings-modal">
+  <button slot="back" class="icon-button" type="button" data-settings-back hidden aria-label="返回设置分类"><ChevronLeft size={18} /></button>
+  <div slot="layout" class="settings-layout">
+    <div class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分类">
+      {[
+        { key: 'lab', label: '实验室信息', Icon: Building2 },
+        { key: 'groups', label: '组织与标签', Icon: Users },
+        { key: 'alerts', label: '首页预警', Icon: Bell },
+        { key: 'account', label: '账号安全', Icon: ShieldCheck },
+        { key: 'data', label: '数据管理', Icon: Database },
+        { key: 'maintenance', label: '系统状态', Icon: Activity },
+      ].map(({ key, label, Icon }) => (
+        <button class="segment" type="button" role="tab" id={`settings-tab-${key}`} aria-controls={`settings-panel-${key}`} data-settings-tab={key}>
+          <Icon size={17} />{label}<ChevronRight className="settings-chevron" size={16} />
+        </button>
+      ))}
+    </div>
+    <div class="modal-body settings-content">
+      <div data-settings-panel="data" hidden>
+        <div class="settings-section-heading"><span class="settings-section-icon"><Database size={19} /></span>
+          <div><h3>备份与恢复</h3><p data-protection-scope></p></div>
+          <button class="icon-button" type="button" data-protection-refresh aria-label="刷新备份状态" title="刷新备份状态"><RefreshCw size={17} /></button>
+        </div>
+        <div class="protection-summary" role="status">
+          <strong><Check size={17} data-backup-success /><AlertTriangle size={17} data-backup-warning /><span data-protection-status>正在读取备份记录…</span></strong>
+          <span data-protection-advice></span>
+        </div>
+        <dl class="protection-details">
+          <div><dt>最近备份</dt><dd data-protection-snapshot></dd></div>
+          <div><dt>备份位置</dt><dd data-protection-place></dd></div>
+          <div><dt>备份恢复检查</dt><dd data-protection-result></dd></div>
+        </dl>
+        <details class="protection-more">
+          <summary>查看备份详情</summary>
+          <dl class="protection-details">
+            <div><dt>存放目录</dt><dd data-protection-location></dd></div>
+            <div><dt>已复制的备份</dt><dd data-protection-copy></dd></div>
+            <div><dt>上次验证通过</dt><dd data-protection-verified></dd></div>
+            <div><dt>上次恢复点</dt><dd data-protection-point></dd></div>
+          </dl>
+          <p class="field-hint" data-protection-loss></p>
+          <p class="field-hint" data-automatic-backup hidden></p>
+          <p class="field-hint" data-backup-move hidden></p>
+        </details>
+        <div class="protection-actions">
+          <button class="button primary" type="button" data-protection-run hidden>立即备份</button>
+        </div>
+        <p class="field-hint" data-protection-note role="status"></p>
+      </div>
+      <div data-settings-panel="lab">
+        <div class="settings-section-heading">
+          <div><h3>实验室信息</h3><p>名称和图标会显示在所有成员的工作台上。</p></div>
+        </div>
+        <form data-lab-settings-form>
+          <div class="form-grid">
+            <div class="field full">
+              <label for="settings-app-name">侧栏显示名称</label>
+              <input id="settings-app-name" maxlength="30" placeholder="OpenLabStock" required />
+              <span class="field-hint">建议使用简短名称，避免在侧栏中截断</span>
+            </div>
+            <div class="field full">
+              <label for="settings-lab-name">实验室名称</label>
+              <input id="settings-lab-name" maxlength="100" autocomplete="organization" required />
+            </div>
+          </div>
+          <div class="brand-upload">
+            <span class="brand-upload-preview">
+              <img src="/icons/openlabstock-512-v2.png" data-brand-preview-default alt="默认图标预览" width="25" height="25" />
+              <img data-brand-preview-image alt="图标预览" hidden />
+            </span>
+            <div class="brand-upload-actions">
+              <input id="settings-brand-file" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="settings-brand-help" />
+              <label class="button" for="settings-brand-file"><Upload size={16} />选择图标</label>
+              <button class="button" type="button" data-remove-brand><RotateCcw size={16} />恢复默认</button>
+            </div>
+            <p id="settings-brand-help">PNG、JPG 或 WebP，最大 512 KB，建议使用正方形图片。</p>
+          </div>
+          <div class="modal-footer">
+            <button class="button" type="button" data-close-modal>取消</button>
+            <button class="button primary" type="submit"><Check size={16} />保存实验室信息</button>
+          </div>
+        </form>
+      </div>
+      <div data-settings-panel="groups" hidden>
+        <div class="settings-section-heading"><span class="settings-section-icon"><Tags size={19} /></span>
+          <div>
+            <h3>组织与标签</h3>
+            <p>按分组统计消耗，用标签查找负责人。</p>
+          </div>
+        </div>
+        <div class="segmented organization-settings-tabs" role="tablist" aria-label="组织与标签设置" data-organization-settings-tabs>
+          <button id="organization-settings-groups-tab" class="segment active" type="button" role="tab" aria-selected="true" aria-controls="organization-settings-groups" data-organization-settings-tab="groups">组织分组<span class="organization-settings-tab-count" data-groups-settings-count>0</span></button>
+          <button id="organization-settings-tags-tab" class="segment" type="button" role="tab" aria-selected="false" aria-controls="organization-settings-tags" data-organization-settings-tab="tags">成员标签<span class="organization-settings-tab-count" data-tags-settings-count>0</span></button>
+        </div>
+        <section class="organization-settings-section" id="organization-settings-groups" role="tabpanel" aria-labelledby="organization-settings-groups-tab" data-organization-settings-panel="groups">
+          <div class="settings-subheading">
+            <p>每位成员属于一个分组。所有分组共享库存。</p>
+          </div>
+          <div class="group-list settings-list-scroll" tabindex="0" aria-label="组织分组列表" data-groups-settings-list>
+          </div>
+          <form class="add-group-form" data-add-group-form>
+            <div class="field">
+              <label for="new-group-name">新组织分组</label>
+              <input id="new-group-name" maxlength="40" placeholder="例如：课题组 A" required />
+            </div>
+            <button class="button primary" type="submit"><Plus size={15} />添加分组</button>
+          </form>
+        </section>
+        <section class="organization-settings-section" id="organization-settings-tags" role="tabpanel" aria-labelledby="organization-settings-tags-tab" data-organization-settings-panel="tags" hidden>
+          <div class="settings-subheading">
+            <p>每位成员可以有多个标签，标签不影响消耗统计。</p>
+          </div>
+          <div class="tag-list settings-list-scroll" tabindex="0" aria-label="成员标签列表" data-tags-settings-list>
+          </div>
+          <form class="add-tag-form" data-add-tag-form>
+            <div class="field">
+              <label for="new-tag-name">新成员标签</label>
+              <input id="new-tag-name" maxlength="24" placeholder="例如：采购负责人" required />
+            </div>
+            <button class="button primary" type="submit"><Plus size={15} />添加标签</button>
+          </form>
+        </section>
+      </div>
+      <AlertSettings />
+      <div data-settings-panel="account" hidden>
+        <div class="settings-section-heading"><span class="settings-section-icon"><ShieldCheck size={19} /></span>
+          <div>
+            <h3>我的资料与账号安全</h3>
+            <p data-team-account-description>你可以更新显示信息。修改密码后，其他设备需要重新登录。</p>
+            <p data-fine-account-description hidden>请在 OKK 账号中心管理显示名称和密码。</p>
+          </div>
+        </div>
+        <div class="settings-account">
+          <span class="avatar" data-settings-account-avatar>员</span>
+          <span><strong data-settings-account-name>当前用户</strong><small data-settings-account-meta>登录账号</small></span>
+        </div>
+        <section class="member-action-section" data-my-warehouse-credentials hidden>
+          <h4>仓库登记凭证</h4>
+          <p>个人码只用于这台电脑的共享登记。首次查看会自动生成。</p>
+          <div><a class="button tonal" href="/warehouse/?mine=1"><QrCode size={16} aria-hidden="true" />查看我的个人码</a></div>
+        </section>
+        <div class="modal-footer" data-fine-account-action hidden>
+          <a class="button primary" href="https://id.okkfine.com/auth/fine/account">前往 OKK 账号中心</a>
+        </div>
+        <form data-profile-form>
+          <div class="form-grid">
+            <div class="field full">
+              <label for="profile-name">显示姓名</label>
+              <input id="profile-name" maxlength="40" required />
+            </div>
+            <div class="field full" data-profile-group-field hidden>
+              <label for="profile-group">所属组织分组</label>
+              <select id="profile-group" data-group-select></select><span class="field-hint">系统管理员可维护自己的组织归属；变更只影响之后登记的流水。</span>
+            </div>
+            <div class="field full">
+              <label for="profile-note">成员备注（选填）</label>
+              <textarea id="profile-note" maxlength="300" placeholder="例如：负责光刻耗材；联系方式或值班安排"></textarea><span class="field-hint">启用账号的成员都能在成员目录看到这段内容。</span>
+            </div>
+            <div class="field full">
+              <label>我的职责标签（可多选）</label>
+              <div class="tag-picker" data-tag-picker="profile">
+              </div><span class="field-hint">可从管理员维护的标签中选择；标签会显示在成员目录。</span>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="button" type="button" data-close-modal>取消</button>
+            <button class="button primary" type="submit"><Check size={15} />保存个人资料</button>
+          </div>
+        </form>
+        <form data-password-form>
+          <div class="form-grid">
+            <div class="field full">
+              <label for="current-password">当前密码</label>
+              <input id="current-password" type="password" autocomplete="current-password" required />
+            </div>
+            <div class="field full">
+              <label for="new-password">新密码</label>
+              <input id="new-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required /><span class="field-hint">至少 8 位，建议不要与其他网站共用密码</span>
+            </div>
+            <div class="field full">
+              <label for="new-password-confirm">确认新密码</label>
+              <input id="new-password-confirm" type="password" autocomplete="new-password" maxlength="128" data-confirm-for="new-password" aria-describedby="new-password-confirm-error" required /><span class="field-hint password-mismatch" id="new-password-confirm-error" role="alert" hidden>两次输入的密码不一致，请重新确认。</span>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="button" type="button" data-close-modal>取消</button>
+            <button class="button primary" type="submit"><Check size={15} />更新密码</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</WorkbenchDialog>

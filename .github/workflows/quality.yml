@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: quality-${{ github.workflow }}-${{ github.ref }}
@@ -76,10 +78,28 @@ jobs:
           pnpm run release
           node tests/systemd-smoke.mjs
 
+      - name: Match browser inputs to the merged pull request
+        id: browser
+        if: github.repository == 'okoklabs/openlabstock' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'main'))
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+        run: node scripts/browser-evidence.mjs
+
       - name: Run browser smoke tests
+        if: steps.browser.outputs.reuse != 'true'
         env:
           OPENLABSTOCK_FLOW_MATRIX: '1'
-        run: pnpm run test:e2e --workers=2
+        run: pnpm run test:e2e --workers=3
+
+      - name: Record successful browser matrix for one day
+        if: github.event_name == 'pull_request' && steps.browser.outputs.key != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: browser-${{ steps.browser.outputs.key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/browser-key.txt
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Detect release version or packaging workflow change
         if: github.event_name == 'push' && github.repository == 'okoklabs/openlabstock'

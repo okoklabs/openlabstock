@@ -1,4 +1,7 @@
-import { setupInventoryImport } from './inventory-import';
+import { $, $$, onFormSubmit, initial, escapeHtml, formatNumber } from './ui';
+import { bindTabNavigation, refreshM3Select, enhanceM3Select, enhanceM3Selects, enhanceM3Autocomplete, enhanceM3Autocompletes, closeM3Menus } from './ui-controls';
+import { downloadImportTemplate, setupInventoryImport } from './inventory-import';
+import { materialSearch } from './material-search.mjs';
 import type { TrackingMode, Material, InventoryStatus, ExpiryInfo, ExpiryAlert, InventoryBalance, InventoryUnit } from './inventory-types';
 import { setupMaterialLabels } from './material-labels';
 import { presentProtection, type ProtectionStatus } from './protection';
@@ -9,7 +12,8 @@ import { stocktakeQuantitiesEqual } from '../../packages/core/src/application/in
 import { setupTransfers } from './warehouse-transfers';
 import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { allocationEditor, type AllocationMaterial } from './warehouse-allocation';
-import { compareStockAlerts, needsStockAlert } from '../../packages/core/src/domain/inventory/stock-alert.mjs';
+import { setupStockAlerts, fillAlertPreferences, readAlertPreferences, type AlertPreferences } from './stock-alerts';
+import { needsStockAlert } from '../../packages/core/src/domain/inventory/stock-alert.mjs';
 import { detectMobileKeyboard, measureMobileViewport } from './mobile-viewport.mjs';
 import { buildRecordPageUrl, createRecordPageState, currentMonthRange, DEFAULT_RECORD_PAGE_SIZE, recordRangeStart } from './record-page.mjs';
 import { terminalStateConfirmation } from './inventory-operation.mjs';
@@ -17,7 +21,7 @@ import { effectiveManualOutboundTransactions, groupConsumptionRows, transactionL
 import { inventoryAnomalyEntryLabel, inventoryAnomalyResolutionBody } from './inventory-anomaly.mjs';
 import { serializeJsonRequestBody } from './api-request.mjs';
 import { memberLoginAdvice, warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
-import { loadZxing, readQrImage } from './qr-reader';
+import { cameraPreview, createQrFrameRetry, loadZxing, readQrImage } from './qr-reader';
 import {
   inventoryTargetFromQrText,
   inventoryUnitIdPattern,
@@ -87,20 +91,12 @@ type StocktakeDetail = Stocktake & { items: StocktakeItem[] };
 type UnitStats = { unit: string; totalIn: number; totalOut: number; inRecords: number; outRecords: number };
 type MaterialStats = { materialId: string; currentUnit: UnitStats; otherUnits: UnitStats[]; lastInAt: string | null; lastOutAt: string | null };
 type TrendPoint = { label: string; in: number; out: number };
-type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showExpiry: boolean };
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; pairedTerminal?: boolean; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
 type Bootstrap = WorkspaceInfo & { memberBadge?: boolean; pairedTerminal?: boolean; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
-const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
-const $$ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => [...root.querySelectorAll<T>(selector)];
-const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character] ?? character);
-const initial = (name: string) => [...name.trim()][0] || '员';
-const stockNumber = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 17 });
-const formatNumber = (value: number) => Math.abs(value) > 0 && Math.abs(value) < 1e-12
-  ? String(value) : stockNumber.format(value);
 const exportPrefix = () => (state?.settings.appName.trim() || 'OpenLabStock').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 50);
 const formatTime = (value: string | null) => {
   if (!value) return '尚未登录';
@@ -224,6 +220,9 @@ const inventoryCommandMenu = $('[data-inventory-command-menu]');
 let memberActionTargetId = '';
 let materialActionTargetId = '';
 let materialInfoTargetId = '';
+// Each opening owns its detail, anomaly and event requests, including a
+// second opening of the same item after closing the dialog.
+let detailGeneration = 0;
 let inventoryDetailTargetId = '';
 let inventoryDetailData: InventoryDetailResponse | null = null;
 let inventoryAnomalies: InventoryAnomaly[] = [];
@@ -263,7 +262,6 @@ let scannerOpening = false;
 let scannerResultHandled = false;
 let scannerGeneration = 0;
 let brandIconDraft = '';
-let selectMenuSequence = 0;
 let modalReturnFocus: HTMLElement | null = null;
 let confirmReturnFocus: HTMLElement | null = null;
 let confirmResolver: ((confirmed: boolean) => void) | null = null;
@@ -275,244 +273,6 @@ let modalPagePreviousBodyTop = '';
 let modalViewportBaselineHeight = 0;
 let mobileViewportUpdateTimer = 0;
 const mobileDrawerMedia = window.matchMedia('(max-width: 760px)');
-
-type M3SelectController = {
-  root: HTMLElement;
-  trigger: HTMLButtonElement;
-  value: HTMLElement;
-  menu: HTMLElement;
-};
-
-const m3SelectControllers = new WeakMap<HTMLSelectElement, M3SelectController>();
-
-function closeM3Menus(except?: HTMLElement) {
-  $$<HTMLElement>('.m3-select.open, .m3-autocomplete.open').forEach((root) => {
-    if (root === except) return;
-    root.classList.remove('open');
-    $<HTMLButtonElement>('.m3-select-trigger', root)?.setAttribute('aria-expanded', 'false');
-    $<HTMLInputElement>('.m3-autocomplete-input', root)?.setAttribute('aria-expanded', 'false');
-  });
-}
-
-function refreshM3Select(select: HTMLSelectElement) {
-  const controller = m3SelectControllers.get(select);
-  if (!controller) return;
-  const selected = select.selectedOptions[0];
-  controller.value.textContent = selected?.textContent?.trim() || '请选择';
-  controller.trigger.disabled = select.disabled;
-  controller.trigger.setAttribute('aria-label', `${select.labels?.[0]?.textContent?.trim() || select.getAttribute('aria-label') || '选择'}：${controller.value.textContent}`);
-  controller.menu.replaceChildren();
-  [...select.options].forEach((option, index) => {
-    if (option.hidden) return;
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'm3-select-option';
-    item.setAttribute('role', 'option');
-    item.setAttribute('aria-selected', String(option.selected));
-    item.dataset.optionIndex = String(index);
-    item.disabled = option.disabled;
-    item.classList.toggle('selected', option.selected);
-    const label = document.createElement('span');
-    label.textContent = option.textContent;
-    const check = document.createElement('span');
-    check.className = 'm3-select-check';
-    check.setAttribute('aria-hidden', 'true');
-    item.append(label, check);
-    item.addEventListener('click', () => {
-      select.selectedIndex = index;
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-      refreshM3Select(select);
-      closeM3Menus();
-      controller.trigger.focus();
-    });
-    item.addEventListener('keydown', (event) => {
-      const options = $$<HTMLButtonElement>('.m3-select-option:not(:disabled)', controller.menu);
-      const current = options.indexOf(item);
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const offset = event.key === 'ArrowDown' ? 1 : -1;
-        options[(current + offset + options.length) % options.length]?.focus();
-      } else if (event.key === 'Home' || event.key === 'End') {
-        event.preventDefault();
-        options[event.key === 'Home' ? 0 : options.length - 1]?.focus();
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        closeM3Menus();
-        controller.trigger.focus();
-      }
-    });
-    controller.menu.append(item);
-  });
-}
-
-function revealStocktakeScopeMenu(menu: HTMLElement) {
-  if (!menu.closest('[data-modal="stocktake-create"]')) return;
-  requestAnimationFrame(() => menu.scrollIntoView({ block: 'nearest' }));
-}
-
-function setM3SelectOpen(select: HTMLSelectElement, open: boolean) {
-  const controller = m3SelectControllers.get(select);
-  if (!controller || select.disabled) return;
-  closeM3Menus(open ? controller.root : undefined);
-  controller.root.classList.toggle('open', open);
-  controller.trigger.setAttribute('aria-expanded', String(open));
-  if (open) {
-    refreshM3Select(select);
-    requestAnimationFrame(() => {
-      $<HTMLButtonElement>('.m3-select-option.selected', controller.menu)?.focus();
-      revealStocktakeScopeMenu(controller.menu);
-    });
-  }
-}
-
-function enhanceM3Select(select: HTMLSelectElement) {
-  if (m3SelectControllers.has(select)) return;
-  const root = document.createElement('div');
-  root.className = `m3-select ${select.classList.contains('filter-select') ? 'toolbar-select' : 'field-select'}`;
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.className = 'm3-select-trigger';
-  trigger.setAttribute('role', 'combobox');
-  trigger.setAttribute('aria-haspopup', 'listbox');
-  trigger.setAttribute('aria-expanded', 'false');
-  const value = document.createElement('span');
-  value.className = 'm3-select-value';
-  const chevron = document.createElement('span');
-  chevron.className = 'm3-select-chevron';
-  chevron.setAttribute('aria-hidden', 'true');
-  trigger.append(value, chevron);
-  const menu = document.createElement('div');
-  menu.className = 'm3-select-menu';
-  menu.id = `m3-select-menu-${++selectMenuSequence}`;
-  menu.setAttribute('role', 'listbox');
-  trigger.setAttribute('aria-controls', menu.id);
-  select.before(root);
-  root.append(select, trigger, menu);
-  select.dataset.m3Enhanced = 'true';
-  select.hidden = true;
-  select.tabIndex = -1;
-  select.setAttribute('aria-hidden', 'true');
-  m3SelectControllers.set(select, { root, trigger, value, menu });
-  trigger.addEventListener('click', () => setM3SelectOpen(select, !root.classList.contains('open')));
-  trigger.addEventListener('keydown', (event) => {
-    if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
-      event.preventDefault();
-      setM3SelectOpen(select, true);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      closeM3Menus();
-    }
-  });
-  select.addEventListener('change', () => refreshM3Select(select));
-  select.labels?.forEach((label) => label.addEventListener('click', (event) => {
-    event.preventDefault();
-    trigger.focus();
-  }));
-  refreshM3Select(select);
-}
-
-function enhanceM3Selects() {
-  $$<HTMLSelectElement>('select').forEach(enhanceM3Select);
-}
-
-function renderM3Autocomplete(input: HTMLInputElement, open = true) {
-  const root = input.closest<HTMLElement>('.m3-autocomplete');
-  const menu = root ? $<HTMLElement>('.m3-autocomplete-menu', root) : null;
-  const sourceId = input.dataset.listSource;
-  const datalist = sourceId ? document.getElementById(sourceId) as HTMLDataListElement | null : null;
-  if (!root || !menu || !datalist) return;
-  if (input.readOnly || input.disabled) {
-    closeM3Menus();
-    return;
-  }
-  const query = input.value.trim().toLowerCase();
-  const options = [...datalist.options]
-    .filter((option) => !query || `${option.value} ${option.label}`.toLowerCase().includes(query))
-    .slice(0, 8);
-  menu.replaceChildren();
-  options.forEach((option) => {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'm3-select-option m3-autocomplete-option';
-    item.setAttribute('role', 'option');
-    const content = document.createElement('span');
-    const name = document.createElement('strong');
-    name.textContent = option.value;
-    content.append(name);
-    if (option.label && option.label !== option.value) {
-      const meta = document.createElement('small');
-      meta.textContent = option.label;
-      content.append(meta);
-    }
-    item.append(content);
-    item.addEventListener('click', () => {
-      input.value = option.value;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      input.focus();
-      closeM3Menus();
-    });
-    item.addEventListener('keydown', (event) => {
-      const items = $$<HTMLButtonElement>('.m3-autocomplete-option', menu);
-      const current = items.indexOf(item);
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const offset = event.key === 'ArrowDown' ? 1 : -1;
-        items[(current + offset + items.length) % items.length]?.focus();
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        item.click();
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        closeM3Menus();
-        input.focus();
-      }
-    });
-    menu.append(item);
-  });
-  const exactMatch = input.hasAttribute('data-collapse-exact') && [...datalist.options].some(option => option.value === input.value.trim());
-  const shouldOpen = open && options.length > 0 && !exactMatch;
-  closeM3Menus(shouldOpen ? root : undefined);
-  root.classList.toggle('open', shouldOpen);
-  input.setAttribute('aria-expanded', String(shouldOpen));
-  if (shouldOpen) revealStocktakeScopeMenu(menu);
-}
-
-function enhanceM3Autocomplete(input: HTMLInputElement) {
-  if (input.dataset.listSource || !input.list?.id) return;
-  const sourceId = input.list.id;
-  const root = document.createElement('div');
-  root.className = 'm3-autocomplete';
-  const menu = document.createElement('div');
-  menu.className = 'm3-select-menu m3-autocomplete-menu';
-  menu.id = `m3-autocomplete-menu-${++selectMenuSequence}`;
-  menu.setAttribute('role', 'listbox');
-  input.before(root);
-  root.append(input, menu);
-  input.dataset.listSource = sourceId;
-  input.removeAttribute('list');
-  input.classList.add('m3-autocomplete-input');
-  input.setAttribute('role', 'combobox');
-  input.setAttribute('aria-autocomplete', 'list');
-  input.setAttribute('aria-controls', menu.id);
-  input.setAttribute('aria-expanded', 'false');
-  input.addEventListener('focus', () => renderM3Autocomplete(input));
-  input.addEventListener('input', () => renderM3Autocomplete(input));
-  input.addEventListener('keydown', (event) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      renderM3Autocomplete(input);
-      requestAnimationFrame(() => $<HTMLButtonElement>('.m3-autocomplete-option', menu)?.focus());
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      closeM3Menus();
-    }
-  });
-}
-
-function enhanceM3Autocompletes() {
-  $$<HTMLInputElement>('input[list]').forEach(enhanceM3Autocomplete);
-}
 
 function inventoryCommandItems() {
   return inventoryCommandMenu
@@ -539,7 +299,9 @@ function updateNavSelection(name: string) {
   }
 }
 
+let searchRevision = 0;
 const switchView = (name = 'dashboard') => {
+  searchRevision++;
   clearDailyReceipt();
   if (name === 'audit' && state?.user.role !== 'admin') name = 'dashboard';
   setInventoryMoreOpen(false);
@@ -552,7 +314,7 @@ const switchView = (name = 'dashboard') => {
 };
 
 const closeModals = () => {
-  if (transactionModal?.matches('.open.daily-fast') && !pendingStockRequest?.uncertain
+  if (transactionModal?.matches('.open.prefilled') && !pendingStockRequest?.uncertain
       && !transactionForm?.querySelector('button[type=submit]:disabled')) {
     transactionForm?.reset();
     updateMaterialSelection();
@@ -577,6 +339,7 @@ const closeModals = () => {
   inventoryEventCorrectionTarget = null;
   inventoryAnomalyTarget = null;
   inventoryDetailStocktakeReturn = null;
+  detailGeneration++;
   inventoryOperationUnit = null;
   inventoryOperationBalance = null;
   inventoryOperationReturnFocus = null;
@@ -641,6 +404,7 @@ function scheduleMobileViewportUpdates() {
 }
 
 const openModal = (modal: Element | null, initialFocus?: HTMLElement | null) => {
+  searchRevision++;
   if (workspaceSessionExpired) return;
   // A receipt from the previous action must not cover the next dialog's buttons.
   $('[data-toast]')?.classList.remove('show');
@@ -666,7 +430,7 @@ const openModal = (modal: Element | null, initialFocus?: HTMLElement | null) => 
     }
     const target = initialFocus ?? $$<HTMLElement>('input:not([type="file"]), textarea, .m3-select-trigger, button:not([data-close-modal])', modal)
       .find((element) => element.tabIndex >= 0 && !element.matches(':disabled, [aria-hidden="true"]') && element.getClientRects().length);
-    target?.focus();
+    (target ?? $<HTMLButtonElement>('[data-close-modal]', modal))?.focus();
   });
 };
 
@@ -759,26 +523,6 @@ document.addEventListener('focusout', (event) => {
   if ((event.target as Element | null)?.closest('.modal-backdrop.open')) scheduleMobileViewportUpdates();
 });
 
-const materialRippleSelector = '.button, .icon-button, .text-button, .material-info-trigger, .nav-item, .quick-action, .segment, .m3-select-trigger, .m3-select-option, .inventory-command-item, .stocktake-batch-row, .mobile-nav button';
-document.addEventListener('pointerdown', (event) => {
-  if (event.pointerType === 'mouse' && event.button !== 0) return;
-  const target = (event.target as Element).closest<HTMLElement>(materialRippleSelector);
-  if (!target || target.matches(':disabled') || target.getAttribute('aria-disabled') === 'true') return;
-  const rect = target.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
-  const radius = Math.hypot(Math.max(x, rect.width - x), Math.max(y, rect.height - y));
-  const ripple = document.createElement('span');
-  ripple.className = 'm3-ripple';
-  ripple.setAttribute('aria-hidden', 'true');
-  ripple.style.width = `${radius * 2}px`;
-  ripple.style.height = `${radius * 2}px`;
-  ripple.style.left = `${x - radius}px`;
-  ripple.style.top = `${y - radius}px`;
-  target.append(ripple);
-  ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
-});
-
 function stockStatus(material: Material) {
   if (!material.active) return 'archived';
   return needsStockAlert(material) ? 'low' : 'ok';
@@ -793,34 +537,6 @@ function expiryDescription(expiry: ExpiryInfo) {
   if (expiry.status === 'expired') return `已于 ${expiry.expiryDate} 过期`;
   if (expiry.status === 'expiring') return expiry.daysRemaining === 0 ? `今日到期（${expiry.expiryDate}）` : `${expiry.expiryDate} 到期（剩 ${expiry.daysRemaining} 天）`;
   return expiry.expiryDate ? `${expiry.expiryDate} 到期` : '未设置有效期';
-}
-
-function stockAlertLabel(material: Material) {
-  if (material.availableQuantity === 0) return '无可用库存';
-  return material.availableQuantity === material.safetyStock ? '已到安全线' : '低于安全线';
-}
-
-function lowStockMaterials() {
-  return state?.materials.filter(needsStockAlert).sort(compareStockAlerts) ?? [];
-}
-
-function currentAlertPreferences(): AlertPreferences {
-  return {
-    showOutOfStock: state?.settings.alertPreferences?.showOutOfStock !== false,
-    showLowStock: state?.settings.alertPreferences?.showLowStock !== false,
-    showExpiry: state?.settings.alertPreferences?.showExpiry !== false,
-  };
-}
-
-function dashboardStockMaterials() {
-  const preferences = currentAlertPreferences();
-  return lowStockMaterials().filter((material) => material.availableQuantity <= 0
-    ? preferences.showOutOfStock
-    : preferences.showLowStock);
-}
-
-function dashboardExpiryAlerts() {
-  return currentAlertPreferences().showExpiry ? (state?.expiryAlerts ?? []) : [];
 }
 
 const materialCollator = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true, sensitivity: 'base' });
@@ -840,8 +556,9 @@ function renderMaterialOptions(type: 'in' | 'out' = currentTransactionType()) {
   });
   options.innerHTML = materials.map((material) => {
     const recent = type === 'out' && recentRanks.has(material.id);
-    const prefix = recent ? '最近使用 · ' : '';
-    return `<option value="${escapeHtml(material.name)}" label="${prefix}开放可用 ${formatNumber(material.availableQuantity)} ${escapeHtml(material.unit)}"></option>`;
+    const label = [recent && '最近使用', material.spec, material.category,
+      `开放可用 ${formatNumber(material.availableQuantity)} ${material.unit}`].filter(Boolean).join(' · ');
+    return `<option value="${escapeHtml(material.name)}" label="${escapeHtml(label)}"></option>`;
   }).join('');
 }
 
@@ -930,6 +647,7 @@ function resetWarehouseStock() {
 function renderInventoryRows() {
   if (!state || (stockWarehouse.value && !warehouseRows)) return;
   const query = $<HTMLInputElement>('[data-filter="inventory"]')?.value.trim().toLowerCase() ?? '';
+  const match = materialSearch(query);
   const status = stockFilter.value;
   const summaries = new Map(state.inventorySummaries.map(summary => [summary.materialId, summary]));
   const matches = state.materials.filter(material => {
@@ -942,9 +660,9 @@ function renderInventoryRows() {
         : status === 'expired' || status === 'expiring' ? (summary?.[status] ?? 0) > 0
           : status === stockStatus(material);
     if (!matchesStatus || !query) return matchesStatus;
-    return [material.name, material.category, material.spec, material.unit, materialTrackingLabel(material),
+    return match(material.name, material.category, material.spec, material.unit, materialTrackingLabel(material),
       formatNumber(local?.quantity ?? material.availableQuantity), formatNumber(local?.total ?? material.safetyStock),
-      formatNumber(material.quantity)].join(' ').toLowerCase().includes(query);
+      formatNumber(material.quantity));
   });
   const pages = Math.max(1, Math.ceil(matches.length / inventoryPageSize));
   inventoryPage = Math.max(0, Math.min(inventoryPage, pages - 1));
@@ -1003,6 +721,13 @@ function renderInventoryRows() {
       if (local) status.className = 'status-chip ' + (low ? 'low' : 'ok');
       status.textContent = lifecycleStatus === 'archived' ? '已归档' : expiryStatus === 'expired' ? '有过期批次' : expiryStatus === 'expiring' ? '有临期批次' : quantityStatus;
       const action = $<HTMLButtonElement>('[data-material-action]', row)!;
+      if (canRegisterQuantity(material)) {
+        const register = $<HTMLButtonElement>('[data-row-register]', row)!;
+        register.hidden = false;
+        register.dataset.rowRegister = material.id;
+        register.textContent = (local?.quantity ?? material.availableQuantity) > 0 ? '领用' : '入库';
+        register.setAttribute('aria-label', `${register.textContent} ${material.name}`);
+      }
       action.dataset.materialAction = material.id;
       action.setAttribute('aria-label', `管理耗材 ${material.name}`);
       action.classList.toggle('is-hidden', Boolean(state!.warehouseSelection) || !canManageInventory(state!.user));
@@ -1020,23 +745,14 @@ function renderInventoryRows() {
 
 }
 
-function renderMaterials() {
-  configureWarehouseStock();
-  const lowMaterials = dashboardStockMaterials();
-  const lowSubtitle = $('[data-low-stock-panel-subtitle]');
-  if (lowSubtitle) lowSubtitle.textContent = lowMaterials.length ? `共 ${lowMaterials.length} 种耗材需要补货，列表可滚动查看` : '当前没有需要显示的补货预警';
-  const lowBody = $('[data-low-stock-body]');
-  if (lowBody) {
-    lowBody.innerHTML = lowMaterials.length ? lowMaterials.map((material) => `<tr><td><div class="stock-item"><span class="item-avatar">${escapeHtml(initial(material.name))}</span><span><strong>${escapeHtml(material.name)}</strong><span>${escapeHtml(material.category)}${material.spec ? ` · ${escapeHtml(material.spec)}` : ''}</span></span></div></td><td class="stock-number stock-low">${formatNumber(material.availableQuantity)} ${escapeHtml(material.unit)}</td><td>${formatNumber(material.safetyStock)} ${escapeHtml(material.unit)}</td><td><span class="status-chip low">${stockAlertLabel(material)}</span></td></tr>`).join('') : '<tr><td colspan="4" class="empty-note">当前没有需要显示的补货预警</td></tr>';
-  }
-
-  renderMaterialOptions();
-}
-
 function materialTrackingLabel(material: Material) {
   if (material.trackingMode === 'tracked') return '按库存单元追踪';
   if (material.trackingMode === 'stateful') return '按状态统计';
   return '普通数量';
+}
+
+function canRegisterQuantity(material: Material) {
+  return Boolean(state && state.user.role !== 'viewer' && material.active && material.trackingMode === 'quantity');
 }
 
 function openMaterialInfo(materialId: string) {
@@ -1045,7 +761,7 @@ function openMaterialInfo(materialId: string) {
   materialInfoTargetId = material.id;
   const local = warehouseRows?.get(material.id);
   const fields: Array<[string, string]> = [
-    ['[data-material-info-name]', material.name],
+    ['[data-material-info-title]', material.name],
     ['[data-material-info-category]', material.category || '未填写'],
     ['[data-material-info-spec]', material.spec || '未填写'],
     ['[data-material-info-stock]', local
@@ -1062,31 +778,22 @@ function openMaterialInfo(materialId: string) {
     const field = $(selector);
     if (field) field.textContent = value;
   });
-  const infoList = $('.material-info-list');
-  if (infoList) {
-    let expiryNode = $('[data-material-info-expiry]', infoList);
-    if (!expiryNode) {
-      const item = document.createElement('div');
-      item.className = 'material-info-item';
-      item.innerHTML = '<span>有效期提醒</span><strong data-material-info-expiry>-</strong>';
-      infoList.append(item);
-      expiryNode = $('[data-material-info-expiry]', infoList);
-    }
-    const summary = state.inventorySummaries.find((candidate) => candidate.materialId === material.id);
-    expiryNode.textContent = summary?.expired
-      ? `有 ${formatNumber(summary.expired)} ${material.unit} 已过期；提前 ${material.expiryWarningDays} 天提醒`
-      : summary?.expiring ? `有 ${formatNumber(summary.expiring)} ${material.unit} 将在 ${material.expiryWarningDays} 天内到期`
-        : `提前 ${material.expiryWarningDays} 天提醒；未填写有效期不提醒`;
-  }
-  const title = $('[data-material-info-title]');
-  const subtitle = $('[data-material-info-subtitle]');
-  if (title) title.textContent = material.name;
-  if (subtitle) subtitle.textContent = '完整信息与后续操作';
+  const summary = state.inventorySummaries.find((candidate) => candidate.materialId === material.id);
+  const expiry = [
+    summary?.expired && `${formatNumber(summary.expired)} ${material.unit} 已过期`,
+    summary?.expiring && `${formatNumber(summary.expiring)} ${material.unit} 即将到期`,
+    `提前 ${material.expiryWarningDays} 天提醒`,
+  ].filter(Boolean);
+  $('[data-material-info-expiry]')!.textContent = expiry.join(' · ');
   const detailAction = $<HTMLButtonElement>('[data-material-info-detail]');
   const manageAction = $<HTMLButtonElement>('[data-material-info-manage]');
   $('[data-count-one]')!.hidden = isTeamWorkspace || Boolean(state.pairedTerminal || state.warehouseSelection)
     || !canManageInventory(state.user) || !material.active || material.trackingMode !== 'quantity';
   detailAction?.toggleAttribute('hidden', material.trackingMode === 'quantity');
+  $$<HTMLButtonElement>('[data-info-register]').forEach(button => {
+    button.hidden = !canRegisterQuantity(material) || (button.dataset.infoRegister === 'out'
+      && (local?.quantity ?? material.availableQuantity) <= 0);
+  });
   manageAction?.toggleAttribute('hidden', Boolean(state.warehouseSelection) || !canManageInventory(state.user));
   openModal(materialInfoModal);
 }
@@ -1117,7 +824,7 @@ function syncInventoryOwnerAutocomplete(select: HTMLSelectElement, inputId: stri
     input.id = inputId;
     input.autocomplete = 'off';
     input.placeholder = '搜索姓名或身份';
-    const label = $('label', field);
+    const label = $<HTMLLabelElement>('label', field);
     if (label) label.htmlFor = input.id;
     field.append(input);
   }
@@ -1346,11 +1053,10 @@ function ensureInventoryAnomalyUi() {
     const closeIcon = document.querySelector('[data-close-icon-template]')?.innerHTML ?? '关闭';
     document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" data-modal="inventory-anomaly-fix"><section class="modal correction-modal" role="dialog" aria-modal="true" aria-labelledby="anomaly-fix-title"><div class="modal-header"><div><h2 id="anomaly-fix-title">修复库存位置异常</h2><p>只调整当前库存位置，不删除历史记录</p></div><button class="icon-button" type="button" data-close-modal title="关闭" aria-label="关闭">${closeIcon}</button></div><div class="modal-body"><div class="correction-summary" data-anomaly-fix-summary></div><form data-inventory-anomaly-fix-form><div class="form-grid"><div class="field"><label for="anomaly-fix-from">异常位置</label><input id="anomaly-fix-from" readonly /></div><div class="field"><label for="anomaly-fix-to">新的位置 <span aria-hidden="true">*</span></label><input id="anomaly-fix-to" maxlength="40" required placeholder="例如：2-3" /></div><div class="field full"><label for="anomaly-fix-reason">修复原因 <span aria-hidden="true">*</span></label><textarea id="anomaly-fix-reason" maxlength="300" required placeholder="例如：旧表重复录入，核对实物后调整格位"></textarea></div></div><div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit">确认修复</button></div></form></div></section></div>`);
     $$<HTMLButtonElement>('[data-modal="inventory-anomaly-fix"] [data-close-modal]').forEach((button) => button.addEventListener('click', closeInventoryAnomalyFix));
-    $<HTMLFormElement>('[data-inventory-anomaly-fix-form]')?.addEventListener('submit', async (event) => {
-      event.preventDefault();
+    onFormSubmit($<HTMLFormElement>('[data-inventory-anomaly-fix-form]'), async (form) => {
       const target = inventoryAnomalyTarget;
       if (!target || !inventoryDetailTargetId) return;
-      const submit = $<HTMLButtonElement>('button[type="submit"]', event.currentTarget);
+      const submit = $<HTMLButtonElement>('button[type="submit"]', form);
       if (submit) submit.disabled = true;
       try {
         await api('/api/inventory-anomalies/position/resolve', {
@@ -1408,16 +1114,19 @@ async function loadInventoryEvents() {
   const list = $('[data-tracking-event-list]');
   const meta = $('[data-tracking-event-meta]');
   if (!list || !inventoryDetailTargetId || inventoryEventsLoaded) return;
+  const generation = detailGeneration;
   list.innerHTML = '<p class="empty-note">正在读取操作记录</p>';
   if (meta) meta.textContent = '正在读取操作记录';
   try {
     const result = await api<{ events: InventoryEvent[]; total: number }>(`/api/inventory-events?materialId=${encodeURIComponent(inventoryDetailTargetId)}&limit=500`);
+    if (generation !== detailGeneration) return;
     inventoryEventsLoaded = true;
     if (meta) meta.textContent = result.total > result.events.length
       ? `共 ${result.total} 条，当前显示最近 ${result.events.length} 条`
       : `共 ${result.total} 条`;
     list.innerHTML = result.events.length ? result.events.map((event) => `<article class="tracking-event"><span>${formatTime(event.occurredAt)}</span><div><strong>${eventTypeLabel(event)}</strong><p>${escapeHtml(event.inventoryUnitLabel)}</p></div><div><strong>${escapeHtml(eventChangeLabel(event))}</strong><p>${escapeHtml(event.counterparty || event.note || '-')}</p></div><small>${escapeHtml(event.userName)} · ${formatNumber(event.quantity)} ${escapeHtml(inventoryDetailData?.material.unit ?? '')}</small></article>`).join('') : '<p class="empty-note">暂无使用、状态或处置记录</p>';
   } catch (failure) {
+    if (generation !== detailGeneration) return;
     if (meta) meta.textContent = '操作记录读取失败';
     list.innerHTML = `<p class="empty-note">${escapeHtml((failure as Error).message)}</p>`;
   }
@@ -1426,6 +1135,7 @@ async function loadInventoryEvents() {
 function selectTrackingTab(name: 'units' | 'statuses' | 'events') {
   $$<HTMLButtonElement>('[data-tracking-tab]').forEach((button) => {
     const active = button.dataset.trackingTab === name;
+    button.tabIndex = active ? 0 : -1;
     button.classList.toggle('active', active);
     button.setAttribute('aria-selected', String(active));
   });
@@ -1475,22 +1185,32 @@ async function reloadInventoryDetail() {
   if (!inventoryDetailTargetId) return;
   const unitId = inventoryDetailStocktakeReturn?.unitId;
   const query = unitId ? `unitId=${encodeURIComponent(unitId)}` : `materialId=${encodeURIComponent(inventoryDetailTargetId)}`;
-  inventoryDetailData = await fetchInventoryDetail(query);
-  await loadInventoryAnomalies();
+  await renderInventoryDetail(query, ++detailGeneration);
+}
+
+async function renderInventoryDetail(query: string, generation: number) {
+  const detail = await fetchInventoryDetail(query);
+  if (generation !== detailGeneration || !state) return;
+  const material = detail.material;
+  let anomalies: InventoryAnomaly[] = [];
+  if (state.user.role === 'admin') {
+    try {
+      const result = await api<{ anomalies: InventoryAnomaly[] }>(`/api/inventory-anomalies?materialId=${encodeURIComponent(material.id)}`);
+      anomalies = result.anomalies;
+    } catch (failure) {
+      if (generation === detailGeneration) console.warn('库存异常读取失败', failure);
+    }
+  }
+  if (generation !== detailGeneration) return;
+  inventoryDetailData = detail;
+  inventoryDetailTargetId = material.id;
+  inventoryAnomalies = anomalies;
+  $('[data-inventory-detail-title]')!.textContent = material.name;
+  $('[data-inventory-detail-subtitle]')!.textContent = isTeamWorkspace ? '数量、格位和使用范围'
+    : material.trackingMode === 'tracked' ? '库存单元、状态与使用范围' : '状态与使用范围';
   syncInventoryDetailFormOptions();
   renderInventoryUnits();
   renderInventoryStatuses();
-}
-
-async function loadInventoryAnomalies() {
-  inventoryAnomalies = [];
-  if (!state || state.user.role !== 'admin' || !inventoryDetailTargetId) return;
-  try {
-    const result = await api<{ anomalies: InventoryAnomaly[] }>(`/api/inventory-anomalies?materialId=${encodeURIComponent(inventoryDetailTargetId)}`);
-    inventoryAnomalies = result.anomalies;
-  } catch (failure) {
-    if ((failure as Error).message) console.warn('库存异常读取失败', failure);
-  }
 }
 
 async function openInventoryDetail(materialId = '', unitId = '') {
@@ -1499,38 +1219,32 @@ async function openInventoryDetail(materialId = '', unitId = '') {
     openTransactionForMaterial(material, 'out');
     return;
   }
-  const list = $('[data-tracking-unit-list]');
-  if (list) list.innerHTML = '<p class="empty-note">正在读取库存明细</p>';
+  const generation = ++detailGeneration;
+  inventoryDetailTargetId = '';
   inventoryDetailData = null;
+  $('[data-inventory-detail-title]')!.textContent = material?.name ?? '库存明细';
+  $('[data-inventory-detail-subtitle]')!.textContent = '';
+  $('[data-detail-content]')!.hidden = true;
+  $('[data-detail-loading]')!.hidden = false;
+  selectTrackingTab('units');
   inventoryEventsLoaded = false;
   expandedInventoryUnitIds.clear();
   if (unitId) expandedInventoryUnitIds.add(unitId);
   const search = $<HTMLInputElement>('[data-tracking-search]');
   if (search) search.value = '';
   $<HTMLFormElement>('[data-unit-create-form]')?.toggleAttribute('hidden', true);
-  if (isTeamWorkspace) {
-    $('[data-show-unit-create]')?.setAttribute('hidden', '');
-    const statusTabLabel = $('[data-tracking-tab="statuses"]')?.lastChild;
-    if (statusTabLabel?.nodeType === Node.TEXT_NODE) statusTabLabel.textContent = '库存状态';
-  }
+  if (isTeamWorkspace) $('[data-show-unit-create]')?.setAttribute('hidden', '');
+  $('[data-tracking-status-label]')!.textContent = !isTeamWorkspace && state && canManageInventory(state.user) ? '状态设置' : '库存状态';
   openModal(inventoryDetailModal);
   try {
     const query = unitId ? `unitId=${encodeURIComponent(unitId)}` : `materialId=${encodeURIComponent(materialId)}`;
-    inventoryDetailData = await fetchInventoryDetail(query);
-    inventoryDetailTargetId = inventoryDetailData.material.id;
-    await loadInventoryAnomalies();
-    const title = $('[data-inventory-detail-title]');
-    const subtitle = $('[data-inventory-detail-subtitle]');
-    if (title) title.textContent = inventoryDetailData.material.name;
-    if (subtitle) {
-      subtitle.textContent = isTeamWorkspace ? '查看数量、格位和使用范围' : inventoryDetailData.material.trackingMode === 'tracked' ? '库存单元、状态与使用范围' : '状态与使用范围';
-    }
-    syncInventoryDetailFormOptions();
-    renderInventoryUnits();
-    renderInventoryStatuses();
-    selectTrackingTab('units');
+    await renderInventoryDetail(query, generation);
+    if (generation !== detailGeneration || !inventoryDetailData) return;
+    $('[data-detail-loading]')!.hidden = true;
+    $('[data-detail-content]')!.hidden = false;
     if (unitId && inventoryDetailData.units[0] && !inventoryDetailData.units[0].active) toast('该库存单元已归档，只能查看历史信息');
   } catch (failure) {
+    if (generation !== detailGeneration) return;
     if (inventoryDetailStocktakeReturn) await closeInventoryDetail();
     else closeModals();
     toast((failure as Error).message);
@@ -1541,6 +1255,7 @@ async function closeInventoryDetail() {
   scannedInventoryLink = null;
   const stocktakeReturn = inventoryDetailStocktakeReturn;
   inventoryDetailStocktakeReturn = null;
+  detailGeneration++;
   inventoryDetailModal?.classList.remove('open');
   inventoryDetailData = null;
   inventoryDetailTargetId = '';
@@ -1890,7 +1605,11 @@ function updateMaterialSelection() {
       ? '选择已有耗材，或直接填写新耗材名称入库'
       : '请选择已有耗材；新耗材请联系库存管理员建档';
   }
-  updateOutboundPreview(material);
+  if (material?.trackingMode === 'quantity' && type === 'out' && material.availableQuantity >= 1
+      && !state?.warehouseSelection && !state?.pairedTerminal && !entryQuantity.value && !entryQuantity.validity.badInput) {
+    entryQuantity.value = '1';
+  }
+  updateQuantityPreview(material);
   if (state?.warehouseSelection) {
     if (transactionSubtitle) transactionSubtitle.textContent = '只更新所选仓库的库存。';
     void updateWarehouseSelection(material);
@@ -1929,7 +1648,10 @@ function setScanTransactionType(type: 'in' | 'out') {
   });
 }
 
+const scannerPreview = cameraPreview($<HTMLVideoElement>('[data-scanner-video]')!, $<HTMLButtonElement>('[data-scan-mirror]')!);
+
 function stopScanner() {
+  scannerPreview.stop();
   scannerGeneration += 1;
   try { scannerControls?.stop(); } catch {}
   scannerControls = null;
@@ -1971,6 +1693,13 @@ function suggestTransactionTime() {
 }
 $('#material-date')?.addEventListener('input', () => { delete $('#material-date')!.dataset.suggestedTime; });
 
+function pendingRegistration() {
+  if (!pendingStockRequest?.uncertain && !transactionForm?.querySelector('button[type=submit]:disabled')) return false;
+  openModal(transactionModal);
+  registrationFeedback('请先核对上一笔登记结果，避免重复记账。');
+  return true;
+}
+
 function openTransactionForMaterial(material: Material, type: 'in' | 'out', preserveForm = false) {
   if (!material.active) {
     toast(`耗材“${material.name}”已归档，请先由管理员恢复`);
@@ -1983,6 +1712,7 @@ function openTransactionForMaterial(material: Material, type: 'in' | 'out', pres
     return;
   }
   if (state?.user.role === 'viewer') return openMaterialInfo(material.id);
+  if (pendingRegistration()) return;
   const form = $<HTMLFormElement>('[data-transaction-form]');
   if (!preserveForm) form?.reset();
   setTransactionType(type);
@@ -2039,7 +1769,9 @@ async function acceptScannedText(value: string, source: 'code' | 'image' = 'imag
     return;
   }
   openTransactionForMaterial(material, type, preserveForm);
-  toast(`已识别“${material.name}”，请确认数量后保存`);
+  if (state.user.role !== 'viewer' && !pendingStockRequest?.uncertain) {
+    toast(`已识别“${material.name}”，请确认数量后保存`);
+  }
 }
 
 async function startCameraScanner() {
@@ -2059,12 +1791,16 @@ async function startCameraScanner() {
   setScannerStatus('正在请求摄像头权限…');
   try {
     const { BrowserQRCodeReader } = await loadZxing();
+    if (generation !== scannerGeneration) return;
     const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 180, delayBetweenScanSuccess: 700 });
+    const retry = createQrFrameRetry(reader, video);
     const controls = await reader.decodeFromConstraints(
       { audio: false, video: { facingMode: { ideal: 'environment' } } },
       video,
       (result) => {
-        if (result) void acceptScannedText(result.getText());
+        if (generation !== scannerGeneration || scannerResultHandled) return;
+        const code = result?.getText() ?? retry();
+        if (code) void acceptScannedText(code);
       },
     );
     if (generation !== scannerGeneration || !scannerModal?.classList.contains('open')) {
@@ -2072,6 +1808,7 @@ async function startCameraScanner() {
       return;
     }
     scannerControls = controls;
+    scannerPreview.start();
     $('[data-scanner-viewport]')?.classList.add('camera-active');
     if (startLabel) startLabel.textContent = '摄像头已开启';
     setScannerStatus('摄像头已开启，将二维码完整放入取景框。');
@@ -2092,7 +1829,8 @@ async function startCameraScanner() {
 }
 
 function openScanner(returnToTransaction = false) {
-  if (!state) return;
+  if (!state || pendingRegistration()) return;
+  searchRevision++;
   stopScanner();
   scannerResultHandled = false;
   scannerReturnToTransaction = returnToTransaction;
@@ -2103,12 +1841,10 @@ function openScanner(returnToTransaction = false) {
   } else {
     setScanTransactionType('out');
   }
-  if (isTeamWorkspace) {
-    const scannerSubtitle = $('#scanner-title')?.nextElementSibling;
-    if (scannerSubtitle) scannerSubtitle.textContent = state?.user.role === 'viewer'
-      ? '识别后查看耗材信息或库存明细' : '识别后打开库存明细或数量登记表单';
-  }
-  const keyboardFirst = !isTeamWorkspace && !mobileDrawerMedia.matches;
+  const scannerSubtitle = $('#scanner-title')?.nextElementSibling;
+  if (scannerSubtitle) scannerSubtitle.textContent = state.user.role === 'viewer'
+    ? '识别后查看耗材信息或库存明细' : '识别后核对信息，再确认登记。';
+  const keyboardFirst = !mobileDrawerMedia.matches;
   $('.scanner-modal', scannerModal ?? document)?.toggleAttribute('data-keyboard-first', keyboardFirst);
   $<HTMLFormElement>('[data-scanner-code-form]')?.reset();
   setScannerStatus('');
@@ -2617,7 +2353,7 @@ function auditSnapshotRows(snapshot: Record<string, unknown> | null) {
     trackingMode: '库存管理方式', positionCodeHelp: '格位填写说明', usageContextHelp: '用途填写说明', isDefault: '默认分组', materialId: '耗材 ID', code: '状态代码',
     usable: '可用', terminal: '终止不可用', sortOrder: '排序', unitType: '单元类型', label: '盒号 / 批次', positionCode: '位置编号', capacity: '容量',
     inventoryUnitId: '库存单元 ID', fromPositionCode: '原位置', toPositionCode: '新位置', resolved: '已修复', eventId: '库存事件 ID', schemaVersion: '数据库结构版本',
-    users: '成员数量', materials: '耗材数量', transactions: '流水数量', status: '任务状态', category: '盘点范围', scope: '盘点范围', itemCount: '盘点项目数',
+    users: '成员数量', materials: '耗材数量', transactions: '流水数量', status: '任务状态', scope: '盘点范围', itemCount: '盘点项目数',
     itemId: '盘点明细 ID', expectedQuantity: '账面数量', countedQuantity: '实盘数量', reason: '差异原因', resolutionNote: '处理说明', differenceCount: '差异项目数', adjustmentTransactionIds: '调整流水 ID', cancellationReason: '取消原因',
   };
   const formatValue = (value: unknown) => Array.isArray(value) ? value.join('、') : typeof value === 'object' && value !== null ? JSON.stringify(value) : value === true ? '是' : value === false ? '否' : String(value ?? '-');
@@ -3015,23 +2751,12 @@ async function ensureExportRecordsLoaded(force = false): Promise<boolean> {
   return loadPromise;
 }
 
-function renderNotifications() {
-  const lowMaterials = dashboardStockMaterials();
-  const expiryAlerts = dashboardExpiryAlerts();
-  const warningMaterialIds = new Set([...lowMaterials.map((material) => material.id), ...expiryAlerts.map((alert) => alert.materialId)]);
-  $('[data-notification-dot]')?.classList.toggle('is-hidden', warningMaterialIds.size === 0 && protectionNotice.hidden);
-  const count = $('[data-low-stock-count]');
-  if (count) count.textContent = String(state?.stats.warningCount ?? warningMaterialIds.size);
-  const notice = $('[data-low-stock-notice]');
-  if (notice) notice.textContent = warningMaterialIds.size ? `${warningMaterialIds.size} 个品类需要关注库存或有效期。` : '当前没有库存或有效期预警。';
-  const sidebarNote = $('[data-sidebar-stock-note]');
-  if (sidebarNote) sidebarNote.textContent = warningMaterialIds.size ? `${warningMaterialIds.size} 个品类需要关注库存或有效期。` : '库存与有效期均无预警。';
-  const list = $('[data-notification-list]');
-  if (!list) return;
-  const lowItems = lowMaterials.map((material) => `<div class="notification-item"><span>${escapeHtml(initial(material.name))}</span><div><strong>${escapeHtml(material.name)}</strong><small>${stockAlertLabel(material)} · 安全库存 ${formatNumber(material.safetyStock)} ${escapeHtml(material.unit)}</small></div><b>${formatNumber(material.availableQuantity)} ${escapeHtml(material.unit)}</b></div>`);
-  const expiryItems = expiryAlerts.map((alert) => `<div class="notification-item expiry-${escapeHtml(alert.status)}"><span>${escapeHtml(initial(alert.materialName))}</span><div><strong>${escapeHtml(alert.materialName)} · ${escapeHtml(alert.inventoryUnitLabel)}</strong><small>${escapeHtml(alert.status === 'expired' ? '已过期，请处置' : `即将到期 · ${alert.expiryDate}（剩 ${alert.daysRemaining} 天）`)}</small></div><b>${formatNumber(alert.quantity)} ${escapeHtml(alert.unit)}</b></div>`);
-  list.innerHTML = [...expiryItems, ...lowItems].join('') || '<div class="empty-note">当前没有库存或有效期预警</div>';
-}
+const stockAlerts = setupStockAlerts((id) => {
+  const material = state?.materials.find((item) => item.id === id);
+  if (!material) return;
+  closeModals();
+  openTransactionForMaterial(material, 'in');
+});
 
 let lastSaved: Transaction | undefined;
 function clearDailyReceipt() {
@@ -3058,7 +2783,7 @@ function renderRecentChoices(current: Bootstrap) {
   const choices = $('[data-recent-choices]')!;
   choices.replaceChildren();
   recent.hidden = true;
-  if (current.user.role === 'viewer' || current.warehouseSelection || current.pairedTerminal || isTeamWorkspace) return;
+  if (current.user.role === 'viewer' || current.warehouseSelection || current.pairedTerminal) return;
   const byId = new Map(current.materials.map(item => [item.id, item]));
   for (const id of current.recentlyUsedMaterialIds ?? []) {
     const item = byId.get(id);
@@ -3068,11 +2793,7 @@ function renderRecentChoices(current: Bootstrap) {
     button.className = 'button';
     button.dataset.recentItem = id;
     button.title = `${item.name} · 可用 ${formatNumber(item.availableQuantity)} ${item.unit}，确认后才扣库存`;
-    const name = document.createElement('span');
-    const action = document.createElement('b');
-    name.textContent = item.name;
-    action.textContent = `领 1 ${item.unit}`;
-    button.append(name, action);
+    button.textContent = item.name;
     choices.append(button);
     if (choices.childElementCount === 3) break;
   }
@@ -3082,43 +2803,53 @@ $('[data-recent-choices]')?.addEventListener('click', event => {
   const id = (event.target as Element).closest<HTMLButtonElement>('[data-recent-item]')?.dataset.recentItem;
   const item = state?.materials.find(m => m.id === id);
   if (!item?.active || item.trackingMode !== 'quantity' || item.availableQuantity < 1 || state?.user.role === 'viewer') return;
-  if (pendingStockRequest?.uncertain || transactionForm?.querySelector('button[type=submit]:disabled')) {
-    openModal(transactionModal);
-    registrationFeedback('请先核对上一笔登记结果，避免重复领用。');
-    return;
-  }
-  openTransactionForMaterial(item, 'out');
-  transactionModal?.classList.add('daily-fast');
-  $('[data-transaction-subtitle]')!.textContent = '核对领用数量，保存后才扣库存。';
-  $('[data-fast-more]')!.hidden = false;
-  $('[data-fast-more]')!.setAttribute('aria-expanded', 'false');
-  entryQuantity.value = '1';
-  updateOutboundPreview(item);
-  if (!mobileDrawerMedia.matches) requestAnimationFrame(() => {
-    if (transactionModal?.matches('.open.daily-fast')) entryQuantity.select();
-  });
+  openQuickRegistration(item, 'out');
 });
 
-function updateOutboundPreview(item?: Material) {
-  const tools = $('[data-out-tools]')!;
-  tools.hidden = !item || currentTransactionType() !== 'out' || item.trackingMode !== 'quantity'
-    || Boolean(isTeamWorkspace || state?.warehouseSelection || state?.pairedTerminal);
-  if (tools.hidden || !item) return;
-  const amount = $<HTMLInputElement>('#material-quantity')!.valueAsNumber;
-  for (const button of $$<HTMLButtonElement>('[data-pick-amount]', tools)) {
-    button.disabled = Number(button.dataset.pickAmount) > item.availableQuantity;
-    button.setAttribute('aria-label', `领用 ${button.dataset.pickAmount} ${item.unit}`);
+function openQuickRegistration(item: Material, type: 'in' | 'out') {
+  if (!canRegisterQuantity(item) || pendingRegistration()) return;
+  openTransactionForMaterial(item, type);
+  if (state?.warehouseSelection || state?.pairedTerminal) return;
+  // Only marks a disposable prefill. All entry points share the same controls.
+  transactionModal?.classList.add('prefilled');
+  if (!mobileDrawerMedia.matches) requestAnimationFrame(() => {
+    if (transactionModal?.matches('.open.prefilled')) entryQuantity.select();
+  });
+}
+
+function steppedAmount(button: HTMLButtonElement, item?: Material) {
+  const value = entryQuantity.value ? entryQuantity.valueAsNumber : 0;
+  if (entryQuantity.disabled || entryQuantity.validity.badInput || value < 0) return null;
+  const next = addQuantity(value, Number(button.dataset.amountStep));
+  if (next === null || next <= 0) return null;
+  if (button.dataset.amountStep === '1' && currentTransactionType() === 'out'
+    && item && !state?.warehouseSelection && !state?.pairedTerminal && next > item.availableQuantity) return null;
+  return next;
+}
+
+function updateQuantityPreview(item?: Material) {
+  for (const button of $$<HTMLButtonElement>('[data-amount-step]')) {
+    button.disabled = steppedAmount(button, item) === null;
   }
+  const tools = $('[data-out-tools]')!;
+  const inbound = currentTransactionType() === 'in';
+  tools.hidden = !item || item.trackingMode !== 'quantity'
+    || Boolean(state?.warehouseSelection || state?.pairedTerminal);
+  if (tools.hidden || !item) return;
+  const amount = entryQuantity.valueAsNumber;
   const balance = $('[data-out-balance]', tools)!;
-  const left = amount > 0 ? addQuantity(item.availableQuantity, -amount) : null;
+  const left = amount > 0 ? addQuantity(inbound ? item.quantity : item.availableQuantity, inbound ? amount : -amount) : null;
   balance.classList.toggle('insufficient', left !== null && left < 0);
-  balance.textContent = left === null ? `可用 ${formatNumber(item.availableQuantity)} ${item.unit}`
+  balance.textContent = left === null ? (amount > 0 ? '请核对数量精度' : `单位：${item.unit}`)
+    : inbound ? `入库后共 ${formatNumber(left)} ${item.unit}`
     : left < 0 ? `库存不足，最多可领 ${formatNumber(item.availableQuantity)} ${item.unit}`
       : `领用后还剩 ${formatNumber(left)} ${item.unit}`;
 }
-$('#material-quantity')?.addEventListener('input', () => updateOutboundPreview(materialFromInput()));
-$$<HTMLButtonElement>('[data-pick-amount]').forEach(button => button.addEventListener('click', () => {
-  entryQuantity.value = button.dataset.pickAmount!;
+$('#material-quantity')?.addEventListener('input', () => updateQuantityPreview(materialFromInput()));
+$$<HTMLButtonElement>('[data-amount-step]').forEach(button => button.addEventListener('click', () => {
+  const next = steppedAmount(button, materialFromInput());
+  if (next === null) return;
+  entryQuantity.value = String(next);
   entryQuantity.dispatchEvent(new Event('input', { bubbles: true }));
 }));
 
@@ -3181,12 +2912,7 @@ function renderDashboard() {
   renderFirstLedger(state);
   renderRecentChoices(state);
   $('[data-stat-items]')!.textContent = formatNumber(state.stats.items);
-  const dashboard = state.stats.dashboard ?? {
-    outOfStock: 0,
-    lowStock: state.stats.lowStock,
-    expiry: state.stats.expiry ?? 0,
-    total: state.stats.warningCount ?? state.stats.lowStock,
-  };
+  const dashboard = stockAlerts.render(state);
   $('[data-stat-low]')!.textContent = formatNumber(dashboard.total);
   $('[data-stat-in]')!.textContent = formatNumber(state.stats.monthInRecords);
   $('[data-stat-out]')!.textContent = formatNumber(state.stats.monthOutRecords);
@@ -3212,7 +2938,6 @@ function renderDashboard() {
 
 function renderGroups() {
   if (!state) return;
-  ensureOrganizationSettingsTabs();
   const settingsCount = $('[data-groups-settings-count]');
   if (settingsCount) settingsCount.textContent = String(state.groups.length);
   const settingsTab = $<HTMLButtonElement>('[data-organization-settings-tab="groups"]');
@@ -3275,7 +3000,6 @@ function selectedTagIds(name: 'member' | 'member-action' | 'profile') {
 
 function renderTags() {
   if (!state) return;
-  ensureOrganizationSettingsTabs();
   const settingsCount = $('[data-tags-settings-count]');
   if (settingsCount) settingsCount.textContent = String(state.tags.length);
   const settingsTab = $<HTMLButtonElement>('[data-organization-settings-tab="tags"]');
@@ -3316,7 +3040,7 @@ function renderDirectory() {
   const body = $('[data-directory-body]');
   if (!body) return;
   const isAdminDirectory = canManageMembers(state.user);
-  const members = isAdminDirectory ? state.members : state.directory;
+  const members: (User | DirectoryUser)[] = isAdminDirectory ? state.members : state.directory;
   const memberActionIcon = $<HTMLTemplateElement>('[data-member-action-icon-template]')?.innerHTML ?? '';
   const description = $('[data-directory-description]');
   if (description) description.textContent = isAdminDirectory
@@ -3666,10 +3390,10 @@ function renderApp() {
     : '查看全部或仅自己的流水；普通耗材记录领用去向，探针等库存单元记录使用状态。';
   renderGroups();
   renderTags();
-  renderMaterials();
+  configureWarehouseStock();
+  renderMaterialOptions();
   renderTransactions();
   renderDirectory();
-  renderNotifications();
   renderDashboard();
   const actorSelect = $<HTMLSelectElement>('[data-audit-actor]');
   if (actorSelect && canManageMembers(state.user)) {
@@ -3718,11 +3442,13 @@ async function updateLoginStatus() {
 }
 
 function showLogin(message = '', { notice = '', username = '' } = {}) {
+  searchRevision++;
+  for (const field of $$<HTMLInputElement>('#global-search, #inventory-search')) field.value = '';
   resetProtection();
   bootstrapGeneration++;
   pendingStockRequest = null;
+  transactionForm?.reset();
   if (transactionModal?.classList.contains('first-entry')) {
-    transactionForm?.reset();
     setTransactionType('in');
   }
   registrationFeedback('');
@@ -3730,7 +3456,11 @@ function showLogin(message = '', { notice = '', username = '' } = {}) {
   inventoryImport.reset();
   clearDailyReceipt();
   setMobileDrawer(false);
+  detailGeneration++;
+  inventoryDetailTargetId = '';
+  inventoryDetailData = null;
   state = null;
+  stockAlerts.clear();
   recordPager.reset({ scope: 'all' });
   syncRecordScopeButtons();
   const memberSearch = $<HTMLInputElement>('[data-filter="members"]');
@@ -3988,7 +3718,7 @@ $$<HTMLButtonElement>('[data-scan-transaction-type]').forEach((button) => button
 $<HTMLButtonElement>('[data-start-scanner]')?.addEventListener('click', () => void startCameraScanner());
 $<HTMLFormElement>('[data-scanner-code-form]')?.addEventListener('submit', (event) => {
   event.preventDefault();
-  if (isTeamWorkspace || !scannerModal?.classList.contains('open')) return;
+  if (!scannerModal?.classList.contains('open')) return;
   const field = $<HTMLInputElement>('#scanner-code');
   if (!field?.value.trim()) return;
   stopScanner();
@@ -3999,8 +3729,8 @@ $<HTMLFormElement>('[data-scanner-code-form]')?.addEventListener('submit', (even
   }
 });
 $$<HTMLButtonElement>('[data-close-scanner]').forEach((button) => button.addEventListener('click', () => closeScanner()));
-$<HTMLInputElement>('[data-scanner-image]')?.addEventListener('change', (event) => {
-  const file = event.currentTarget.files?.[0];
+$<HTMLInputElement>('[data-scanner-image]')?.addEventListener('change', function (event) {
+  const file = this.files?.[0];
   if (file) void decodeScannerImage(file);
 });
 $$<HTMLButtonElement>('[data-close-modal]').forEach((button) => button.addEventListener('click', () => {
@@ -4061,10 +3791,8 @@ stocktakeModal?.addEventListener('click', (event) => {
   }
 });
 
-$<HTMLFormElement>('[data-stocktake-create-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-stocktake-create-form]'), async (form) => {
   if (!state || !canManageInventory(state.user)) return;
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (!form.reportValidity()) return;
   const scopeMode = currentStocktakeScopeMode();
@@ -4104,10 +3832,8 @@ $<HTMLFormElement>('[data-stocktake-create-form]')?.addEventListener('submit', a
   }
 });
 
-$<HTMLFormElement>('[data-stocktake-count-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-stocktake-count-form]'), async (form) => {
   if (!stocktakeDetail || !stocktakeCountTarget) return;
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   syncStocktakeCountDifference();
   if (!form.reportValidity()) return;
@@ -4142,10 +3868,8 @@ $<HTMLButtonElement>('[data-stocktake-open-inventory-detail]')?.addEventListener
   openStocktakeInventoryDetail(unitId, true);
 });
 
-$<HTMLFormElement>('[data-stocktake-cancel-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-stocktake-cancel-form]'), async (form) => {
   if (!stocktakeDetail) return;
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (!form.reportValidity()) return;
   if (submit) submit.disabled = true;
@@ -4167,8 +3891,8 @@ $<HTMLFormElement>('[data-stocktake-cancel-form]')?.addEventListener('submit', a
   }
 });
 
-$<HTMLButtonElement>('[data-stocktake-complete]')?.addEventListener('click', async (event) => {
-  const button = event.currentTarget;
+$<HTMLButtonElement>('[data-stocktake-complete]')?.addEventListener('click', async function (event) {
+  const button = this;
   if (!stocktakeDetail || stocktakeDetail.status !== 'open') return;
   const blockers = stocktakeDetailBlockers(stocktakeDetail);
   if (blockers.length) {
@@ -4206,9 +3930,13 @@ $<HTMLButtonElement>('[data-stocktake-complete]')?.addEventListener('click', asy
   }
 });
 
-$<HTMLFormElement>('[data-login-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+$('.login-help')?.addEventListener('click', () => {
+  const dialog = $<HTMLDialogElement>('#login-recovery')!;
+  dialog.showModal();
+  dialog.querySelector('.modal-body')!.scrollTop = 0;
+});
+
+onFormSubmit($<HTMLFormElement>('[data-login-form]'), async (form) => {
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   const error = $('[data-login-error]');
   if (error) error.textContent = '';
@@ -4333,8 +4061,9 @@ for (const button of $$<HTMLButtonElement>('[data-pick-unit]', firstTools)) {
 }
 
 function setTransactionType(type: 'in' | 'out', first = false) {
-  transactionModal?.classList.remove('daily-fast', 'daily-expanded');
-  $('[data-fast-more]')!.hidden = true;
+  transactionModal?.classList.remove('prefilled', 'daily-expanded');
+  $('[data-fast-more]')!.hidden = first;
+  $('[data-fast-more]')!.setAttribute('aria-expanded', 'false');
   const wasFirst = !firstTools.hidden;
   if (wasFirst !== first) {
     // Do not replace a unit or hide optional data already entered in a draft.
@@ -4374,11 +4103,12 @@ function setTransactionType(type: 'in' | 'out', first = false) {
   updateFirstPreview();
 }
 
-$('[data-fast-more]')?.addEventListener('click', event => {
+$('[data-fast-more]')?.addEventListener('click', function (event) {
   const expanded = transactionModal?.classList.toggle('daily-expanded');
-  event.currentTarget.setAttribute('aria-expanded', String(expanded));
+  this.setAttribute('aria-expanded', String(expanded));
 });
 $$<HTMLButtonElement>('[data-open-modal], [data-first-inbound]').forEach((button) => button.addEventListener('click', () => {
+  if (pendingRegistration()) return;
   const first = button.hasAttribute('data-first-inbound') && state?.firstLedger === 'local'
     && state.user.isOwner && !isTeamWorkspace && !state.materials.length && state.transactionTotal === 0;
   setTransactionType(button.dataset.openModal === 'out' ? 'out' : 'in', first);
@@ -4429,16 +4159,18 @@ transactionForm?.addEventListener('invalid', (event) => {
   if (!firstTools.hidden && (event.target as Element).closest('[data-new-material-fields], [data-entry-extra]')) {
     expandFirstFields(true);
   }
+  if ((event.target as Element).closest('[data-fast-optional]')) {
+    transactionModal?.classList.add('daily-expanded');
+    $('[data-fast-more]')!.setAttribute('aria-expanded', 'true');
+  }
 }, true);
 transactionForm?.addEventListener('input', () => {
   updateFirstPreview();
   if (!pendingStockRequest?.uncertain) registrationFeedback('');
 });
 transactionForm?.addEventListener('reset', () => registrationFeedback(''));
-transactionForm?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit(transactionForm, async (form) => {
   if (state?.user.role === 'viewer') return toast('只读成员可以查看库存，无法登记出入库');
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit?.disabled) return;
   if (submit) submit.disabled = true;
@@ -4563,7 +4295,7 @@ transactionForm?.addEventListener('submit', async (event) => {
 
 $$<HTMLButtonElement>('[data-open-import]').forEach((button) => button.addEventListener('click', () => openModal(importModal)));
 const inventoryImport = setupInventoryImport({
-  modal: importModal!, materials: () => state?.materials ?? [], shared: () => isTeamWorkspace,
+  modal: importModal!, materials: () => state?.materials ?? [],
   loadXlsx, number: formatNumber, createId: createStockRequestId, refresh: () => loadBootstrap(), close: closeModals, toast,
   submit: (body, id) => api('/api/import', {
     method: 'POST', body, headers: isTeamWorkspace ? { 'x-request-id': id } : undefined,
@@ -4590,6 +4322,12 @@ $<HTMLElement>('[data-directory-body]')?.addEventListener('click', (event) => {
   if (button?.dataset.memberAction) openMemberAction(button.dataset.memberAction);
 });
 $<HTMLButtonElement>('[data-inventory-body]')?.addEventListener('click', (event) => {
+  const register = (event.target as Element).closest<HTMLButtonElement>('[data-row-register]');
+  if (register) {
+    const item = state?.materials.find(m => m.id === register.dataset.rowRegister);
+    if (item) openQuickRegistration(item, (warehouseRows?.get(item.id)?.quantity ?? item.availableQuantity) > 0 ? 'out' : 'in');
+    return;
+  }
   const infoButton = (event.target as Element).closest<HTMLButtonElement>('[data-material-info]');
   if (infoButton?.dataset.materialInfo) {
     openMaterialInfo(infoButton.dataset.materialInfo);
@@ -4608,6 +4346,12 @@ $<HTMLButtonElement>('[data-inventory-body]')?.addEventListener('click', (event)
   const actionButton = (event.target as Element).closest<HTMLButtonElement>('[data-material-action]');
   if (actionButton?.dataset.materialAction) openMaterialAction(actionButton.dataset.materialAction);
 });
+$$<HTMLButtonElement>('[data-info-register]').forEach(button => button.addEventListener('click', () => {
+  const item = state?.materials.find(m => m.id === materialInfoTargetId);
+  if (!item || !canRegisterQuantity(item)) return;
+  closeModals();
+  openQuickRegistration(item, button.dataset.infoRegister === 'out' ? 'out' : 'in');
+}));
 $('[data-count-one]')?.addEventListener('click', () => {
   const material = state?.materials.find(item => item.id === materialInfoTargetId);
   if (!state || !material?.active || material.trackingMode !== 'quantity' || !canManageInventory(state.user)
@@ -4660,6 +4404,7 @@ $<HTMLButtonElement>('[data-material-action-qr]')?.addEventListener('click', () 
   modalReturnFocus = returnFocus;
   void opening;
 });
+bindTabNavigation($('.tracking-tabs')!);
 $$<HTMLButtonElement>('[data-tracking-tab]').forEach((button) => button.addEventListener('click', () => selectTrackingTab((button.dataset.trackingTab ?? 'units') as 'units' | 'statuses' | 'events')));
 $<HTMLInputElement>('[data-tracking-search]')?.addEventListener('input', renderInventoryUnits);
 $<HTMLButtonElement>('[data-show-unit-create]')?.addEventListener('click', () => {
@@ -4681,9 +4426,9 @@ $<HTMLButtonElement>('[data-show-unit-create]')?.addEventListener('click', () =>
   syncInventoryDetailFormOptions();
   requestAnimationFrame(() => $<HTMLInputElement>('#unit-label')?.focus());
 });
-$<HTMLInputElement>('#unit-capacity')?.addEventListener('input', (event) => {
+$<HTMLInputElement>('#unit-capacity')?.addEventListener('input', function (event) {
   const quantity = $<HTMLInputElement>('#unit-quantity');
-  if (quantity && unitQuantityFollowsCapacity) quantity.value = Number(event.currentTarget.value) > 0 ? event.currentTarget.value : '1';
+  if (quantity && unitQuantityFollowsCapacity) quantity.value = Number(this.value) > 0 ? this.value : '1';
 });
 $<HTMLInputElement>('#unit-quantity')?.addEventListener('input', () => {
   const capacity = $<HTMLInputElement>('#unit-capacity');
@@ -4691,8 +4436,8 @@ $<HTMLInputElement>('#unit-quantity')?.addEventListener('input', () => {
   unitQuantityFollowsCapacity = Boolean(capacity && quantity && capacity.value === quantity.value);
 });
 $<HTMLButtonElement>('[data-hide-unit-create]')?.addEventListener('click', () => $<HTMLFormElement>('[data-unit-create-form]')?.toggleAttribute('hidden', true));
-$<HTMLSelectElement>('#unit-access')?.addEventListener('change', (event) => {
-  const selfUse = event.currentTarget.value === 'user';
+$<HTMLSelectElement>('#unit-access')?.addEventListener('change', function (event) {
+  const selfUse = this.value === 'user';
   $('[data-unit-owner-field]')?.toggleAttribute('hidden', !selfUse);
   const ownerSearch = $<HTMLInputElement>('#unit-owner-search');
   if (ownerSearch) ownerSearch.required = selfUse;
@@ -4700,8 +4445,8 @@ $<HTMLSelectElement>('#unit-access')?.addEventListener('change', (event) => {
 });
 $<HTMLSelectElement>('#inventory-operation-type')?.addEventListener('change', syncInventoryOperationForm);
 $<HTMLSelectElement>('#inventory-operation-access')?.addEventListener('change', syncInventoryOperationForm);
-$<HTMLSelectElement>('#edit-material-tracking-mode')?.addEventListener('change', (event) => {
-  const showGuidance = event.currentTarget.value === 'tracked';
+$<HTMLSelectElement>('#edit-material-tracking-mode')?.addEventListener('change', function (event) {
+  const showGuidance = this.value === 'tracked';
   $$<HTMLElement>('[data-material-registration-guidance]').forEach((field) => { field.hidden = !showGuidance; });
 });
 $$<HTMLButtonElement>('[data-close-inventory-operation]').forEach((button) => button.addEventListener('click', dismissInventoryOperation));
@@ -4793,10 +4538,8 @@ $<HTMLElement>('[data-modal="inventory-detail"]')?.addEventListener('click', asy
   }
 });
 
-$<HTMLFormElement>('[data-unit-create-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-unit-create-form]'), async (form) => {
   if (!inventoryDetailData) return;
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   const positionCodes = [...new Set(($<HTMLTextAreaElement>('#unit-position-codes')?.value ?? '').split(/[\n,，;；]+/).map((value) => value.trim()).filter(Boolean))];
   const quantity = Number($<HTMLInputElement>('#unit-quantity')?.value);
@@ -4835,10 +4578,8 @@ $<HTMLFormElement>('[data-unit-create-form]')?.addEventListener('submit', async 
   }
 });
 
-$<HTMLFormElement>('[data-status-create-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-status-create-form]'), async (form) => {
   if (!inventoryDetailData) return;
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   const kind = $<HTMLSelectElement>('#new-inventory-status-kind')?.value ?? 'usable';
   if (submit) submit.disabled = true;
@@ -4858,10 +4599,8 @@ $<HTMLFormElement>('[data-status-create-form]')?.addEventListener('submit', asyn
   }
 });
 
-$<HTMLFormElement>('[data-inventory-operation-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-inventory-operation-form]'), async (form) => {
   if (!inventoryOperationUnit || !inventoryDetailData) return;
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit?.disabled) return;
   if (isTeamWorkspace) {
@@ -4977,13 +4716,13 @@ $<HTMLElement>('[data-records-body]')?.addEventListener('click', (event) => {
   const target = event.target as Element;
   const correctionButton = target.closest<HTMLButtonElement>('[data-correct-transaction]');
   if (correctionButton?.dataset.correctTransaction) {
-    const record = (recordPager.items as RecordPageItem[]).find((candidate) => candidate.kind === 'transaction' && candidate.record.id === correctionButton.dataset.correctTransaction)?.record;
+    const record = (recordPager.items as RecordPageItem[]).find((candidate): candidate is Extract<RecordPageItem, { kind: 'transaction' }> => candidate.kind === 'transaction' && candidate.record.id === correctionButton.dataset.correctTransaction)?.record;
     if (record) openTransactionCorrection(record);
     return;
   }
   const inventoryEventCorrectionButton = target.closest<HTMLButtonElement>('[data-correct-inventory-event]');
   if (inventoryEventCorrectionButton?.dataset.correctInventoryEvent) {
-    const inventoryEvent = (recordPager.items as RecordPageItem[]).find((candidate) => candidate.kind === 'event' && candidate.event.id === inventoryEventCorrectionButton.dataset.correctInventoryEvent)?.event;
+    const inventoryEvent = (recordPager.items as RecordPageItem[]).find((candidate): candidate is Extract<RecordPageItem, { kind: 'event' }> => candidate.kind === 'event' && candidate.event.id === inventoryEventCorrectionButton.dataset.correctInventoryEvent)?.event;
     if (inventoryEvent) openInventoryEventCorrection(inventoryEvent);
     return;
   }
@@ -4991,12 +4730,10 @@ $<HTMLElement>('[data-records-body]')?.addEventListener('click', (event) => {
   if (unitButton?.dataset.openRecordUnit) void openInventoryDetail('', unitButton.dataset.openRecordUnit);
 });
 
-$<HTMLFormElement>('[data-correction-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-correction-form]'), async (form) => {
   const record = correctionTarget;
   const inventoryEvent = inventoryEventCorrectionTarget;
   if (!record && !inventoryEvent) return;
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit?.disabled) return;
   const quantity = updateCorrectionImpact();
@@ -5063,9 +4800,7 @@ for (const confirm of $$<HTMLInputElement>('[data-confirm-for]')) {
   $('#' + confirm.dataset.confirmFor, form)!.addEventListener('input', clear);
 }
 
-$<HTMLFormElement>('[data-member-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+onFormSubmit($<HTMLFormElement>('[data-member-form]'), async (form) => {
   if (!passwordsMatch(form)) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
@@ -5085,48 +4820,13 @@ $<HTMLFormElement>('[data-member-form]')?.addEventListener('submit', async (even
 type OrganizationSettingsView = 'groups' | 'tags';
 let organizationSettingsView: OrganizationSettingsView = 'groups';
 
-function ensureOrganizationSettingsTabs() {
-  const panel = $('[data-settings-panel="groups"]');
-  if (!panel || $('[data-organization-settings-tabs]', panel)) return;
-  const sections = $$<HTMLElement>('.organization-settings-section', panel);
-  if (sections.length !== 2) return;
-
-  const tabs = document.createElement('div');
-  tabs.className = 'segmented organization-settings-tabs';
-  tabs.dataset.organizationSettingsTabs = '';
-  tabs.setAttribute('role', 'tablist');
-  tabs.setAttribute('aria-label', '组织与标签设置');
-  tabs.innerHTML = '<button id="organization-settings-groups-tab" class="segment active" type="button" role="tab" aria-selected="true" aria-controls="organization-settings-groups" data-organization-settings-tab="groups">组织分组<span class="organization-settings-tab-count" data-groups-settings-count>0</span></button><button id="organization-settings-tags-tab" class="segment" type="button" role="tab" aria-selected="false" aria-controls="organization-settings-tags" data-organization-settings-tab="tags">成员标签<span class="organization-settings-tab-count" data-tags-settings-count>0</span></button>';
-
-  const [groupsSection, tagsSection] = sections;
-  groupsSection.id = 'organization-settings-groups';
-  groupsSection.dataset.organizationSettingsPanel = 'groups';
-  groupsSection.setAttribute('role', 'tabpanel');
-  groupsSection.setAttribute('aria-labelledby', 'organization-settings-groups-tab');
-  tagsSection.id = 'organization-settings-tags';
-  tagsSection.dataset.organizationSettingsPanel = 'tags';
-  tagsSection.setAttribute('role', 'tabpanel');
-  tagsSection.setAttribute('aria-labelledby', 'organization-settings-tags-tab');
-  panel.querySelector('.settings-section-heading')?.insertAdjacentElement('afterend', tabs);
-
-  const groupsList = $('[data-groups-settings-list]', groupsSection);
-  groupsList?.classList.add('settings-list-scroll');
-  groupsList?.setAttribute('tabindex', '0');
-  groupsList?.setAttribute('aria-label', '组织分组列表');
-  const tagsList = $('[data-tags-settings-list]', tagsSection);
-  tagsList?.classList.add('settings-list-scroll');
-  tagsList?.setAttribute('tabindex', '0');
-  tagsList?.setAttribute('aria-label', '成员标签列表');
-
-  $$<HTMLButtonElement>('[data-organization-settings-tab]', tabs).forEach((button) => {
-    button.addEventListener('click', () => selectOrganizationSettingsPanel(button.dataset.organizationSettingsTab === 'tags' ? 'tags' : 'groups'));
-  });
-  selectOrganizationSettingsPanel(organizationSettingsView);
-}
+bindTabNavigation($('[data-organization-settings-tabs]')!);
+$$<HTMLButtonElement>('[data-organization-settings-tab]').forEach((button) => {
+  button.addEventListener('click', () => selectOrganizationSettingsPanel(button.dataset.organizationSettingsTab === 'tags' ? 'tags' : 'groups'));
+});
 
 function selectOrganizationSettingsPanel(view: OrganizationSettingsView) {
   organizationSettingsView = view;
-  ensureOrganizationSettingsTabs();
   $$<HTMLButtonElement>('[data-organization-settings-tab]').forEach((button) => {
     const active = button.dataset.organizationSettingsTab === view;
     button.classList.toggle('active', active);
@@ -5163,7 +4863,10 @@ function selectSettingsPanel(panel: SettingsPanel) {
     resetDatabaseRestore();
     closeBackupDetails();
   }
-  if (nextPanel !== activeSettingsPanel) settingsContent.scrollTop = 0;
+  if (nextPanel !== activeSettingsPanel || showSettingsList) {
+    settingsContent.scrollTop = 0;
+    $('[data-toast]')?.classList.remove('show');
+  }
   activeSettingsPanel = nextPanel;
   const mobile = mobileDrawerMedia.matches;
   const list = isManager && mobile && showSettingsList;
@@ -5765,7 +5468,6 @@ function ensureWarehouseSyncModal() {
 
 let resetDatabaseRestore = () => {};
 let databaseBackupPanel: HTMLElement | null = null;
-let alertSettingsPanel: HTMLElement | null = null;
 let maintenanceStatusPanel: HTMLElement | null = null;
 let checkScheduledUpdate: (() => void) | undefined;
 
@@ -5774,50 +5476,31 @@ function cloneButtonIcon(sourceSelector: string) {
   return icon?.cloneNode(true) as SVGElement | null;
 }
 
-function ensureAlertSettingsPanel() {
-  const accountPanel = $('[data-settings-panel="account"]');
-  if (!accountPanel || alertSettingsPanel) return;
-  const alertIcon = cloneButtonIcon('[data-open-notifications]');
-
-  alertSettingsPanel = document.createElement('div');
-  alertSettingsPanel.dataset.settingsPanel = 'alerts';
-  alertSettingsPanel.hidden = true;
-  alertSettingsPanel.innerHTML = '<div class="settings-section-heading"><span class="settings-section-icon" aria-hidden="true"></span><div><h3>首页预警</h3><p>选择首页统计、预警列表和库存通知中需要重点显示的类型。</p></div></div><form data-alert-settings-form><div class="alert-preference-list"><label class="alert-preference"><span><strong>缺货</strong><small>开放可用数量为 0 的在用耗材。</small></span><input type="checkbox" data-alert-show-out-of-stock /></label><label class="alert-preference"><span><strong>低库存</strong><small>可用数量大于 0，但不高于该耗材的安全库存。</small></span><input type="checkbox" data-alert-show-low-stock /></label><label class="alert-preference"><span><strong>临期 / 过期批次</strong><small>已填写有效期且进入提醒期或已经过期的库存单元。</small></span><input type="checkbox" data-alert-show-expiry /></label></div><p class="alert-preference-note"><span>这些开关只精简首页和通知。库存页仍保留完整状态和有效期筛选，过期库存的出库限制也不会改变。</span></p><div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit">保存首页预警</button></div></form>';
-  if (alertIcon) $('.settings-section-icon', alertSettingsPanel)?.append(alertIcon.cloneNode(true));
-  accountPanel.before(alertSettingsPanel);
-
-  $<HTMLFormElement>('[data-alert-settings-form]', alertSettingsPanel)?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (!state || !canManageMembers(state.user)) return;
-    const form = event.currentTarget;
-    const submit = $<HTMLButtonElement>('button[type="submit"]', form);
-    if (submit) submit.disabled = true;
-    try {
-      const alertPreferences = {
-        showOutOfStock: Boolean($<HTMLInputElement>('[data-alert-show-out-of-stock]', form)?.checked),
-        showLowStock: Boolean($<HTMLInputElement>('[data-alert-show-low-stock]', form)?.checked),
-        showExpiry: Boolean($<HTMLInputElement>('[data-alert-show-expiry]', form)?.checked),
-      };
-      const result = await api<{ settings: LabSettings }>('/api/settings', {
-        method: 'PATCH',
-        body: JSON.stringify(isTeamWorkspace ? { alertPreferences } : {
-          appName: state.settings.appName,
-          labName: state.settings.labName,
-          brandIcon: state.settings.brandIcon,
-          alertPreferences,
-        }),
-      });
-      state.settings = result.settings;
-      await loadBootstrap();
-      selectSettingsPanel('alerts');
-      toast('首页预警设置已保存');
-    } catch (failure) {
-      toast((failure as Error).message);
-    } finally {
-      if (submit) submit.disabled = false;
-    }
-  });
-}
+onFormSubmit($<HTMLFormElement>('[data-alert-settings-form]'), async (form) => {
+  if (!state || !canManageMembers(state.user)) return;
+  const submit = $<HTMLButtonElement>('button[type="submit"]', form);
+  if (submit) submit.disabled = true;
+  try {
+    const alertPreferences = readAlertPreferences();
+    const result = await api<{ settings: LabSettings }>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(isTeamWorkspace ? { alertPreferences } : {
+        appName: state.settings.appName,
+        labName: state.settings.labName,
+        brandIcon: state.settings.brandIcon,
+        alertPreferences,
+      }),
+    });
+    state.settings = result.settings;
+    await loadBootstrap();
+    selectSettingsPanel('alerts');
+    toast('首页预警设置已保存');
+  } catch (failure) {
+    toast((failure as Error).message);
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+});
 
 function ensureDatabaseBackupPanel() {
   const enabled = Boolean(state?.user.isOwner && workspaceProfile?.backupRestore && !isTeamWorkspace);
@@ -6212,7 +5895,7 @@ async function loadMaintenanceStatus(force = false) {
     const result = await api<MaintenanceStatus>('/api/admin/maintenance-status');
     version.textContent = result.version;
     const checkedAt = `检查于 ${formatExportTime(result.observedAt)}`;
-    if (result.mode === 'shared') {
+    if (!('schemaVersion' in result)) {
       schema.textContent = 'PostgreSQL';
       database.textContent = result.database.connection === 'ok' ? '正常' : '需要处理';
       observed.textContent = checkedAt;
@@ -6247,7 +5930,6 @@ async function loadMaintenanceStatus(force = false) {
 }
 
 function syncSettingsPanels() {
-  ensureAlertSettingsPanel();
   ensureDatabaseBackupPanel();
   ensureMaintenanceStatusPanel();
   const mode = warehouseSettingsMode();
@@ -6322,7 +6004,7 @@ async function refreshProtection() {
   const notify = view.attention;
   if (protectionNotice.hidden === notify) {
     protectionNotice.hidden = !notify;
-    renderNotifications();
+    stockAlerts.updateDot();
   }
   $('span', protectionNotice)!.textContent = view.alert;
   protectionAlert.classList.toggle('protection-attention', view.attention);
@@ -6386,13 +6068,7 @@ function openSettings(preferredPanel: 'default' | 'account' | 'restore' | 'data'
   const labName = $<HTMLInputElement>('#settings-lab-name');
   if (appName) appName.value = state.settings.appName;
   if (labName) labName.value = state.settings.labName;
-  const alertPreferences = currentAlertPreferences();
-  const showOutOfStock = $<HTMLInputElement>('[data-alert-show-out-of-stock]');
-  const showLowStock = $<HTMLInputElement>('[data-alert-show-low-stock]');
-  const showExpiry = $<HTMLInputElement>('[data-alert-show-expiry]');
-  if (showOutOfStock) showOutOfStock.checked = alertPreferences.showOutOfStock;
-  if (showLowStock) showLowStock.checked = alertPreferences.showLowStock;
-  if (showExpiry) showExpiry.checked = alertPreferences.showExpiry;
+  fillAlertPreferences(state.settings.alertPreferences);
   brandIconDraft = state.settings.brandIcon;
   updateBrandPreview();
   const accountName = $('[data-settings-account-name]');
@@ -6451,23 +6127,7 @@ settingsButtons.forEach((button) => button.addEventListener('click', () => {
   if (activeSettingsPanel === 'maintenance') void loadMaintenanceStatus();
   if (activeSettingsPanel === 'data') loadBackupOverview();
 }));
-settingsTabs.addEventListener('keydown', (event) => {
-  if (mobileDrawerMedia.matches) return;
-  const tabs = settingsButtons.filter((button) => !button.hidden);
-  const index = tabs.findIndex((button) => button === event.target);
-  if (index < 0) return;
-  const positions: Record<string, number> = {
-    ArrowUp: (index + tabs.length - 1) % tabs.length,
-    ArrowDown: (index + 1) % tabs.length,
-    Home: 0,
-    End: tabs.length - 1,
-  };
-  const next = tabs[positions[event.key]];
-  if (!next) return;
-  event.preventDefault();
-  next.focus();
-  next.click();
-});
+bindTabNavigation(settingsTabs);
 settingsBack.addEventListener('click', () => {
   if (activeSettingsPanel === 'data') resetDatabaseRestore();
   showSettingsList = true;
@@ -6494,8 +6154,8 @@ function updateBrandPreview() {
   if (remove) remove.disabled = !brandIconDraft;
 }
 
-$<HTMLInputElement>('#settings-brand-file')?.addEventListener('change', async (event) => {
-  const input = event.currentTarget;
+$<HTMLInputElement>('#settings-brand-file')?.addEventListener('change', async function (event) {
+  const input = this;
   const file = input.files?.[0];
   if (!file) return;
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
@@ -6524,9 +6184,7 @@ $<HTMLButtonElement>('[data-remove-brand]')?.addEventListener('click', () => {
   updateBrandPreview();
 });
 
-$<HTMLFormElement>('[data-lab-settings-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+onFormSubmit($<HTMLFormElement>('[data-lab-settings-form]'), async (form) => {
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -6543,9 +6201,7 @@ $<HTMLFormElement>('[data-lab-settings-form]')?.addEventListener('submit', async
     if (submit) submit.disabled = false;
   }
 });
-$<HTMLFormElement>('[data-add-group-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+onFormSubmit($<HTMLFormElement>('[data-add-group-form]'), async (form) => {
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -6586,9 +6242,7 @@ $<HTMLElement>('[data-groups-settings-list]')?.addEventListener('click', async (
     toast((failure as Error).message);
   }
 });
-$<HTMLFormElement>('[data-add-tag-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+onFormSubmit($<HTMLFormElement>('[data-add-tag-form]'), async (form) => {
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -6628,10 +6282,8 @@ $<HTMLElement>('[data-tags-settings-list]')?.addEventListener('click', async (ev
     toast((failure as Error).message);
   }
 });
-$<HTMLFormElement>('[data-reset-member-password]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-reset-member-password]'), async (form) => {
   if (!memberActionTargetId) return;
-  const form = event.currentTarget;
   if (!passwordsMatch(form)) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
@@ -6645,8 +6297,7 @@ $<HTMLFormElement>('[data-reset-member-password]')?.addEventListener('submit', a
     if (submit) submit.disabled = false;
   }
 });
-$<HTMLFormElement>('[data-owner-transfer-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-owner-transfer-form]'), async (form) => {
   const target = state?.members.find((candidate) => candidate.id === memberActionTargetId);
   if (isTeamWorkspace || !target || !state?.user.isOwner) return;
   if (!await askConfirmation({
@@ -6654,7 +6305,6 @@ $<HTMLFormElement>('[data-owner-transfer-form]')?.addEventListener('submit', asy
     message: `“${target.name}”将成为唯一系统所有者。你会保留系统管理员身份，但之后不能再任命系统管理员或转移所有权。`,
     confirmLabel: '确认转移',
   })) return;
-  const form = event.currentTarget;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -6671,8 +6321,7 @@ $<HTMLFormElement>('[data-owner-transfer-form]')?.addEventListener('submit', asy
     if (submit) submit.disabled = false;
   }
 });
-$<HTMLFormElement>('[data-member-info-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
+onFormSubmit($<HTMLFormElement>('[data-member-info-form]'), async () => {
   if (!memberActionTargetId) return;
   const submit = $<HTMLButtonElement>('[data-save-member-info]');
   if (submit) submit.disabled = true;
@@ -6697,9 +6346,7 @@ $<HTMLFormElement>('[data-member-info-form]')?.addEventListener('submit', async 
     if (submit) submit.disabled = false;
   }
 });
-$<HTMLFormElement>('[data-profile-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+onFormSubmit($<HTMLFormElement>('[data-profile-form]'), async (form) => {
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -6722,9 +6369,7 @@ $<HTMLFormElement>('[data-profile-form]')?.addEventListener('submit', async (eve
     if (submit) submit.disabled = false;
   }
 });
-$<HTMLFormElement>('[data-material-action-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+onFormSubmit($<HTMLFormElement>('[data-material-action-form]'), async (form) => {
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -6822,9 +6467,7 @@ $<HTMLButtonElement>('[data-delete-member]')?.addEventListener('click', async ()
     toast((failure as Error).message);
   }
 });
-$<HTMLFormElement>('[data-password-form]')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+onFormSubmit($<HTMLFormElement>('[data-password-form]'), async (form) => {
   if (!passwordsMatch(form)) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
@@ -6908,26 +6551,58 @@ $<HTMLSelectElement>('[data-member-role-filter]')?.addEventListener('change', ap
 $<HTMLSelectElement>('[data-member-group-filter]')?.addEventListener('change', applyMemberFilters);
 $<HTMLSelectElement>('[data-member-tag-filter]')?.addEventListener('change', applyMemberFilters);
 
-$<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async (event) => {
-  if (event.key !== 'Enter') return;
+// A label only opens the matching record within the current workspace.
+function openSearchLabel(value: string) {
+  const target = inventoryTargetFromQrText(value);
+  if (!target || !state) return false;
+  if (target.type === 'unit') {
+    void openInventoryDetail('', target.id);
+  } else {
+    const item = materialForLabel(state.materials, target.id);
+    if (!item) toast('当前实验室没有这张标签对应的耗材，请核对标签。');
+    else if (!item.active) toast(`“${item.name}”已归档，请联系管理员恢复。`);
+    else openTransactionForMaterial(item, item.availableQuantity > 0 ? 'out' : 'in');
+  }
+  return true;
+}
+
+$<HTMLInputElement>('#inventory-search')?.addEventListener('keydown', function (event) {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  if (openSearchLabel(this.value)) {
+    event.preventDefault();
+    this.value = '';
+    applyInventoryFilters();
+  }
+});
+
+$<HTMLInputElement>('[data-global-search]')?.addEventListener('input', () => { searchRevision++; });
+$<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async function (event) {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  const query = event.currentTarget.value.trim().toLowerCase();
+  const revision = ++searchRevision;
+  const query = this.value.trim();
   if (!query || !state) return;
-  const materialMatch = state.materials.find((material) => `${material.name} ${material.category} ${material.spec}`.toLowerCase().includes(query));
+  if (openSearchLabel(query)) { this.value = ''; return; }
+  const match = materialSearch(query);
+  const matches = (m: Material) => match(m.name, m.category, m.spec, m.unit);
+  const materialMatch = state.materials.find(m => m.active && matches(m))
+    ?? (canManageInventory(state.user) ? state.materials.find(matches) : undefined);
   if (materialMatch) {
     resetWarehouseStock();
     switchView('inventory');
     const filter = $<HTMLSelectElement>('[data-filter-select="stock"]');
-    if (filter && !materialMatch.active && canManageInventory(state.user)) { filter.value = 'archived'; refreshM3Select(filter); }
+    if (filter) { filter.value = materialMatch.active ? 'active' : 'archived'; refreshM3Select(filter); }
     const search = $<HTMLInputElement>('[data-filter="inventory"]');
-    if (search) { search.value = query; applyInventoryFilters(); }
+    if (search) { search.value = query; this.value = ''; applyInventoryFilters(); }
     return;
   }
   try {
     const inventoryMatch = await api<{ units: InventoryUnit[] }>(`/api/inventory-units?q=${encodeURIComponent(query)}`);
+    if (revision !== searchRevision) return;
     if (inventoryMatch.units.length) {
       switchView('inventory');
       await openInventoryDetail('', inventoryMatch.units[0].id);
+      if (!inventoryDetailData?.units.some(unit => unit.id === inventoryMatch.units[0].id)) return;
       const trackingSearch = $<HTMLInputElement>('[data-tracking-search]');
       if (trackingSearch) {
         trackingSearch.value = query;
@@ -6939,8 +6614,10 @@ $<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async (
   } catch (failure) {
     console.warn('Inventory unit search failed', failure);
   }
+  if (revision !== searchRevision) return;
   try {
     const recordMatch = await api<RecordPageResponse>(currentRecordPageUrl({ pageSize: 1, queryOverride: query, typeOverride: 'all', scopeOverride: 'all' }));
+    if (revision !== searchRevision) return;
     if (recordMatch.total) {
       recordWarehouse.value = '';
       refreshM3Select(recordWarehouse);
@@ -6952,11 +6629,11 @@ $<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async (
   } catch (failure) {
     console.warn('Record search failed', failure);
   }
-  toast('没有找到匹配的库存或记录');
+  if (revision === searchRevision) toast('没有找到匹配的库存或记录');
 });
 
 $<HTMLButtonElement>('[data-open-notifications]')?.addEventListener('click', () => openModal(notificationsModal));
-const showLowStockInventory = () => {
+const showAlertInventory = (status: string) => {
   resetWarehouseStock();
   closeModals();
   switchView('inventory');
@@ -6964,13 +6641,13 @@ const showLowStockInventory = () => {
   if (search) search.value = '';
   const filter = $<HTMLSelectElement>('[data-filter-select="stock"]');
   if (filter) {
-    filter.value = 'low';
+    filter.value = status;
     refreshM3Select(filter);
   }
   applyInventoryFilters();
 };
-$<HTMLButtonElement>('[data-notifications-inventory]')?.addEventListener('click', showLowStockInventory);
-$<HTMLButtonElement>('[data-show-low-stock]')?.addEventListener('click', showLowStockInventory);
+$<HTMLButtonElement>('[data-notifications-inventory]')?.addEventListener('click', () => showAlertInventory(stockAlerts.inventoryFilter()));
+$<HTMLButtonElement>('[data-show-low-stock]')?.addEventListener('click', () => showAlertInventory('low'));
 $<HTMLButtonElement>('[data-retry-records]')?.addEventListener('click', () => { void loadRecordPage(true); });
 
 const applyAuditFilters = () => {
@@ -7003,8 +6680,8 @@ $<HTMLElement>('[data-audit-body]')?.addEventListener('click', (event) => {
   const item = button ? auditPageItems.find((candidate) => candidate.id === button.dataset.auditDetail) : null;
   if (item) openAuditDetail(item);
 });
-$<HTMLButtonElement>('[data-download-audit]')?.addEventListener('click', async (event) => {
-  const button = event.currentTarget;
+$<HTMLButtonElement>('[data-download-audit]')?.addEventListener('click', async function (event) {
+  const button = this;
   button.disabled = true;
   button.classList.add('is-loading');
   try {
@@ -7046,9 +6723,14 @@ function downloadCsv(filename: string, rows: Array<Array<unknown>>) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-$$<HTMLButtonElement>('[data-download-template]').forEach((button) => button.addEventListener('click', () => {
-  downloadCsv(`${exportPrefix()}-导入模板.csv`, [['耗材名称', '分类', '当前库存', '安全库存', '单位', '规格']]);
-  toast('模板已下载');
+$$<HTMLButtonElement>('[data-download-template]').forEach((button) => button.addEventListener('click', async () => {
+  button.disabled = true;
+  try {
+    downloadImportTemplate(await loadXlsx(), exportPrefix());
+    toast('已生成 Excel 模板，填写示例在第二张表。');
+  } catch {
+    toast('模板下载失败。也可以粘贴含「耗材名称」「当前库存」的表格。');
+  } finally { button.disabled = false; }
 }));
 $<HTMLButtonElement>('[data-download-inventory]')?.addEventListener('click', async (event) => {
   if (!state) return;

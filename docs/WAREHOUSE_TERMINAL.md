@@ -2,7 +2,7 @@
 
 在 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 选择 Windows x64 的 **Portable EXE**，下载后直接双击即可打开工作台。关闭浏览器后服务仍在运行。双击任务栏通知区的 OpenLabStock 图标可重新打开，右键可备份、重置本机管理员密码或退出。需要开始菜单快捷方式时，下载 **Setup EXE** 按当前 Windows 用户安装。
 
-升级前先在「数据管理」下载完整备份。退出旧程序（旧版启动窗口按 Ctrl+C），再用同一个 Windows 账号双击新 EXE。兼容 ZIP 里也只有该 EXE。复制 EXE 到另一台电脑不会带走库存，换机请使用备份恢复。
+升级前先在「数据管理」下载完整备份。退出旧程序（旧版启动窗口按 Ctrl+C），再用同一个 Windows 账号双击新 EXE。复制 EXE 到另一台电脑不会带走库存，换机请使用备份恢复。
 
 两种方式都会在浏览器引导首次启动的用户设置本机管理员 `warehouse-admin` 的密码。点「创建管理员并进入工作台」后，程序会用刚设置的密码登录一次。如果出现登录页，用相同的密码登录。已有账号保持不变。登录后用工作台原有的「入库登记」和「领用 / 使用登记」。断开 Wi-Fi 后仍可手工登记，流水记在当前成员名下。SQLite 与备份位于 `%LOCALAPPDATA%\OpenLabStock\Warehouse`，安装、升级和卸载不会删除该目录；重要数据仍应定期复制备份到另一台设备。两个 EXE 当前均未进行代码签名，Windows 可能显示未知发布者或 SmartScreen 警告；只从项目的 GitHub Release 下载，并先核对随包 `.sha256` 文件。
 
@@ -165,6 +165,6 @@ Windows 启动器会为当前账本自动制作本机快照。新建账本首次
 - 留一条未提交清单等待超时，再模拟提交响应丢失并重试。核对超时不留流水，重试只产生一次登记。
 - 在双仓测试库模拟中心库存不足，确认原单整批回滚。中心补货后由管理员填写说明并重传，核对两条队列都继续处理且其他仓余额保持原值。再延迟一次快照响应，在延迟期间提交本机登记，核对待传记录和本机余额。队列清空后核对新耗材、成员分组和原有卡绑定。
 
-发给现场之前，可在 Windows 开发机运行 `pwsh -NoProfile -File deploy/windows/portable/smoke.ps1 -Archive <ZIP路径> -CheckBrowserCamera`。脚本自动解包并使用临时数据目录，需要项目已安装 Playwright Chromium。它用 Chromium 的虚拟摄像头输入真实二维码，验证解包程序在无外网时能登记出库；摄像头对焦、实体读卡器与纸质标签仍须现场复测。
+内部构建时，可在 Windows 开发机运行 `pwsh -NoProfile -File deploy/windows/portable/smoke.ps1 -Archive <内部构建包路径> -CheckBrowserCamera`。脚本自动解包并使用临时数据目录，需要项目已安装 Playwright Chromium。它用 Chromium 的虚拟摄像头输入真实二维码，验证解包程序在无外网时能登记出库；摄像头对焦、实体读卡器与纸质标签仍须现场复测。
 
 流程借鉴了 [Inventory Store 共享终端](https://inventorystore.app/user-guide.html#terminal) 的少量大操作控件、[Koha 自助借还](https://github.com/Koha-Community/Koha/blob/main/koha-tmpl/opac-tmpl/bootstrap/en/modules/sco/sco-main.tt) 的扫码/手工输入和显式结束，以及 [Odoo 考勤终端](https://www.odoo.com/documentation/19.0/applications/hr/attendances/kiosks.html) 的刷工牌/手工识别。实验室领用额外保留批次、数量和去向核对，不照搬扫到即借出的流程。

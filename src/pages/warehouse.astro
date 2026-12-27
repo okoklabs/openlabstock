@@ -98,7 +98,10 @@ import '../styles/warehouse.css';
             </div>
           </div>
           <div id="camera-tools-panel" hidden>
-            <p id="camera-status" class="hint" role="status"></p>
+            <div class="camera-guidance">
+              <p id="camera-status" class="hint" role="status"></p>
+              <button id="camera-mirror" type="button" aria-label="镜像预览" aria-pressed="false" hidden>镜像已关</button>
+            </div>
             <div id="camera-preview" class="camera-preview" hidden>
               <video id="camera-video" muted playsinline aria-hidden="true"></video>
               <span class="camera-frame" aria-hidden="true"></span>

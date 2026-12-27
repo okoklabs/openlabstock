@@ -3,7 +3,7 @@ import test from 'node:test';
 import { availableWindowsRelease, windowsUpdateChecker } from '../src/server/windows-update.mjs';
 
 function release(tag) {
-  const names = [`OpenLabStock-Setup-windows-x64-${tag}.exe`, `OpenLabStock-windows-x64-portable-${tag}.zip`];
+  const names = [`OpenLabStock-Setup-windows-x64-${tag}.exe`, `OpenLabStock-Portable-windows-x64-${tag}.exe`];
   return { tag_name: tag, draft: false, published_at: '2026-12-23', prerelease: true,
     assets: names.flatMap(name => [name, name + '.sha256']).map(name => ({ name, state: 'uploaded', size: 123 })) };
 }
@@ -19,18 +19,14 @@ test('Windows check compares numeric revisions and requires both complete distri
   assert.throws(() => availableWindowsRelease(releases, '2026.12.23-r1'), /Incomplete/);
 });
 
-test('from 20261227-r2 a compatibility ZIP cannot replace the standalone EXE or checksum', () => {
-  const old = '20261227-r1';
-  const current = release('20261227-r2');
-  assert.equal(availableWindowsRelease([release(old)], old).available, false);
-  assert.throws(() => availableWindowsRelease([current], old), /Incomplete/);
-  const name = 'OpenLabStock-Portable-windows-x64-20261227-r2.exe';
-  current.assets.push({ name, state: 'uploaded', size: 123 });
-  assert.throws(() => availableWindowsRelease([current], old), /Incomplete/);
-  current.assets.push({ name: name + '.sha256', state: 'uploaded', size: 64 });
+test('only two Windows EXEs and their checksums are needed for an update', () => {
+  const current = release('20261227-r8');
+  const old = '20261227-r7';
   assert.equal(availableWindowsRelease([current], old).available, true);
-  current.assets = current.assets.filter(a => !a.name.includes('.zip'));
-  assert.equal(availableWindowsRelease([current], old).available, true);
+  for (const file of current.assets) {
+    const incomplete = { ...current, assets: current.assets.filter(item => item !== file) };
+    assert.throws(() => availableWindowsRelease([incomplete], old), /Incomplete/);
+  }
 });
 
 test('checks are manual, coalesce, retry errors, and expire without sending local state', async () => {

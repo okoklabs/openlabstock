@@ -23,7 +23,7 @@ import { executeQuantityRegistration, executeWarehouseQuantityRegistration } fro
 import { createStockCorrection, executeQuantityCorrection, parseStockCorrection } from './packages/core/src/application/inventory/stock-correction.mjs';
 import { monthlyActivity, recentlyUsedMaterialIds } from './packages/core/src/domain/inventory/activity.mjs';
 import { addQuantity, planQuantityMovement } from './packages/core/src/domain/inventory/quantity.mjs';
-import { needsStockAlert } from './packages/core/src/domain/inventory/stock-alert.mjs';
+import { stockAlertSummary } from './packages/core/src/domain/inventory/stock-alert.mjs';
 import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
 import {
   addUnitQuantity, assertPositionBalance, assertUnitCapacity, balanceIdentity, inventoryAnomaliesForStore,
@@ -1240,19 +1240,7 @@ function formatBootstrap(store, user, observedAtMs, history) {
   const transactionTotal = history
     ? (allRecords ? history.transactions.length : history.transactions.filter(visible).length)
     : transactions.length;
-  const lowStockMaterials = materials.filter(needsStockAlert);
-  const outOfStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity <= 0);
-  const positiveLowStockMaterials = lowStockMaterials.filter((material) => material.availableQuantity > 0);
-  const dashboardStockMaterials = [
-    ...(alertPreferences.showOutOfStock ? outOfStockMaterials : []),
-    ...(alertPreferences.showLowStock ? positiveLowStockMaterials : []),
-  ];
-  const dashboardExpiryAlerts = alertPreferences.showExpiry ? expiryAlerts : [];
-  const warningMaterialIds = new Set([
-    ...dashboardStockMaterials.map((material) => material.id),
-    ...dashboardExpiryAlerts.map((alert) => alert.materialId),
-  ]);
-  const warningCount = warningMaterialIds.size;
+  const { lowStock, dashboard } = stockAlertSummary(materials, expiryAlerts, alertPreferences);
   return {
     version: appVersion,
     build: currentBuildInfo(),
@@ -1266,16 +1254,11 @@ function formatBootstrap(store, user, observedAtMs, history) {
     stats: {
       items: operationalMaterials.length,
       categories: new Set(operationalMaterials.map((material) => material.category)).size,
-      lowStock: lowStockMaterials.length,
-      warningCount,
+      lowStock,
+      warningCount: dashboard.total,
       expiry: expiryAlerts.length,
-      normalStock: operationalMaterials.length - lowStockMaterials.length,
-      dashboard: {
-        outOfStock: alertPreferences.showOutOfStock ? outOfStockMaterials.length : 0,
-        lowStock: alertPreferences.showLowStock ? positiveLowStockMaterials.length : 0,
-        expiry: dashboardExpiryAlerts.length,
-        total: warningMaterialIds.size,
-      },
+      normalStock: operationalMaterials.length - lowStock,
+      dashboard,
       ...monthlyStats,
     },
     trend,

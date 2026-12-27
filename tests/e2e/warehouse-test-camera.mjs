@@ -24,6 +24,10 @@ export async function installTestCamera(page) {
       camera.tracks.push(...stream.getTracks());
       const ctx = camera.canvas.getContext('2d');
       const track = stream.getVideoTracks()[0];
+      if (camera.facingMode) {
+        const settings = track.getSettings();
+        track.getSettings = () => ({ ...settings, facingMode: camera.facingMode });
+      }
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, width, height);
       const frames = setInterval(() => {
@@ -35,7 +39,7 @@ export async function installTestCamera(page) {
     } });
   });
   return {
-    setSize: (width, height) => page.evaluate((size) => { Object.assign(window.warehouseTestCamera, size); }, { width, height }),
+    setSize: (width, height, facingMode) => page.evaluate((size) => { Object.assign(window.warehouseTestCamera, size); }, { width, height, facingMode }),
     lastTrack: () => page.evaluate(() => window.warehouseTestCamera.tracks.at(-1)?.readyState),
     show: async (value) => page.evaluate((url) => window.warehouseTestCamera.show(url), await QRCode.toDataURL(value, { width: 480 })),
   };

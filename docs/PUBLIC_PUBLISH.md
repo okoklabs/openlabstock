@@ -88,4 +88,4 @@ corepack pnpm run release:tag
 corepack pnpm run release:tag -- --push --yes
 ```
 
-该命令只给公开 `main` 的精确提交创建规范标签。`.github/workflows/release.yml` 确认标签属于 `main`，在 Linux 构建生产归档，再将同一份归档交给 Windows 打包和验收。公开预览 Release 上传生产归档及 manifest、Windows x64 便携 EXE、兼容 ZIP、安装器 EXE 及各自的 SHA-256。兼容 ZIP 只包含同一个便携 EXE。便携版与安装版使用同一份已验收的内部程序包。工作流还会独立运行便携 EXE，检查首次设置、重复启动、库存保留、退出清理与端口冲突。Windows 工作流会在临时用户目录实际安装、启动、升级、卸载和复装，验证库存与备份保留。两个 EXE 均未签名，Release 说明提示 SmartScreen 警告。需要预验收时，可手动运行发布工作流生成候选产物。手动运行只生成工作流产物。生产服务器更新继续使用 manifest、SHA-256、一致性数据库备份和失败回滚流程。
+该命令只给公开 `main` 的精确提交创建规范标签。`.github/workflows/release.yml` 确认标签属于 `main`，在 Linux 构建生产归档，再将同一份归档交给 Windows 打包和验收。公开预览 Release 上传 6 个文件，包括生产归档及 manifest、Windows x64 便携 EXE 和安装器 EXE，以及两个 EXE 各自的 SHA-256 文件。便携版与安装版共用同一份已验收的内部 ZIP，仅在构建任务间传递。工作流还会独立运行便携 EXE，检查首次设置、重复启动、库存保留、退出清理与端口冲突。Windows 工作流会在临时用户目录实际安装、启动、升级、卸载和复装，验证库存与备份保留。两个 EXE 均未签名，Release 说明提示 SmartScreen 警告。需要预验收时，可手动运行发布工作流生成候选产物。手动运行只生成工作流产物。生产服务器更新继续使用 manifest、SHA-256、一致性数据库备份和失败回滚流程。

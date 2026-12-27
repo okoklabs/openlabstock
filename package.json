@@ -1,6 +1,6 @@
 {
   "name": "openlabstock",
-  "version": "2026.12.27-r7",
+  "version": "2026.12.27-r8",
   "description": "Self-hosted laboratory consumables inventory, stocktake, and audit system",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -49,7 +49,7 @@
     "check:docs": "node scripts/check-docs.mjs",
     "check:public": "node scripts/check-public-boundary.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
-    "check": "astro check",
+    "check": "tsc --noEmit --allowJs --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --lib es2023,dom,dom.iterable src/scripts/app.ts && astro check",
     "verify:dev": "node scripts/verify-dev.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
     "verify:auto": "node scripts/verify-auto.mjs",
@@ -61,7 +61,7 @@
     "test": "node --test --test-concurrency=2 tests/*.test.mjs packages/core/tests/*.test.mjs packages/contracts/tests/*.test.mjs",
     "test:e2e": "playwright test",
     "test:e2e:standalone": "astro build && playwright test",
-    "verify:quick": "node scripts/check-naming.mjs && node scripts/check-public-boundary.mjs && astro check && node --test tests/*.test.mjs packages/core/tests/*.test.mjs packages/contracts/tests/*.test.mjs",
+    "verify:quick": "node scripts/check-naming.mjs && node scripts/check-public-boundary.mjs && node --run check && node --test tests/*.test.mjs packages/core/tests/*.test.mjs packages/contracts/tests/*.test.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

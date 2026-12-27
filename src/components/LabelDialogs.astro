@@ -1,0 +1,149 @@
+---
+import { ImageDown, Info, Printer, QrCode, ScanLine, Search } from 'lucide-react';
+import WorkbenchDialog from './WorkbenchDialog.astro';
+import LabelTemplate from './LabelTemplate.astro';
+---
+<WorkbenchDialog name="material-qr" class="qr-modal" title="耗材标签输出" subtitle="预览、下载与打印使用同一版式，可选择预设或自定义尺寸">
+  <div class="team-qr-instructions" data-team-only>
+    <ScanLine size={20} aria-hidden="true" />
+    <div>
+      <strong>打印后用微信扫一扫</strong>
+      <p>用组内账号登录，打开标签对应的耗材或库存明细。</p>
+    </div>
+  </div>
+  <div class="qr-label-preview-shell">
+    <div class="qr-label-preview" data-material-label-preview data-label-size="86x54">
+      <img data-material-label-preview-image alt="耗材标签预览" hidden />
+      <span data-material-label-preview-loading>正在生成标签预览</span>
+    </div>
+  </div>
+  <LabelTemplate mode="single" />
+  <div class="qr-output-options">
+    <div class="field">
+      <label for="material-label-size">标签尺寸</label>
+      <select id="material-label-size" data-material-label-size>
+        <option value="40x25">40 × 25 mm（小标签）</option>
+        <option value="50x30">50 × 30 mm</option>
+        <option value="70x40">70 × 40 mm</option>
+        <option value="86x54" selected>86 × 54 mm</option>
+        <option value="custom">自定义尺寸</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="material-print-layout">打印排版</label>
+      <select id="material-print-layout" data-material-print-layout>
+        <option value="single">标签机 / 单张标签纸</option>
+        <option value="a4">A4 自动排版（多标签）</option>
+      </select>
+    </div>
+    <div class="qr-custom-size" data-custom-label-size hidden>
+      <div class="field">
+        <label for="custom-label-width">宽度（mm）</label>
+        <input id="custom-label-width" type="number" min="35" max="120" step="0.5" value="50" inputmode="decimal" data-custom-label-width />
+      </div>
+      <div class="field">
+        <label for="custom-label-height">高度（mm）</label>
+        <input id="custom-label-height" type="number" min="22" max="80" step="0.5" value="30" inputmode="decimal" data-custom-label-height />
+      </div>
+    </div>
+    <div class="qr-sheet-options" data-material-sheet-options hidden>
+      <div class="field">
+        <label for="material-print-copies">打印份数</label>
+        <input id="material-print-copies" type="number" min="1" max="100" step="1" value="8" inputmode="numeric" data-material-print-copies />
+      </div>
+      <label class="label-cut-option">
+        <input type="checkbox" checked data-material-cut-lines />
+        显示裁切辅助线
+      </label>
+      <p class="qr-sheet-status" role="status" data-material-sheet-status>
+      </p>
+    </div>
+    <p class="qr-output-note" role="status" data-material-label-status>内容会按标签尺寸自动缩放。打印时选择“实际大小”或 100%，并关闭页眉和页脚。</p>
+  </div>
+  <div class="qr-guidance">
+    <Info size={17} />
+    <span data-standalone-only>完整标签不包含会变化的库存数量。二维码只选择耗材，数量、来源或去向仍由登录成员确认后写入流水；A4 模式会重复排版当前耗材，更小标签可下载纯二维码。</span>
+    <span data-team-only>A4 会重复排版当前耗材。标签空间有限时，可只下载二维码。</span>
+  </div>
+  <div slot="actions" class="modal-footer qr-output-actions">
+    <button class="button" type="button" data-download-material-qr>
+      <QrCode size={16} />
+      下载二维码
+    </button>
+    <button class="button tonal" type="button" data-download-material-label>
+      <ImageDown size={16} />
+      下载标签
+    </button>
+    <button class="button primary" type="button" data-print-material-qr>
+      <Printer size={16} />
+      打印标签
+    </button>
+  </div>
+</WorkbenchDialog>
+
+<WorkbenchDialog name="batch-labels" titleId="batch-label-title" class="batch-label-modal" title="A4 批量打印标签" subtitle="选择多个不同耗材，按选择顺序自动混排和分页">
+  <div class="batch-label-toolbar">
+    <div class="search">
+      <Search size={16} />
+      <label class="sr-only" for="batch-label-search">搜索耗材</label>
+      <input id="batch-label-search" placeholder="搜索名称、分类或规格" autocomplete="off" data-batch-label-search />
+    </div>
+    <button class="button tonal" type="button" data-batch-select-visible>
+      全选当前结果
+    </button>
+    <button class="button" type="button" data-batch-clear-labels>
+      清空
+    </button>
+  </div>
+  <p class="batch-label-summary">
+    <span data-batch-label-visible-count>0 种可选耗材</span>
+    <strong data-batch-label-selected-count>已选 0 种</strong>
+  </p>
+  <div class="batch-label-list" role="group" aria-label="选择要打印的耗材" data-batch-label-list>
+  </div>
+  <LabelTemplate mode="batch" />
+  <div class="batch-label-options">
+    <div class="field">
+      <label for="batch-label-size">标签尺寸</label>
+      <select id="batch-label-size" data-batch-label-size>
+        <option value="40x25">40 × 25 mm（小标签）</option>
+        <option value="50x30" selected>50 × 30 mm</option>
+        <option value="70x40">70 × 40 mm</option>
+        <option value="86x54">86 × 54 mm</option>
+        <option value="custom">自定义尺寸</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="batch-label-copies">每种打印份数</label>
+      <input id="batch-label-copies" type="number" min="1" max="10" step="1" value="1" inputmode="numeric" data-batch-label-copies />
+    </div>
+    <div class="qr-custom-size" data-batch-custom-label-size hidden>
+      <div class="field">
+        <label for="batch-label-width">宽度（mm）</label>
+        <input id="batch-label-width" type="number" min="35" max="120" step="0.5" value="50" inputmode="decimal" data-batch-label-width />
+      </div>
+      <div class="field">
+        <label for="batch-label-height">高度（mm）</label>
+        <input id="batch-label-height" type="number" min="22" max="80" step="0.5" value="30" inputmode="decimal" data-batch-label-height />
+      </div>
+    </div>
+    <label class="label-cut-option">
+      <input type="checkbox" checked data-batch-cut-lines />
+      显示裁切辅助线
+    </label>
+    <p class="qr-sheet-status" role="status" data-batch-label-status>请选择至少一种耗材。</p>
+  </div>
+  <div class="qr-guidance">
+    <Info size={17} />
+    <span>标签不写入会变化的库存数量。打印时选择“实际大小”或 100%，关闭页眉页脚；一批最多生成 100 张标签。</span>
+  </div>
+  <div slot="actions" class="modal-footer">
+    <button class="button" type="button" data-close-modal>
+      取消
+    </button>
+    <button class="button primary" type="button" data-print-batch-labels disabled>
+      <Printer size={16} />
+      <span data-print-batch-labels-text>打印所选标签</span>
+    </button>
+  </div>
+</WorkbenchDialog>
