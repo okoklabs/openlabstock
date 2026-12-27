@@ -1,0 +1,80 @@
+.modal.qr-modal .qr-label-preview {
+  width: min(100%, var(--label-preview-natural-width, 540px), 45dvh);
+}
+
+.stock-alert-actions, .label-template fieldset {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.stock-alert-actions {
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.stock-unread {
+  display: inline-block;
+  margin-inline-start: 8px;
+  color: var(--primary);
+  font-size: 12px;
+  font-style: normal;
+}
+
+.notification-item { overflow-wrap: anywhere; }
+.notification-item:has(.stock-unread) strong { display: inline; }
+.stock-alert-quantity {
+  display: grid;
+  justify-items: end;
+  color: var(--danger);
+  font-size: 14px;
+  max-width: 12ch;
+}
+
+.stock-alert-quantity .text-button { min-height: 36px; padding: 4px 0; }
+.label-template {
+  display: grid;
+  grid-template-columns: minmax(160px, 2fr) minmax(0, 3fr);
+  gap: 8px 16px;
+  align-items: center;
+  margin-block: 16px;
+}
+
+.label-template .field-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.label-template fieldset {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.label-template fieldset label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.label-template input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+@media (max-width: 560px) {
+  .label-template { grid-template-columns: 1fr; }
+  .stock-alert-quantity .text-button { min-height: 44px; }
+}

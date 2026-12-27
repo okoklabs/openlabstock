@@ -102,16 +102,45 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await page.locator('[data-login-form] button[type="submit"]').click();
     await expect(page.locator('[data-login-error]')).toContainText('账号或密码不正确');
     const recovery = page.getByText('忘记密码？', { exact: true });
+    const help = page.getByRole('dialog', { name: '忘记密码' });
+    const submit = page.locator('[data-login-form] [type="submit"]');
+    const entry = page.locator('[data-login-warehouse] a');
+    const positions = async () => [await submit.boundingBox(), await entry.boundingBox()];
+    const beforeHelp = await positions();
     await recovery.press('Enter');
-    await expect(recovery).toBeFocused();
+    await expect(help).toBeVisible();
+    expect(await positions()).toEqual(beforeHelp);
     await expect(page.locator('[data-local-password-recovery]')).toContainText('通知区的 OpenLabStock 图标，选择「重置本机管理员密码」');
     await expect(page.locator('[data-local-password-recovery]')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
     if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
       await page.screenshot({ path: testInfo.outputPath('password-recovery-help.png'), fullPage: true });
     }
-    await recovery.press('Enter');
+    await page.keyboard.press('Escape');
     await expect(page.locator('[data-local-password-recovery]')).toBeHidden();
+    await expect(recovery).toBeFocused();
+    await expect(page.locator('#login-password')).toHaveValue('invalid-fixture-password');
+    if (testInfo.project.name === 'desktop') {
+      const original = page.viewportSize();
+      await page.setViewportSize({ width: 1024, height: 576 });
+      await expect(entry).toBeInViewport({ ratio: 1 });
+      await recovery.click();
+      await expect(help).toBeInViewport({ ratio: 1 });
+      await help.getByRole('button', { name: '关闭' }).click();
+      await page.setViewportSize({ width: 900, height: 320 });
+      await recovery.click();
+      await expect(help).toBeInViewport({ ratio: 1 });
+      const lastLine = help.getByText('库存、流水和成员资料会保留，不必重装。');
+      await lastLine.scrollIntoViewIfNeeded();
+      await expect(lastLine).toBeInViewport();
+      const back = help.getByRole('button', { name: '返回登录' });
+      await expect(back).toBeInViewport({ ratio: 1 });
+      await back.click();
+      await expect(help).toBeHidden();
+      await page.evaluate(() => document.body.scrollTop = document.body.scrollHeight);
+      await expect(entry).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize(original);
+    }
     await page.locator('#login-password').fill(oldPassword);
     await page.locator('[data-login-form] button[type="submit"]').click();
     await expect(page.locator('body')).toHaveClass(/auth-ready/);
@@ -319,6 +348,26 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     const confirm = modal.locator('[data-confirm-import]');
     const preview = modal.locator('[data-import-review]');
     const xlsx = await import('xlsx');
+    const downloaded = page.waitForEvent('download');
+    await modal.locator('[data-download-template]').click();
+    const template = await downloaded;
+    expect(template.suggestedFilename()).toMatch(/导入模板\.xlsx$/);
+    const blank = xlsx.read(await readFile(await template.path()));
+    expect(blank.SheetNames).toEqual(['可导入库存', '填写说明']);
+    const source = blank.Sheets['可导入库存'];
+    expect(xlsx.utils.sheet_to_json(source, { header: 1 })).toEqual([[
+      '耗材名称（必填）', '当前库存（必填）', '单位（选填）', '规格/型号（选填）', '分类（选填）', '安全库存（选填）',
+    ]]);
+    expect(xlsx.utils.sheet_to_csv(blank.Sheets['填写说明'])).toContain('100 只/盒');
+    xlsx.utils.sheet_add_aoa(source, [['测试耗材', 0], [], ['盒装手套', 12, '盒', 'M']], { origin: 'A2' });
+    await modal.locator('[data-import-file]').setInputFiles({
+      name: '已填.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: xlsx.write(blank, { type: 'buffer', bookType: 'xlsx' }),
+    });
+    await expect(confirm).toHaveText('确认导入 2 行');
+    await expect(preview).toContainText('0 件');
+    await expect(preview).toContainText('第 4 行');
+    expect((await readBootstrap(page)).materials).toHaveLength(0);
     const book = xlsx.utils.book_new();
     xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([['忽略此页']]), '汇总');
     xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([
@@ -366,6 +415,16 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     await expect(modal).toBeHidden();
     const balance = async () => (await readBootstrap(page)).materials.find(m => m.id === item.id);
     await expect.poll(balance).toMatchObject({ quantity: 8, safetyStock: 3, spec: 'M', unit: '盒' });
+    await page.locator('[data-view-target=transactions]:visible').first().click();
+    const toolbar = page.locator('[data-view=transactions] .view-toolbar');
+    await toolbar.screenshot({ path: testInfo.outputPath('activity.png'), animations: 'disabled' });
+    const controls = await toolbar.locator('.record-scope, #record-search, .m3-select-trigger:visible').evaluateAll(nodes =>
+      nodes.map(node => { const box = node.getBoundingClientRect(); return [box.height, box.top + box.height / 2]; }));
+    expect(controls.length).toBeGreaterThanOrEqual(4);
+    for (const [height, center] of controls) {
+      expect(height).toBeCloseTo(44, 1);
+      if (testInfo.project.name === 'desktop') expect(center).toBeCloseTo(controls[0][1], 1);
+    }
     await page.locator('[data-view-target=dashboard]:visible').first().click();
     const quick = page.locator('[data-recent-item]').first();
     await expect(quick).toContainText('丁腈手套');
@@ -378,10 +437,16 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     await expect(page.locator('#material-quantity')).toHaveValue('');
     await quick.click();
     await expect(page.locator('#material-note')).toBeHidden();
+    await expect(page.locator('[data-transaction-type="out"]')).toBeVisible();
+    await expect(page.locator('[data-open-scanner-from-transaction]')).toBeVisible();
+    await expect(page.getByRole('button', { name: '数量减一' })).toBeDisabled();
+    await page.getByRole('button', { name: '数量加一' }).click({ clickCount: 2 });
+    await expect(page.locator('#material-quantity')).toHaveValue('3');
+    await expect(page.locator('[data-out-balance]')).toContainText('还剩 5 盒');
     await page.locator('[data-fast-more]').click();
     await expect(page.locator('#material-note')).toBeVisible();
     await page.locator('[data-fast-more]').click();
-    await page.locator('[data-pick-amount="5"]').click();
+    await page.locator('#material-quantity').fill('5');
     await expect(page.locator('[data-out-balance]')).toContainText('还剩 3 盒');
     expect((await balance()).quantity).toBe(8);
     await page.locator('[data-modal="transaction"]').screenshot({ path: testInfo.outputPath('daily-out.png') });
@@ -420,7 +485,7 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
   } finally { await app.stop(); }
 });
 
-test('空账本首次入库后可添加成员、打印标签，成员扫码确认前库存不变', { tag: '@flow-first-ledger' }, async ({ page, browser }) => {
+test('空账本首次入库后可添加成员、打印标签，成员扫码确认前库存不变', { tag: '@flow-first-ledger' }, async ({ page, browser }, testInfo) => {
   const password = 'local-first-stock';
   const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
     INITIAL_ADMIN_PASSWORD: password });
@@ -445,6 +510,9 @@ test('空账本首次入库后可添加成员、打印标签，成员扫码确�
     await expect(page.locator('[data-first-summary]')).toContainText('12 盒');
     expect((await readBootstrap(page)).materials[0].category).toBe('容器');
     await page.locator('[data-first-member]').click();
+    const memberDialog = page.locator('[data-modal="member"]');
+    await expect(memberDialog.locator('button[type=submit]')).toBeInViewport();
+    await memberDialog.locator('.modal').screenshot({ path: testInfo.outputPath('member.png'), animations: 'disabled' });
     await page.locator('#member-name').fill('测试成员');
     await page.locator('#member-username').fill('first-member');
     await page.locator('#member-password').fill(password);
@@ -586,11 +654,11 @@ test('单机首次入库只需三项，预览不写入，丢失回执重试只�
     await expect(form.locator('input:visible')).toHaveCount(3);
     await expect(unit).toHaveValue('');
     await form.getByLabel('耗材名称').fill('丁腈手套');
-    await form.getByLabel('数量').fill('0');
+    await form.getByRole('spinbutton', { name: '数量' }).fill('0');
     await form.locator('[data-pick-unit="盒"]').click();
     await save.click();
     await expect(form.locator('#material-quantity')).toBeFocused();
-    await form.getByLabel('数量').fill('10');
+    await form.getByRole('spinbutton', { name: '数量' }).fill('10');
     await unit.fill('双');
     const preview = form.locator('[data-first-preview]');
     await expect(preview).toContainText('10 双');
@@ -1167,7 +1235,24 @@ test('补货预警按安全库存比例排序并区分临界值', async ({ page 
     await page.locator('.low-stock-panel').screenshot({ path: testInfo.outputPath('stock-panel.png'), animations: 'disabled' });
     await page.locator('[data-open-notifications]').click();
     await expect(page.locator('[data-notification-list]')).toBeVisible();
+    await page.locator('.stock-alerts-modal').screenshot({ path: testInfo.outputPath('notification.png'), animations: 'disabled' });
     await page.locator('[data-notification-list]').screenshot({ path: testInfo.outputPath('stock-alerts.png'), animations: 'disabled' });
+    const status = page.locator('[data-stock-unread]');
+    await expect(status).toContainText('条未读');
+    await page.locator('[data-stock-read]').click();
+    await expect(status).toContainText('全部已读');
+    await page.reload();
+    await page.locator('[data-open-notifications]').click();
+    await expect(status).toContainText('全部已读');
+    const item = (await readBootstrap(page)).materials.find(m => m.name === '试剂乙');
+    expect((await post('/api/transactions', { type: 'out', materialId: item.id, quantity: 0.1, counterparty: '测试' })).status()).toBe(201);
+    await page.reload();
+    await page.locator('[data-open-notifications]').click();
+    await expect(status).toContainText('1 条未读');
+    await page.locator('[data-alert-restock="' + item.id + '"]').click();
+    await expect(page.locator('#material-name')).toHaveValue(item.name);
+    await expect(page.locator('[data-transaction-type="in"]')).toHaveAttribute('aria-pressed', 'true');
+    expect((await readBootstrap(page)).materials.find(m => m.id === item.id).availableQuantity).toBe(0.1);
   } finally {
     await app.stop();
   }
@@ -1235,11 +1320,27 @@ test('耗材标签预览、下载和单张打印一致，批量打印按所选�
   });
   const nav = testInfo.project.name.startsWith('mobile') ? '.mobile-nav' : '.sidebar';
   await page.locator(nav + ' [data-view-target="inventory"]').click();
-  await page.locator('[data-inventory-body] [data-material-info]:visible').first().click();
+  const first = page.locator('[data-inventory-body] [data-material-info]:visible').first();
+  const id = await first.getAttribute('data-material-info');
+  await first.click();
   await page.locator('[data-material-info-qr]').click();
   const modal = page.locator('[data-modal="material-qr"]');
   const image = modal.locator('[data-material-label-preview-image]');
   await expect(image).toBeVisible();
+  const select = modal.locator('[data-template-select]');
+  const full = await image.getAttribute('src');
+  const template = modal.locator('[data-label-template]');
+  await template.locator('.m3-select-trigger').click();
+  await template.getByRole('option', { name: '精简' }).click();
+  await expect(select).toHaveValue('compact');
+  await expect.poll(async () => await image.getAttribute('src') !== full).toBe(true);
+  await template.locator('.m3-select-trigger').click();
+  await template.getByRole('option', { name: '自定义内容' }).click();
+  await expect.poll(async () => await image.getAttribute('src') === full).toBe(true);
+  await modal.locator('[data-label-field="identifier"]').uncheck();
+  await expect.poll(async () => await image.getAttribute('src') !== full).toBe(true);
+  await expect(modal.locator('[data-print-material-qr]')).toBeInViewport();
+  await modal.locator('.modal').screenshot({ path: testInfo.outputPath('template.png'), animations: 'disabled' });
   const preview = await image.getAttribute('src');
   expect(preview).toMatch(/^data:image\/png;base64,/);
   const download = page.waitForEvent('download');
@@ -1255,14 +1356,18 @@ test('耗材标签预览、下载和单张打印一致，批量打印按所选�
 
   await page.locator('[data-inventory-more]').click();
   await page.locator('[data-inventory-action="batch"]').click();
-  const choices = page.locator('[data-batch-label-material]');
-  await choices.nth(0).check();
-  await choices.nth(1).check();
+  const batch = page.locator('[data-label-template="batch"]');
+  await expect(batch.locator('[data-template-select]')).toHaveValue('custom');
+  await expect(batch.locator('[data-label-field="identifier"]')).not.toBeChecked();
+  await page.locator('[data-batch-label-size]').selectOption('86x54', { force: true });
+  await page.locator('[data-batch-label-material="' + id + '"]').check();
+  await page.locator('[data-batch-label-material]:not(:checked)').first().check();
   await page.locator('[data-batch-label-copies]').fill('2');
   await page.locator('[data-print-batch-labels]').click();
   await expect(root).toHaveAttribute('data-printed', 'a4');
   const labels = await root.locator('img').evaluateAll(images => images.map(image => image.src));
   expect(labels).toHaveLength(4);
+  expect(labels[0] === preview).toBe(true);
   expect(labels[0]).toBe(labels[1]);
   expect(labels[2]).toBe(labels[3]);
   expect(labels[0]).not.toBe(labels[2]);
@@ -1318,13 +1423,15 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   await recovery.click();
   await expect(page.getByText('忘记成员密码，请联系实验室管理员重置。')).toBeVisible();
   await expect(page.locator('[data-local-password-recovery]')).toBeHidden();
-  await recovery.click();
+  await page.getByRole('button', { name: '返回登录' }).click();
+  await expect(recovery).toBeFocused();
   await page.locator('#login-username').fill('student');
   await page.locator('#login-password').fill('demo123');
   await page.locator('[data-login-form] button[type="submit"]').click();
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   await expect(page.getByRole('heading', { name: '库存总览' })).toBeVisible();
   await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', false);
+  await expect(page.locator('.sidebar nav [data-open-settings] + [data-open-warehouse]')).toHaveCount(1);
   await expect(page.locator('[data-open-warehouse-sync]')).toHaveJSProperty('hidden', true);
   const dashboard = page.locator('[data-view="dashboard"]');
   const normalRegistration = page.locator('[data-modal="transaction"]');
@@ -2304,6 +2411,11 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   await expect(page.locator('#device-dialog')).not.toContainText(memberCard);
   await page.locator('#test-camera').click();
   await expect(page.locator('#camera-preview')).toBeVisible();
+  const mirror = page.locator('#camera-mirror');
+  const previous = await mirror.getAttribute('aria-pressed');
+  await mirror.click();
+  await expect(mirror).toHaveAttribute('aria-pressed', previous === 'true' ? 'false' : 'true');
+  await expect(page.locator('#camera-video')).toHaveCSS('transform', previous === 'true' ? 'none' : 'matrix(-1, 0, 0, 1, 0, 0)');
   await show(`https://old.example.test/?material=${material.id}`);
   await expect(page.locator('#camera-status')).toContainText('已成功读取二维码');
   await page.locator('#device-done').click();
@@ -3251,6 +3363,18 @@ test('系统设置在保存实验室信息和切换标签后只显示当前面�
   await expectVisibleSettingsPanel(dialog, 'lab');
   expect((await readBootstrap(page)).settings.labName).toBe(labName);
 
+  await selectSettingsCategory(dialog, 'groups');
+  const groups = dialog.locator('[data-organization-settings-tab="groups"]');
+  await expect(page.locator('[data-toast]')).not.toHaveClass(/show/);
+  const tags = dialog.locator('[data-organization-settings-tab="tags"]');
+  await groups.press('ArrowRight');
+  await expect(tags).toBeFocused();
+  await expect(tags).toHaveAttribute('aria-selected', 'true');
+  await expect(dialog.locator('[data-organization-settings-panel="groups"]')).toBeHidden();
+  await page.keyboard.press('Home');
+  await expect(groups).toBeFocused();
+  await expect(dialog.locator('[data-organization-settings-panel="groups"]')).toBeVisible();
+  await dialog.locator('.modal').screenshot({ path: testInfo.outputPath('settings.png'), animations: 'disabled' });
   await selectSettingsCategory(dialog, 'alerts');
   await expectVisibleSettingsPanel(dialog, 'alerts');
   await expect(dialog.locator('[data-alert-settings-form]')).toBeVisible();
@@ -3298,11 +3422,16 @@ test('网页成员自己查看、保存、打印、作废和换发固定个人�
     await expect(page.locator('#handoff-terminal')).toBeHidden();
     const canvas = page.locator('#badge-qr');
     const show = async () => {
-      await page.locator('#view-badge').click();
       await expect(canvas).toBeVisible();
+      await expect(page.locator('#view-badge')).toBeHidden();
+      expect((await canvas.boundingBox()).width).toBeGreaterThan(240);
       return canvas.evaluate(node => node.toDataURL());
     };
     const original = await show();
+    await page.screenshot({ path: testInfo.outputPath('my-code.png'), animations: 'disabled' });
+    await page.locator('#revoke-badge').click();
+    await page.keyboard.press('Escape');
+    expect(await show()).toBe(original);
     await page.reload();
     expect(await show()).toBe(original);
     const download = page.waitForEvent('download');
@@ -3339,25 +3468,22 @@ test('普通成员打开系统设置时只显示个人账号面板', { tag: '@fl
   await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', false);
   await expect(page.locator('[data-open-warehouse-sync]')).toHaveJSProperty('hidden', true);
   await expect(page.locator('[data-manage-warehouse-badges]')).toHaveJSProperty('hidden', true);
+  const firstBadge = page.waitForResponse('**/api/warehouse/badge');
   await dialog.getByRole('link', { name: '查看我的个人码' }).click();
   await expect(page.getByRole('heading', { name: '我的仓库个人码' })).toBeVisible();
   await expect(page.getByRole('searchbox', { name: '查找成员' })).toBeHidden();
   await expect(page.getByLabel('读取卡号')).toBeHidden();
-  const viewBadge = page.getByRole('button', { name: '查看个人码' });
   const qr = page.getByRole('img', { name: '成员个人二维码' });
-  const getCode = async () => {
-    const reply = page.waitForResponse('**/api/warehouse/badge');
-    await viewBadge.click();
-    await expect(qr).toBeVisible();
-    return (await (await reply).json()).code;
-  };
-  const firstCode = await getCode();
+  await expect(qr).toBeVisible();
+  const firstCode = (await (await firstBadge).json()).code;
   expect(firstCode).toMatch(/^OLS1[A-F0-9]{32}$/);
   const png = page.getByRole('button', { name: '保存 PNG' });
-  await page.getByRole('button', { name: '隐藏个人码' }).click();
-  await expect(qr).toBeHidden();
-  await expect(png).toBeHidden();
-  expect(await getCode()).toBe(firstCode);
+  await expect(page.locator('#view-badge')).toBeHidden();
+  await expect(png).toBeVisible();
+  const again = page.waitForResponse('**/api/warehouse/badge');
+  await page.reload();
+  await expect(qr).toBeVisible();
+  expect((await (await again).json()).code).toBe(firstCode);
   const expectedImage = await qr.evaluate((canvas) => canvas.toDataURL('image/png').split(',')[1]);
   const waitDownload = page.waitForEvent('download');
   await png.click();
@@ -3684,6 +3810,8 @@ test('独立账本离线修改与重置密码，确认一致才会提交，成�
     const member = (await readBootstrap(page)).members.find(m => m.username === 'local-member');
     await page.goto(app.url + '/?view=members');
     await page.locator(`[data-member-action="${member.id}"]`).click();
+    await expect(page.locator('[data-member-info-form] [data-save-member-info]')).toBeVisible();
+    await expect(page.locator('.member-editor > .modal-footer [data-close-modal]')).toBeInViewport();
     await page.locator('#member-reset-password').fill(memberPassword);
     const reset = page.locator('#member-reset-password-confirm');
     await reset.fill(memberPassword + 'x');

@@ -1,0 +1,128 @@
+---
+import { Check, ClipboardList, Info, Package, Plus, Search } from 'lucide-react';
+import WorkbenchDialog from './WorkbenchDialog.astro';
+---
+<WorkbenchDialog name="inventory-detail" class="tracking-modal" title="库存明细" subtitle="状态、使用范围与库存单元">
+  <p class="empty-note" role="status" data-detail-loading>正在读取库存明细…</p>
+  <div data-detail-content hidden>
+    <div class="segmented tracking-tabs" role="tablist" aria-label="库存明细分类">
+      <button class="segment active" type="button" role="tab" aria-selected="true" id="tracking-tab-units" aria-controls="tracking-panel-units" data-tracking-tab="units"><Package size={15} />库存明细</button>
+      <button class="segment" type="button" role="tab" aria-selected="false" id="tracking-tab-statuses" aria-controls="tracking-panel-statuses" data-tracking-tab="statuses"><Info size={15} /><span data-tracking-status-label>库存状态</span></button>
+      <button class="segment" type="button" role="tab" aria-selected="false" id="tracking-tab-events" aria-controls="tracking-panel-events" data-tracking-tab="events"><ClipboardList size={15} />操作记录</button>
+    </div>
+    <div role="tabpanel" id="tracking-panel-units" aria-labelledby="tracking-tab-units" data-tracking-panel="units">
+      <div class="tracking-summary">
+        <div><span>开放可用</span><strong data-tracking-shared>0</strong>
+        </div>
+        <div><span>成员自用</span><strong data-tracking-reserved>0</strong>
+        </div>
+        <div><span>不可用</span><strong data-tracking-unavailable>0</strong>
+        </div>
+        <div><span>库存总数</span><strong data-tracking-total>0</strong>
+        </div>
+      </div>
+      <div class="tracking-toolbar">
+        <div class="search"><Search size={16} />
+          <label class="sr-only" for="tracking-search">搜索库存单元</label>
+          <input id="tracking-search" placeholder="搜索盒号、完整编号、格位、状态或成员" data-tracking-search />
+        </div>
+        <button class="button primary" type="button" data-show-unit-create><Plus size={16} />新增库存单元</button>
+      </div>
+      <div class="tracking-unit-list" data-tracking-unit-list>
+        <p class="empty-note">正在读取库存明细</p>
+      </div>
+      <form class="tracking-create-form" data-unit-create-form hidden>
+        <div class="form-grid">
+          <div class="field">
+            <label for="unit-type">单元类型</label>
+            <select id="unit-type">
+            <option value="container">盒 / 容器</option>
+            <option value="lot">批次</option>
+            <option value="position">序列 / 单件</option></select>
+          </div>
+          <div class="field">
+            <label for="unit-label">盒号 / 批次 / 序列号</label>
+            <input id="unit-label" maxlength="80" required />
+          </div>
+          <div class="field">
+            <label for="unit-capacity">容量（0 表示不限）</label>
+            <input id="unit-capacity" type="number" min="0" step="any" inputmode="decimal" value="0" />
+          </div>
+          <div class="field">
+            <label for="unit-expiry-date">有效期（选填）</label>
+            <input id="unit-expiry-date" type="date" /><span class="field-hint">按批次记录；过期后禁止使用和出库，可登记处置。</span>
+          </div>
+          <div class="field">
+            <label for="unit-quantity">初始数量（未填写格位时）</label>
+            <input id="unit-quantity" type="number" min="0" step="any" inputmode="decimal" value="1" required />
+          </div>
+          <div class="field">
+            <label for="unit-status">初始状态</label>
+            <select id="unit-status" required></select>
+          </div>
+          <div class="field">
+            <label for="unit-access">使用范围</label>
+            <select id="unit-access">
+            <option value="shared">开放使用</option>
+            <option value="user">成员自用</option></select>
+          </div>
+          <div class="field" data-unit-owner-field hidden>
+            <label for="unit-owner">自用成员</label>
+            <select id="unit-owner"></select>
+          </div>
+          <div class="field full">
+            <label for="unit-position-codes">格位编号（选填，每行一个，每个格位数量为 1）</label>
+            <textarea id="unit-position-codes" maxlength="2000" placeholder="例如：1-1&#10;1-2&#10;2-1"></textarea>
+          </div>
+          <div class="field">
+            <label for="unit-counterparty">来源（供应商）</label>
+            <input id="unit-counterparty" maxlength="120" />
+          </div>
+          <div class="field">
+            <label for="unit-date">发生时间</label>
+            <input id="unit-date" type="datetime-local" />
+          </div>
+          <div class="field full">
+            <label for="unit-note">备注</label>
+            <textarea id="unit-note" maxlength="500"></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="button" type="button" data-hide-unit-create>取消</button>
+          <button class="button primary" type="submit"><Check size={15} />创建并入库</button>
+        </div>
+      </form>
+    </div>
+    <div role="tabpanel" id="tracking-panel-statuses" aria-labelledby="tracking-tab-statuses" data-tracking-panel="statuses" hidden>
+      <div class="tracking-status-list" data-tracking-status-list>
+      </div>
+      <form class="tracking-create-form" data-status-create-form>
+        <div class="form-grid">
+          <div class="field">
+            <label for="new-inventory-status">新状态名称</label>
+            <input id="new-inventory-status" maxlength="30" required />
+          </div>
+          <div class="field">
+            <label for="new-inventory-status-kind">状态语义</label>
+            <select id="new-inventory-status-kind">
+            <option value="usable">可用</option>
+            <option value="pending">暂不可用</option>
+            <option value="terminal">终止不可用</option></select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="button primary" type="submit"><Plus size={15} />添加状态</button>
+        </div>
+      </form>
+    </div>
+    <div role="tabpanel" id="tracking-panel-events" aria-labelledby="tracking-tab-events" data-tracking-panel="events" hidden>
+      <p class="field-hint" data-tracking-event-meta>打开后读取操作记录</p>
+      <div class="tracking-event-list" data-tracking-event-list>
+        <p class="empty-note">打开后读取操作记录</p>
+      </div>
+    </div>
+  </div>
+  <div slot="actions" class="modal-footer">
+    <button class="button primary" type="button" data-close-modal>关闭</button>
+  </div>
+</WorkbenchDialog>

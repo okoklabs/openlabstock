@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AUTO_VERIFICATION_RECEIPT, assertStableInputs, gitHead, readAutoVerificationReceipt, repositoryState } from './verification-state.mjs';
-import { selectVerificationGate } from './verification-gates.mjs';
+import { AUTO_VERIFICATION_RECEIPT, assertStableInputs, gitHead, readAutoVerificationReceipt, repositoryState, verificationState } from './verification-state.mjs';
+import { initialBaseline, selectVerificationGate } from './verification-gates.mjs';
 import { runPackageScript } from './package-manager.mjs';
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -13,18 +12,6 @@ const force = argv.includes('--force');
 const refreshAudit = argv.includes('--refresh-audit');
 const requireFull = refreshAudit || argv.includes('--full');
 
-function gitList(args) {
-  try { return execFileSync('git', [...args, '-z'], { cwd: rootDir, encoding: 'utf8' }).split('\0').filter(Boolean); } catch { return []; }
-}
-function changedPaths(receipt, currentState) {
-  if (receipt?.entries) {
-    const paths = new Set([...Object.keys(receipt.entries), ...Object.keys(currentState.entries)]);
-    return [...paths].filter((entry) => receipt.entries[entry] !== currentState.entries[entry]).sort();
-  }
-  const paths = new Set([...gitList(['diff', '--name-only']), ...gitList(['diff', '--cached', '--name-only']), ...gitList(['ls-files', '--others', '--exclude-standard'])]);
-  if (receipt?.gitHead) for (const entry of gitList(['diff', '--name-only', `${receipt.gitHead}..HEAD`])) paths.add(entry);
-  return [...paths].map((entry) => entry.replaceAll('\\', '/')).sort();
-}
 function run(label, args) {
   const [script, ...scriptArgs] = args.slice(1);
   try {
@@ -37,13 +24,21 @@ function run(label, args) {
 
 const before = repositoryState(rootDir);
 const existing = readAutoVerificationReceipt(rootDir);
-if (!force && !requireFull && existing?.format === 1 && existing.fingerprint === before.fingerprint && existing.node === process.version) {
+const compatible = existing?.format === 1 && existing.node === process.version && existing.entries && existing.gitHead;
+const built = () => existsSync(path.join(rootDir,'dist')) && verificationState(rootDir).fingerprint;
+if (!force && !requireFull && compatible && existing.fingerprint === before.fingerprint
+    && (['check:docs','verify:quick'].includes(existing.gate)
+      || (existing.gate === 'verify:ui' && existing.build && existing.build === built()))) {
   console.log(`Automatic verification reused: ${existing.gate} (${existing.verifiedAt})`);
   console.log('No repository inputs changed, so no checks were repeated.');
   process.exit(0);
 }
-const paths = changedPaths(existing, before);
-const gate = selectVerificationGate({ paths, existingGitHead: existing?.gitHead ?? '', force, requireFull });
+const baseline = !existing && !force && !requireFull ? initialBaseline(rootDir) : null;
+const paths = compatible
+  ? [...new Set([...Object.keys(existing.entries), ...Object.keys(before.entries)])]
+      .filter(entry => existing.entries[entry] !== before.entries[entry]).sort()
+  : baseline?.paths ?? [];
+const gate = selectVerificationGate({ paths, existingGitHead: compatible || baseline?.head, force, requireFull });
 console.log(`Changed paths: ${paths.length || 'unknown'}`);
 console.log(`Selected gate: ${gate}`);
 if (requireFull) console.log('Full gate requested; reusable verification evidence will still be honored.');
@@ -53,5 +48,8 @@ run(gate, ['run', gate, ...verifyArgs]);
 if (paths.some((entry) => entry.endsWith('.md')) && !['check:docs', 'verify'].includes(gate)) run('check:docs', ['run', 'check:docs']);
 const after = repositoryState(rootDir);
 assertStableInputs(before, after, { allowBuild: gate === 'verify' || gate === 'verify:ui' });
-writeFileSync(path.join(rootDir, AUTO_VERIFICATION_RECEIPT), `${JSON.stringify({ format: 1, version: metadata.version, fingerprint: after.fingerprint, files: after.files.length, entries: after.entries, verifiedAt: new Date().toISOString(), node: process.version, gate, gitHead: gitHead(rootDir) }, null, 2)}\n`, 'utf8');
+const receipt = { format: 1, version: metadata.version, fingerprint: after.fingerprint, files: after.files.length,
+  entries: after.entries, verifiedAt: new Date().toISOString(), node: process.version, gate,
+  build: gate === 'verify:ui' ? built() : undefined, gitHead: gitHead(rootDir) };
+writeFileSync(path.join(rootDir, AUTO_VERIFICATION_RECEIPT), JSON.stringify(receipt, null, 2)+'\n', 'utf8');
 console.log(`Automatic verification receipt: ${AUTO_VERIFICATION_RECEIPT}`);

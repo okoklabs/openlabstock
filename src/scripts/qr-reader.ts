@@ -2,6 +2,43 @@ import type { BrowserQRCodeReader } from '@zxing/browser';
 
 let readerModule: Promise<typeof import('@zxing/browser')> | undefined;
 
+// Only flip the preview. Both decoders always read the untouched video frames.
+export function cameraPreview(video: HTMLVideoElement, toggle: HTMLButtonElement) {
+  const choices = new Map<string, boolean>();
+  function fit() {
+    if (!video.videoWidth || !video.videoHeight) return;
+    video.parentElement?.style.setProperty('--camera-ratio', String(video.videoWidth / video.videoHeight));
+  }
+  video.addEventListener('resize', fit);
+  function mirror(enabled: boolean) {
+    video.style.transform = enabled ? 'scaleX(-1)' : '';
+    toggle.setAttribute('aria-pressed', String(enabled));
+    toggle.textContent = enabled ? '镜像已开' : '镜像已关';
+  }
+  return {
+    start() {
+      fit();
+      const stream = video.srcObject as MediaStream | null;
+      const { facingMode, deviceId } = stream?.getVideoTracks()[0]?.getSettings() ?? {};
+      const key = deviceId || facingMode || 'default';
+      let enabled = choices.get(key) ?? (facingMode === 'user'
+        || (!facingMode && window.matchMedia('(pointer: fine)').matches));
+      mirror(enabled);
+      toggle.hidden = false;
+      toggle.onclick = () => {
+        enabled = !enabled;
+        choices.set(key, enabled);
+        mirror(enabled);
+      };
+    },
+    stop() {
+      toggle.hidden = true;
+      toggle.onclick = null;
+      video.style.transform = '';
+    },
+  };
+}
+
 // Both registration surfaces use the same on-demand, locally served decoder.
 export function loadZxing() {
   return readerModule ??= import('@zxing/browser').catch((error: unknown) => {

@@ -1,0 +1,26 @@
+---
+import { X } from 'lucide-react';
+import '../styles/workbench-dialog.css';
+interface Props {
+  name: string;
+  title: string;
+  subtitle?: string;
+  titleId?: string;
+  class?: string;
+}
+const { name, title, subtitle, titleId = name + '-title', class: variant } = Astro.props;
+---
+<div class="modal-backdrop" data-modal={name}>
+  <section class:list={['modal', 'workbench-dialog', variant]} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div class="modal-header">
+      <slot name="back" />
+      <div class="dialog-heading">
+        <h2 id={titleId} {...{ ['data-' + name + '-title']: '' }}>{title}</h2>
+        {subtitle && <p {...{ ['data-' + name + '-subtitle']: '' }}>{subtitle}</p>}
+      </div>
+      <button class="icon-button" type="button" data-close-modal title="关闭" aria-label="关闭"><X size={18} /></button>
+    </div>
+    {Astro.slots.has('layout') ? <slot name="layout" /> : <div class="modal-body"><slot /></div>}
+    <slot name="actions" />
+  </section>
+</div>

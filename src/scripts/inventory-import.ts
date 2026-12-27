@@ -4,8 +4,32 @@ import { reviewQuantityImport } from '../../packages/core/src/application/invent
 const headers = {
   name: ['耗材名称', '名称', 'name'], quantity: ['当前库存', '数量', '库存数量', 'quantity'],
   category: ['分类', 'category'], safetyStock: ['安全库存', 'safetystock'],
-  unit: ['单位', 'unit'], spec: ['规格', '规格型号', 'spec'],
+  unit: ['单位', 'unit'], spec: ['规格', '规格型号', '规格/型号', '规格、型号', 'spec'],
 };
+
+export function downloadImportTemplate(xlsx: typeof import('xlsx'), prefix: string) {
+  const book = xlsx.utils.book_new();
+  // Keep examples off the data sheet so an unedited template never adds stock.
+  const inventory = xlsx.utils.aoa_to_sheet([[
+    '耗材名称（必填）', '当前库存（必填）', '单位（选填）', '规格/型号（选填）', '分类（选填）', '安全库存（选填）',
+  ]]);
+  inventory['!cols'] = [34, 23, 18, 28, 22, 24].map(wch => ({ wch }));
+  const guide = xlsx.utils.aoa_to_sheet([
+    ['填写说明', '在「可导入库存」从第 2 行填写，每行一种耗材，最多 500 行。', '示例'],
+    ['耗材名称（必填）', '按名称匹配。不同规格请在名称中注明，避免重名。', '丁腈手套 M 号'],
+    ['当前库存（必填）', '填盘点后的总量，不填本次新增量。清零填 0，不能留空。', 12],
+    ['单位（选填）', '库存的计量单位。新耗材默认按件计。', '盒'],
+    ['规格/型号（选填）', '填写尺寸、容量或包装说明，不参与数量换算。', 'M 号，100 只/盒'],
+    ['分类（选填）', '同类耗材可填相同分类，新耗材默认为「未分类」。', '防护用品'],
+    ['安全库存（选填）', '库存提醒的参考数量，新耗材默认 0。', 3],
+    ['更新已有耗材', '选填项留空保留原值。整行空白会跳过，缺必填项会提示行号。'],
+    ['导入前核对', '只导入普通数量库存。请核对预览中的增减，再确认导入。'],
+  ]);
+  guide['!cols'] = [{ wch: 26 }, { wch: 84 }, { wch: 28 }];
+  xlsx.utils.book_append_sheet(book, inventory, '可导入库存');
+  xlsx.utils.book_append_sheet(book, guide, '填写说明');
+  xlsx.writeFile(book, prefix + '-导入模板.xlsx');
+}
 
 // A formatted but empty sheet can extend to row 1,048,576. Visit populated
 // cells only and keep their original row numbers for the preview.
@@ -29,7 +53,8 @@ function fields(grid: unknown[][], numbers?: number[]) {
   const nonempty = (v: unknown) => String(v ?? '').trim() !== '';
   const heading = grid.findIndex(row => row.some(nonempty));
   if (heading < 0) throw new Error('表格是空的。请从表头开始选择数据。');
-  const titles = grid[heading].map(value => String(value ?? '').trim().toLowerCase());
+  const titles = grid[heading].map(value => String(value ?? '').normalize('NFKC').trim()
+    .replace(/\((?:必填|选填)\)$/, '').trim().toLowerCase());
   const columns = Object.entries(headers).map(([field, names]) => {
     const indexes = titles.flatMap((title, i) => names.includes(title) ? [i] : []);
     if (indexes.length > 1) throw new Error(`有多个“${names[0]}”列，请只保留一列。`);
@@ -48,7 +73,6 @@ function fields(grid: unknown[][], numbers?: number[]) {
 type Options = {
   modal: HTMLElement;
   materials: () => Material[];
-  shared: () => boolean;
   loadXlsx: () => Promise<typeof import('xlsx')>;
   number: (n: number) => string;
   submit: (body: string, requestId: string) => Promise<{ imported: number; adjustments: number }>;
@@ -105,7 +129,7 @@ export function setupInventoryImport(options: Options) {
     const review = reviewQuantityImport(rows, options.materials());
     const body = document.createElement('tbody');
     if (!review.ok) {
-      const errors = 'errors' in review ? review.errors : null;
+      const errors = 'errors' in review && Array.isArray(review.errors) ? review.errors : null;
       message(errors ? `有 ${errors.length} 处需要修改。请改好后重新选择文件或粘贴。` : review.error, true);
       for (const issue of errors ?? []) {
         body.append(line(`第 ${issue.number} 行`, issue.name || '未填名称', issue.message));
@@ -128,8 +152,7 @@ export function setupInventoryImport(options: Options) {
       row.classList.toggle('import-reduction', delta < 0);
       body.append(row);
       const expected = existing ? { id: existing.id, quantity: existing.quantity, unit: existing.unit, updatedAt: existing.updatedAt } : null;
-      return { name, unit, quantity, category, spec, safetyStock,
-        ...(options.shared() ? {} : { expected, sheetRow: rows[index].sheetRow }) };
+      return { name, unit, quantity, category, spec, safetyStock, expected, sheetRow: rows[index].sheetRow };
     });
     table.replaceChildren(body);
     message(`${source} · 共 ${entries.length} 行，新增 ${added} 种，更新 ${changes - added} 种`

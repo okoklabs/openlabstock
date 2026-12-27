@@ -15,18 +15,16 @@ const archive = 'OpenLabStock-production-' + tag + '.tar.gz';
 const manifest = archive.replace('.tar.gz', '.manifest.txt');
 const installer = 'OpenLabStock-Setup-windows-x64-' + tag + '.exe';
 const standalone = 'OpenLabStock-Portable-windows-x64-' + tag + '.exe';
-const zip = 'OpenLabStock-windows-x64-portable-' + tag + '.zip';
 
 function assets() {
   return {
-    [archive]: 'server', [installer]: 'setup', [zip]: 'portable',
+    [archive]: 'server', [installer]: 'setup',
     [standalone]: 'exe', [standalone + '.sha256']: hash('exe') + '  ' + standalone + '\n',
     [manifest]: [
       'package: openlabstock', 'version: ' + build.version, 'release: ' + tag, 'archive: ' + archive,
       'sha256: ' + hash('server'), 'source-sha256: ' + build.source, 'source-commit: ' + build.commit,
       'entries: 1', '', 'server.mjs', '',
     ].join('\r\n'),
-    [zip + '.sha256']: hash('portable') + '  ' + zip + '\n',
     [installer + '.sha256']: hash('setup') + '  ' + installer + '\n',
   };
 }
@@ -64,15 +62,15 @@ function check(files, expected = build) {
   });
 }
 
-test('published downloads match the source checkout and all four checksum declarations', async () => {
+test('published downloads verify the server and both Windows executables without a ZIP', async () => {
   const results = await check(assets());
-  assert.deepEqual(results.map(item => item.bytes), [6, 8, 3, 5]);
+  assert.deepEqual(results.map(item => item.bytes), [6, 3, 5]);
   for (const name of Object.keys(assets())) {
     const missing = assets();
     delete missing[name];
     await assert.rejects(check(missing), /HTTP 404/);
   }
-  for (const name of [archive, installer, standalone, zip]) {
+  for (const name of [archive, installer, standalone]) {
     await assert.rejects(check({ ...assets(), [name]: 'truncated' }), /Invalid download/);
   }
 });
@@ -81,5 +79,5 @@ test('reject mismatched source, commit, file count and swapped checksum names', 
   await assert.rejects(check(assets(), { ...build, source: 'C'.repeat(64) }), /Manifest/);
   await assert.rejects(check(assets(), { ...build, commit: 'f'.repeat(40) }), /Manifest/);
   await assert.rejects(check({ ...assets(), [manifest]: assets()[manifest] + 'extra.txt' }), /Manifest/);
-  await assert.rejects(check({ ...assets(), [zip + '.sha256']: hash('portable') + '  ' + installer }), /Invalid checksum/);
+  await assert.rejects(check({ ...assets(), [standalone + '.sha256']: hash('exe') + '  ' + installer }), /Invalid checksum/);
 });

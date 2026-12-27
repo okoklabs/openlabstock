@@ -1,0 +1,23 @@
+---
+import { optionalLabelFields } from '../scripts/label-template.mjs';
+interface Props { mode: 'single' | 'batch' }
+const { mode } = Astro.props;
+const id = mode + '-label-template';
+---
+<div class="label-template" data-label-template={mode}>
+  <div class="field">
+    <label for={id}>标签模板</label>
+    <select id={id} data-template-select>
+      <option value="standard">标准</option>
+      <option value="compact">精简</option>
+      <option value="custom">自定义内容</option>
+    </select>
+  </div>
+  <p class="field-hint" data-template-hint></p>
+  <fieldset data-template-fields hidden>
+    <legend class="sr-only">选择附加内容</legend>
+    {Object.entries(optionalLabelFields).map(([field, label]) => (
+      <label><input type="checkbox" data-label-field={field} />{label}</label>
+    ))}
+  </fieldset>
+</div>

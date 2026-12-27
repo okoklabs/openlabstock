@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseArtifactNames } from './release-version.mjs';
+import { releaseArtifactNames, windowsExecutableNames } from './release-version.mjs';
 import { archiveDigest } from './release-manifest.mjs';
 import { gitHead, repositoryState } from './verification-state.mjs';
 
@@ -24,9 +24,7 @@ export async function verifyDownloads({ version, commit, source }, download = fe
   const serverDigest = archiveDigest(manifest, { version, commit, source });
 
   const results = [];
-  for (const name of [archiveName, 'OpenLabStock-windows-x64-portable-' + releaseTag + '.zip',
-    'OpenLabStock-Portable-windows-x64-' + releaseTag + '.exe',
-    'OpenLabStock-Setup-windows-x64-' + releaseTag + '.exe']) {
+  for (const name of [archiveName, ...windowsExecutableNames(releaseTag)]) {
     let digest = serverDigest;
     if (name !== archiveName) {
       const checksum = (await (await get(name + '.sha256')).text()).trim();

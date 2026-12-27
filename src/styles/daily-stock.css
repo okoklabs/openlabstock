@@ -6,6 +6,8 @@
 [data-import-clipboard] { margin: 10px 0 4px; font-size: 14px; }
 [data-import-clipboard] summary { color: var(--primary); cursor: pointer; font-weight: 650; padding: 8px 0; }
 .daily-help, [data-import-summary] { font-size: 14px; line-height: 1.55; margin: 6px 0 10px; color: var(--muted); overflow-wrap: anywhere; }
+.daily-help p { margin: 5px 0; }
+.daily-help strong { color: var(--primary-deep); }
 [data-import-summary] { font-weight: 650; color: var(--primary-deep); }
 [data-import-result] .import-problem, .import-reduction td:last-child { color: #954406; }
 .import-scroll { overflow: auto; max-height: min(29dvh, 280px); }
@@ -15,31 +17,41 @@
 [data-import-review] td:nth-child(2) { width: 31%; }
 [data-import-review] tr:nth-child(odd) { background: var(--surface-soft); }
 [data-import-review] .import-reduction td:last-child { font-weight: 650; }
-.daily-recent, .daily-saved, [data-recent-choices], [data-out-tools], .daily-amounts, .daily-reasons {
+.daily-recent, .daily-saved, [data-recent-choices], [data-out-tools], .daily-reasons {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; font-size: 14px;
 }
 .daily-recent, .daily-saved { margin: 0 0 16px; gap: 8px 14px; }
 .daily-saved { background: var(--surface-tint); padding: 6px 12px; border-radius: var(--radius); }
 .daily-saved strong { flex: 1 1 220px; overflow-wrap: anywhere; }
 .daily-recent strong { color: var(--muted); }
-[data-recent-choices] { flex: 1 1 420px; }
-[data-recent-choices] .button { min-width: 0; max-width: 100%; padding-inline: 14px; }
-[data-recent-choices] .button span { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-[data-recent-choices] .button b { flex: none; color: var(--primary-deep); }
+[data-recent-choices] { flex: 0 1 auto; max-width: 100%; }
+[data-recent-choices] .button {
+  width: fit-content; min-width: 44px; max-width: 100%; min-height: 44px; height: auto;
+  padding: 6px 14px; white-space: normal; overflow-wrap: anywhere;
+}
 [data-out-tools] { grid-column: 1 / -1; justify-content: space-between; }
-.daily-amounts .button, .daily-reasons .button { padding: 0 12px; min-width: 40px; }
+.daily-reasons .button { padding: 0 12px; min-width: 40px; }
+.quantity-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; min-width: 0; }
+.quantity-stepper button {
+  display: grid; place-items: center; min-height: 44px; padding: 0; border: 1px solid #7a8981;
+  color: var(--primary-deep); background: var(--surface-tint); touch-action: manipulation;
+}
+.quantity-stepper button:first-child { border-radius: 4px 0 0 4px; border-right: 0; }
+.quantity-stepper button:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+.quantity-stepper button:disabled { color: var(--muted); background: transparent; cursor: default; }
+.quantity-stepper button:disabled svg { opacity: .45; }
+.quantity-stepper button:enabled:active { background: var(--primary-soft); }
+.quantity-stepper #material-quantity { appearance: textfield; padding-inline: 4px; border-radius: 0; text-align: center; min-width: 0; }
+#material-quantity::-webkit-inner-spin-button, #material-quantity::-webkit-outer-spin-button { appearance: none; margin: 0; }
 [data-out-balance] { color: var(--primary-deep); font-weight: 650; overflow-wrap: anywhere; }
 [data-out-balance].insufficient { color: #a32b21; }
-.daily-fast .segmented, .daily-fast [data-open-scanner-from-transaction] { display: none; }
-.daily-fast [data-transaction-form] { margin-top: 0; }
-.daily-fast:not(.daily-expanded) [data-fast-optional] { display: none; }
 [data-fast-more] { grid-column: 1 / -1; justify-self: start; }
 [data-fast-more][aria-expanded="true"] svg { transform: rotate(90deg); }
 [data-reverse-all] { justify-self: start; }
 .daily-reasons { gap: 6px; padding: 2px 0; }
 @media (max-width: 600px) {
-  [data-recent-choices] { display: grid; grid-template-columns: minmax(0,1fr); }
-  [data-recent-choices] .button { width: 100%; justify-content: space-between; }
+  .daily-recent, [data-recent-choices] { gap: 6px; }
+  [data-recent-choices] .button { padding-inline: 10px; }
   .daily-saved { display: grid; grid-template-columns: minmax(0,1fr) auto; }
   .daily-saved .icon-button { grid-area: 1 / 2; }
   .daily-saved .text-button { grid-column: 1 / -1; justify-self: start; }

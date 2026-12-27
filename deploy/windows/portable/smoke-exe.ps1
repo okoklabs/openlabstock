@@ -5,11 +5,8 @@ $exe = Get-Item -LiteralPath $Executable
 if (!$IsWindows -or $exe.Name -cnotmatch '^OpenLabStock-Portable-windows-x64-(\d{8}-r\d+(?:-pilot)?)\.exe$') {
     throw 'Expected an OpenLabStock portable EXE on Windows.'
 }
-$zip = Join-Path $exe.DirectoryName "OpenLabStock-windows-x64-portable-$($Matches[1]).zip"
-foreach ($file in @($exe.FullName, $zip)) {
-    $hash = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
-    if ([IO.File]::ReadAllText("$file.sha256").Trim() -cne "$hash  $([IO.Path]::GetFileName($file))") { throw "Bad checksum for $file." }
-}
+$hash = (Get-FileHash -LiteralPath $exe.FullName).Hash.ToLowerInvariant()
+if ([IO.File]::ReadAllText("$($exe.FullName).sha256").Trim() -cne "$hash  $($exe.Name)") { throw "Bad checksum for $($exe.Name)." }
 $reader = [IO.BinaryReader]::new($exe.OpenRead())
 try {
     $reader.BaseStream.Position = 60
@@ -19,14 +16,6 @@ try {
     $reader.BaseStream.Position = $offset + 92
     if ($reader.ReadUInt16() -ne 2) { throw 'Expected GUI subsystem.' }
 } finally { $reader.Dispose() }
-$bundle = [IO.Compression.ZipFile]::OpenRead($zip)
-try {
-    if ($bundle.Entries.Count -ne 1 -or $bundle.Entries[0].FullName -cne $exe.Name) { throw 'Expected only the portable EXE.' }
-    $stream = $bundle.Entries[0].Open()
-    try {
-        if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $exe.FullName).Hash) { throw 'EXE mismatch.' }
-    } finally { $stream.Dispose() }
-} finally { $bundle.Dispose() }
 
 $temp = [IO.Path]::GetTempPath()
 $root = Join-Path $temp "ols-$([guid]::NewGuid().ToString('N').Substring(0,12))"

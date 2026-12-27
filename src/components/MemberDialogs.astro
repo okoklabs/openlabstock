@@ -1,0 +1,135 @@
+---
+import { Check, ScanLine, ShieldCheck, KeyRound, Trash2, UserCheck, UserX } from 'lucide-react';
+import WorkbenchDialog from './WorkbenchDialog.astro';
+---
+<WorkbenchDialog name="member" title="添加组内成员" subtitle="为新成员设置登录账号、分组和权限">
+  <form slot="layout" class="dialog-form" data-member-form>
+    <div class="modal-body">
+      <div class="form-grid">
+        <div class="field">
+          <label for="member-name">姓名</label>
+          <input id="member-name" required />
+        </div>
+        <div class="field">
+          <label for="member-username">登录账号</label>
+          <input id="member-username" autocomplete="off" required />
+        </div>
+        <div class="field">
+          <label for="member-password">初始密码</label>
+          <input id="member-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+        </div>
+        <div class="field">
+          <label for="member-password-confirm">确认初始密码</label>
+          <input id="member-password-confirm" type="password" autocomplete="new-password" maxlength="128" data-confirm-for="member-password" aria-describedby="member-password-confirm-error" required /><span class="field-hint password-mismatch" id="member-password-confirm-error" role="alert" hidden>两次输入的密码不一致，请重新确认。</span>
+        </div>
+        <div class="field">
+          <label for="member-role">身份</label>
+          <select id="member-role">
+          <option value="member">普通成员</option>
+          <option value="inventory">库存管理员</option>
+          <option value="admin">系统管理员</option></select>
+        </div>
+        <div class="field full">
+          <label for="member-group">所属组织分组</label>
+          <select id="member-group" data-group-select required></select><span class="field-hint">每位成员只属于一个组织分组，出库消耗按发生时分组统计。</span>
+        </div>
+        <div class="field full">
+          <label>成员标签（可多选）</label>
+          <div class="tag-picker" data-tag-picker="member">
+          </div><span class="field-hint">标签用于职责说明和检索，不作为消耗核算维度。</span>
+        </div>
+        <div class="field full">
+          <label for="member-note">成员备注（选填）</label>
+          <textarea id="member-note" maxlength="300" placeholder="例如：负责光刻耗材；联系方式或值班安排"></textarea><span class="field-hint">启用账号的成员都能在成员目录看到这段内容。</span>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="button" type="button" data-close-modal>取消</button>
+      <button class="button primary" type="submit"><Check size={15} />创建账号</button>
+    </div>
+  </form>
+</WorkbenchDialog>
+
+<WorkbenchDialog name="member-action" class="member-editor" title="管理成员" subtitle="成员信息、账号安全与登录状态">
+  <div class="member-action-summary"><span class="avatar" data-member-action-avatar>员</span><span><strong data-member-action-name>成员</strong><small data-member-action-username>登录账号</small></span>
+  </div>
+  <div class="member-action-list">
+    <section class="member-action-section">
+      <h3>成员信息</h3>
+      <p>登录账号可修改，系统内部 ID 与历史流水保持不变。</p>
+      <form id="member-info-form" data-member-info-form>
+        <div class="member-info-grid">
+          <div class="field">
+            <label for="member-action-name">姓名</label>
+            <input id="member-action-name" maxlength="40" required />
+          </div>
+          <div class="field">
+            <label for="member-action-login">登录账号</label>
+            <input id="member-action-login" minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]+" autocomplete="off" required /><span class="field-hint">3-32 位字母、数字、点、下划线或短横线</span>
+          </div>
+          <div class="field">
+            <label for="member-action-role">身份</label>
+            <select id="member-action-role" required>
+            <option value="member">普通成员</option>
+            <option value="inventory">库存管理员</option>
+            <option value="admin">系统管理员</option></select>
+          </div>
+          <div class="field">
+            <label for="member-action-group">所属组织分组</label>
+            <select id="member-action-group" data-group-select required></select>
+          </div>
+          <div class="field full">
+            <label>成员标签（可多选）</label>
+            <div class="tag-picker" data-tag-picker="member-action">
+            </div><span class="field-hint">可多选职责标签；消耗统计仍只使用唯一组织分组。</span>
+          </div>
+          <div class="field full">
+            <label for="member-action-note">成员备注（选填）</label>
+            <textarea id="member-action-note" maxlength="300" placeholder="例如：负责光刻耗材；联系方式或值班安排"></textarea><span class="field-hint">成员目录会向启用中的成员显示。</span>
+          </div>
+        </div>
+        <button class="button primary" type="submit" data-save-member-info><Check size={15} />保存成员信息</button>
+      </form>
+    </section>
+    <section class="member-action-section" data-member-warehouse-credentials hidden>
+      <h3>仓库登记凭证</h3>
+      <p data-member-warehouse-status role="status"></p>
+      <a class="button tonal" href="/warehouse/?setup=1" data-edit-member-warehouse><ScanLine size={16} aria-hidden="true" /><span>查看个人码与管理卡片</span></a>
+    </section>
+    <section class="member-action-section">
+      <h3>重置密码</h3>
+      <p>设置后，该成员已登录的会话将失效。</p>
+      <form data-reset-member-password>
+        <div class="field">
+          <label for="member-reset-password">新密码</label>
+          <input id="member-reset-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 位" required />
+        </div>
+        <div class="field">
+          <label for="member-reset-password-confirm">确认新密码</label>
+          <input id="member-reset-password-confirm" type="password" autocomplete="new-password" maxlength="128" data-confirm-for="member-reset-password" aria-describedby="member-reset-password-confirm-error" required /><span class="field-hint password-mismatch" id="member-reset-password-confirm-error" role="alert" hidden>两次输入的密码不一致，请重新确认。</span>
+        </div>
+        <button class="button tonal" type="submit"><KeyRound size={16} />重置密码</button>
+      </form>
+    </section>
+    <section class="member-action-section">
+      <h3>账号状态</h3>
+      <button class="button" type="button" data-toggle-member-status><span data-status-icon="disable"><UserX size={16} /></span><span class="is-hidden" data-status-icon="enable"><UserCheck size={16} /></span><span data-toggle-member-status-label>停用账号</span></button>
+      <button class="button danger" type="button" data-delete-member><Trash2 size={16} />删除账号</button>
+    </section>
+    <section class="member-action-section owner-transfer-section" data-owner-transfer-section hidden>
+      <h3>转移系统所有者</h3>
+      <p>转移后你将保留系统管理员身份，但只有新所有者能任命系统管理员或再次转移所有权。</p>
+      <form data-owner-transfer-form>
+        <div class="field">
+          <label for="owner-transfer-password">你的当前密码</label>
+          <input id="owner-transfer-password" type="password" autocomplete="current-password" required />
+        </div>
+        <button class="button danger" type="submit"><ShieldCheck size={16} />转移所有权</button>
+      </form>
+    </section>
+  </div>
+  <div slot="actions" class="modal-footer">
+    <button class="button" type="button" data-close-modal>关闭</button>
+  </div>
+</WorkbenchDialog>

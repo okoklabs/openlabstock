@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyPaths, isFullRiskPath, selectVerificationGate } from '../scripts/verification-gates.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { classifyPaths, initialBaseline, isFullRiskPath, selectVerificationGate } from '../scripts/verification-gates.mjs';
+
+test('first run requires a known ancestor and checks both sides of moves and untracked changes', t => {
+  const root=mkdtempSync(join(tmpdir(),'stock-gates-'));
+  t.after(()=>rmSync(root,{recursive:true,maxRetries:3}));
+  const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],
+    {cwd:root,stdio:'pipe',encoding:'utf8',windowsHide:true}).trim();
+  git('init','-q','-b','main');
+  writeFileSync(join(root,'server.mjs'),'app');
+  git('add','server.mjs');
+  git('commit','--no-gpg-sign','-qm','base');
+  writeFileSync(join(root,'README.md'),'docs');
+  assert.equal(initialBaseline(root),null);
+  git('remote','add','origin','https://github.com/okoklabs/openlabstock.git');
+  git('update-ref','refs/remotes/origin/main','HEAD');
+  assert.deepEqual(initialBaseline(root).paths,['README.md']);
+  git('add','README.md');
+  git('commit','--no-gpg-sign','-qm','notes');
+  assert.deepEqual(initialBaseline(root).paths,['README.md']);
+  git('mv','server.mjs','AGENTS.md');
+  assert.equal(initialBaseline(root),null);
+});
 
 test('verification gate prioritizes deployment risk over Markdown shortcuts', () => {
   assert.equal(isFullRiskPath('deploy/PRODUCTION.md'), true);

@@ -35,7 +35,9 @@ function gitVersion(ref) {
 }
 
 function dirtyPaths() {
-  const raw = gitText(rootDir, ['status', '--porcelain']);
+  const result = spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: rootDir, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error('无法核实工作树状态，请检查 Git。');
+  const raw = result.stdout.trim();
   return raw ? raw.split(/\r?\n/).filter(Boolean) : [];
 }
 
@@ -65,6 +67,7 @@ export function releaseStatusConclusion({
   publicTagExists = false,
   publicTagAtMain = true,
   baselineRelation,
+  clean = false,
   localReleaseReady = false,
   localReleaseError = '',
 } = {}) {
@@ -84,6 +87,9 @@ export function releaseStatusConclusion({
     }
     const next = localReleaseReady ? '预览 release:tag' : '从对应的主线提交生成生产包';
     return `结论：本地缺少对应标签，不代表该版本未发布。先从规范远程获取 main 和标签（git fetch --tags），核对 GitHub Release。只有确认远程也未打标签、源码与主线一致且完整验证通过后，才可${next}。`;
+  }
+  if (!evidenceReady && clean && baselineRelation === 'equal' && comparison === 0 && publicTagAtMain) {
+    return '结论：工作树和已获取的公开主线、版本标签一致，可直接开始开发。改动后按范围检查，发布前仍需完整验证。';
   }
   if (!evidenceReady) {
     return '结论：先运行 corepack pnpm run verify:auto；验证通过后再根据状态提示继续。';
@@ -188,6 +194,7 @@ export function showVerificationStatus() {
     publicTagExists: publicTag.exists,
     publicTagAtMain,
     baselineRelation: baseline.relation,
+    clean: dirty.length === 0,
     localReleaseReady: Boolean(localRelease),
     localReleaseError,
   }));

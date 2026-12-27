@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   compareReleaseVersions,
+  windowsExecutableNames,
   defaultReleasePaths,
   isPackageReleaseVersion,
   nextPackageReleaseVersion,
@@ -45,6 +46,10 @@ test('release artifact names derive from the package version', () => {
     archiveName: 'OpenLabStock-production-20260918-r5.tar.gz',
     manifestName: 'OpenLabStock-production-20260918-r5.manifest.txt',
   });
+  assert.deepEqual(windowsExecutableNames('20260918-r5'), [
+    'OpenLabStock-Portable-windows-x64-20260918-r5.exe',
+    'OpenLabStock-Setup-windows-x64-20260918-r5.exe',
+  ]);
   assert.equal(releaseArtifactNames('invalid'), null);
   const paths = defaultReleasePaths(path.join('C:', 'work', 'openlabstock'), '2026.9.18-r5');
   assert.equal(path.basename(paths.directory), 'openlabstock-releases');
@@ -118,7 +123,10 @@ test('GitHub publishes the tested production, Windows portable and installer ass
   assert.match(installerSmoke, /shell: pwsh[\s\S]*run: \|[\s\S]*installer\/smoke\.ps1 @smoke\b/);
   assert.match(workflow, /publish:\s*if: github\.event_name == 'push'\s*needs: \[build, windows-portable, windows-installer\]/);
   assert.match(workflow, /"release-assets\/production-archive\/\$archive" "release-assets\/production-archive\/\$manifest"/);
-  assert.match(workflow, /"release-assets\/windows-portable\/\$portable" "release-assets\/windows-portable\/\$portable\.sha256"/);
+  assert.doesNotMatch(workflow, /portable-output\/.*\.zip/);
+  const publish = workflow.slice(workflow.indexOf('  publish:'), workflow.indexOf('  verify-downloads:'));
+  assert.doesNotMatch(publish, /\.zip|setup-payload/i);
+  assert.equal(publish.match(/"release-assets\//g)?.length, 6);
   assert.match(workflow, /"release-assets\/windows-installer\/\$installer" "release-assets\/windows-installer\/\$installer\.sha256"/);
 });
 

@@ -1,3 +1,22 @@
+import { execFileSync } from 'node:child_process';
+import { publicBaseRef } from './release-version.mjs';
+
+// No receipt yet. Only narrow presentation and guide changes relative to a known public ancestor.
+export function initialBaseline(root) {
+  const git = (...args) => execFileSync('git', args, { cwd:root, encoding:'utf8', stdio:'pipe', windowsHide:true });
+  try {
+    const ref = publicBaseRef(root);
+    if (!ref) return null;
+    const head = git('rev-parse','--verify','refs/remotes/'+ref+'^{commit}').trim();
+    git('merge-base','--is-ancestor',head,'HEAD');
+    const diff = ['diff','--name-only','--no-renames','-z'];
+    const paths = [...new Set([git(...diff,head,'HEAD'), git(...diff,'--cached'), git(...diff),
+      git('ls-files','--others','--exclude-standard','-z')].flatMap(output => output.split('\0').filter(Boolean)))];
+    if (!paths.length || !paths.every(file => /^(?:(?:docs\/.+|README(?:\.en)?|AGENTS)\.md|(?:src|public)\/.+\.(?:astro|css|scss|png|jpe?g|gif|webp|ico|svg))$/.test(file))) return null;
+    return { head, paths };
+  } catch { return null; }
+}
+
 const FULL_RISK_FILE = /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|Dockerfile|compose\.yaml|astro\.config\.mjs|server\.mjs|storage\.mjs|password\.mjs|LICENSE|NOTICE|THIRD_PARTY_NOTICES\.md)$/i;
 // Repository scripts can create releases, publish public branches, operate on
 // backups, or decide which checks run. A change to any of them invalidates the

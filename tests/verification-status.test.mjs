@@ -12,6 +12,16 @@ const ready = {
   currentVersion: '2026.9.19-r1',
 };
 
+test('a clean, already tagged baseline needs no initial full run to start development', () => {
+  const synced = { ...ready, evidenceReady: false, publicVersion: ready.currentVersion,
+    publicTagHealthy: true, baselineRelation: 'equal', clean: true };
+  assert.match(releaseStatusConclusion(synced), /可直接开始开发/);
+  for (const change of [{clean:false}, {baselineRelation:'ahead'}, {publicTagAtMain:false}]) {
+    assert.match(releaseStatusConclusion({...synced, ...change}), /verify:auto/);
+  }
+  assert.match(releaseStatusConclusion({...synced, releaseIssues:['blocked']}), /不可用/);
+});
+
 test('verification status gives the next action for every release stage', () => {
   assert.match(releaseStatusConclusion({
     ...ready, publicVersion: '2026.9.18-r5', localReleaseReady: false,

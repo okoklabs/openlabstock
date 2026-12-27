@@ -1,8 +1,12 @@
+import { renderLabel, type MaterialLabelSize } from './label-renderer';
+import { labelContent } from './label-template.mjs';
+import { setupLabelTemplates } from './label-controls';
+import { $, $$ } from './ui';
 import { createInventoryUnitQrPayload, createMaterialQrPayload } from './material-qr.mjs';
 import type { Material, InventoryUnit } from './inventory-types';
 
 type LabelControls = {
-  getState(): { materials: Material[]; settings: { appName: string } } | null;
+  getState(): { user: { id: string }; materials: Material[]; settings: { appName: string } } | null;
   isTeamWorkspace(): boolean;
   openModal(modal: Element | null): void;
   materialQrModal: Element | null;
@@ -11,11 +15,7 @@ type LabelControls = {
   toast(message: string): void;
 };
 
-const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
-const $$ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => [...root.querySelectorAll<T>(selector)];
-
 type MaterialLabelSizeKey = '40x25' | '50x30' | '70x40' | '86x54' | 'custom';
-type MaterialLabelSize = { key: string; width: number; height: number; padding: number; gap: number; titleSize: number; brandSize: number; metaSize: number; idSize: number };
 const materialLabelPresetDimensions: Record<Exclude<MaterialLabelSizeKey, 'custom'>, [number, number]> = {
   '40x25': [40, 25],
   '50x30': [50, 30],
@@ -60,10 +60,6 @@ function selectedMaterialLabelSize() {
 
 function selectedBatchLabelSize() {
   return selectedLabelSize('[data-batch-label-size]', '[data-batch-label-width]', '[data-batch-label-height]');
-}
-
-function shortMaterialId(id: string) {
-  return `${id.slice(0, 8)}…${id.slice(-6)}`;
 }
 
 function applyMaterialLabelPreviewSize(size: MaterialLabelSize) {
@@ -133,49 +129,6 @@ function downloadDataUrl(dataUrl: string, filename: string) {
 
 function safeMaterialFilename(name: string) {
   return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80) || '耗材';
-}
-
-function loadCanvasImage(source: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.addEventListener('load', () => resolve(image), { once: true });
-    image.addEventListener('error', () => reject(new Error('标签图片生成失败')), { once: true });
-    image.src = source;
-  });
-}
-
-function wrapCanvasText(context: CanvasRenderingContext2D, text: string, maxWidth: number) {
-  const lines: string[] = [];
-  let line = '';
-  for (const character of Array.from(text.trim())) {
-    const candidate = line + character;
-    if (line && context.measureText(candidate).width > maxWidth) {
-      lines.push(line);
-      line = character;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line) lines.push(line);
-  return lines.length ? lines : ['-'];
-}
-
-function ellipsizeCanvasLine(context: CanvasRenderingContext2D, text: string, maxWidth: number) {
-  let value = text;
-  while (value && context.measureText(`${value}…`).width > maxWidth) value = value.slice(0, -1);
-  return `${value}…`;
-}
-
-function drawCanvasLines(context: CanvasRenderingContext2D, text: string, x: number, y: number, maxWidth: number, fontSize: number, maxLines: number, color: string, weight = 400) {
-  context.font = `${weight} ${fontSize}px Inter, "Microsoft YaHei", sans-serif`;
-  context.fillStyle = color;
-  context.textBaseline = 'top';
-  const allLines = wrapCanvasText(context, text, maxWidth);
-  const lines = allLines.slice(0, maxLines);
-  if (allLines.length > maxLines) lines[maxLines - 1] = ellipsizeCanvasLine(context, lines[maxLines - 1], maxWidth);
-  const lineHeight = fontSize * 1.22;
-  lines.forEach((line, index) => context.fillText(line, x, y + index * lineHeight, maxWidth));
-  return y + lines.length * lineHeight;
 }
 
 function createPrintImage(dataUrl: string, className: string) {
@@ -281,13 +234,14 @@ export function setupMaterialLabels({
     return unitId;
   }
 
-  const loopback = !isTeamWorkspace() && /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/i.test(window.location.hostname);
+  const loopback = () => !isTeamWorkspace() && /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/i.test(window.location.hostname);
   const localNotice = '此标签使用本机地址。可在本机扫码登记，其他手机不能直接打开。手机扫码请从可访问的服务器网址打印。';
 
   async function openMaterialQr(materialId: string, unit: InventoryUnit | null = null) {
     const material = getState()?.materials.find((candidate) => candidate.id === materialId);
     if (!material) return;
     clearMaterialQr();
+    templates.load(getState()!.user.id, Boolean(unit));
     qrInventoryUnitTarget = unit;
     qrMaterialTargetId = material.id;
     const generation = materialLabelPreviewGeneration;
@@ -302,7 +256,7 @@ export function setupMaterialLabels({
       if (title) title.textContent = `${material.name} 标签输出`;
       if (subtitle) subtitle.textContent = '预览、下载与打印使用同一版式，可选择预设或自定义尺寸';
     }
-    if (loopback && subtitle) subtitle.textContent = localNotice;
+    if (loopback() && subtitle) subtitle.textContent = localNotice;
     $$<HTMLButtonElement>('[data-print-material-qr], [data-download-material-qr], [data-download-material-label]').forEach((button) => { button.disabled = true; });
     const image = $<HTMLImageElement>('[data-material-label-preview-image]');
     const loading = $('[data-material-label-preview-loading]');
@@ -340,8 +294,18 @@ export function setupMaterialLabels({
     });
   }
 
+  const templates = setupLabelTemplates(() => {
+    if (qrMaterialTargetId) refreshLabelSize();
+    else syncBatchLabelControls();
+  });
+
+  function contentFor(material: Material, unit: InventoryUnit | null, template = templates.current()) {
+    const instruction = isTeamWorkspace() ? '微信扫一扫' : loopback() ? '本机扫码登记' : '扫码登记入库或出库';
+    return labelContent(template, material, unit, getState()?.settings.appName || 'OpenLabStock', instruction);
+  }
+
   function materialLabelSignature(material: Material, size: MaterialLabelSize) {
-    return `${material.id}:${qrInventoryUnitTarget?.id ?? ''}:${size.width}:${size.height}:${getState()?.settings.appName || ''}`;
+    return JSON.stringify([material.id, qrInventoryUnitTarget?.id, size.width, size.height, contentFor(material, qrInventoryUnitTarget)]);
   }
 
   function syncMaterialLabelControls(qrReady = Boolean(qrMaterialDataUrl)) {
@@ -387,7 +351,7 @@ export function setupMaterialLabels({
     try {
       const size = selectedMaterialLabelSize();
       applyMaterialLabelPreviewSize(size);
-      const dataUrl = await createMaterialLabelPng(material, size, qrMaterialDataUrl, qrInventoryUnitTarget);
+      const dataUrl = await renderLabel(size, qrMaterialDataUrl, contentFor(material, qrInventoryUnitTarget));
       if (generation !== materialLabelPreviewGeneration || material.id !== qrMaterialTargetId) return;
       materialLabelPreviewDataUrl = dataUrl;
       materialLabelPreviewSignature = materialLabelSignature(material, size);
@@ -401,43 +365,10 @@ export function setupMaterialLabels({
     }
   }
 
-  async function createMaterialLabelPng(material: Material, size: MaterialLabelSize, qrDataUrl: string, unit: InventoryUnit | null = null) {
-    if (!qrDataUrl) throw new Error('二维码仍在生成，请稍后重试');
-    const pixelsPerMillimeter = 300 / 25.4;
-    const px = (millimeters: number) => millimeters * pixelsPerMillimeter;
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(px(size.width));
-    canvas.height = Math.round(px(size.height));
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('当前浏览器无法生成标签 PNG');
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    const qrImage = await loadCanvasImage(qrDataUrl);
-    const padding = px(size.padding);
-    const qrSize = canvas.height - padding * 2;
-    context.drawImage(qrImage, padding, padding, qrSize, qrSize);
-    const textX = padding + qrSize + px(size.gap);
-    const textWidth = canvas.width - padding - textX;
-    let cursor = padding;
-    cursor = drawCanvasLines(context, getState()?.settings.appName || 'OpenLabStock', textX, cursor, textWidth, px(size.brandSize), 1, '#004b3b', 700) + px(0.8);
-    cursor = drawCanvasLines(context, unit ? unit.displayLabel : material.name, textX, cursor, textWidth, px(size.titleSize), 2, '#10251f', 700) + px(1.1);
-    const metaBottom = canvas.height - padding - px(size.metaSize * 5.1);
-    drawCanvasLines(context, unit ? material.name : `${material.category}${material.spec ? ` · ${material.spec}` : ''}`, textX, cursor, textWidth, px(size.metaSize), cursor < metaBottom ? 2 : 1, '#53645c', 400);
-    const instructionY = canvas.height - padding - px(size.metaSize * 3.2);
-    const scanInstruction = isTeamWorkspace() ? '微信扫一扫' : loopback ? '本机扫码登记' : '扫码登记入库或出库';
-    drawCanvasLines(context, scanInstruction, textX, instructionY, textWidth, px(size.metaSize), 1, '#10251f', 700);
-    const idY = canvas.height - padding - px(size.idSize * 1.3);
-    context.font = `400 ${px(size.idSize)}px ui-monospace, Consolas, monospace`;
-    context.fillStyle = '#53645c';
-    context.textBaseline = 'top';
-    context.fillText(`ID ${shortMaterialId(unit?.id ?? material.id)}`, textX, idY, textWidth);
-    return canvas.toDataURL('image/png');
-  }
-
   async function materialLabelDataUrl(material: Material, size: MaterialLabelSize) {
     const signature = materialLabelSignature(material, size);
     if (materialLabelPreviewDataUrl && materialLabelPreviewSignature === signature) return materialLabelPreviewDataUrl;
-    const dataUrl = await createMaterialLabelPng(material, size, qrMaterialDataUrl, qrInventoryUnitTarget);
+    const dataUrl = await renderLabel(size, qrMaterialDataUrl, contentFor(material, qrInventoryUnitTarget));
     materialLabelPreviewDataUrl = dataUrl;
     materialLabelPreviewSignature = signature;
     return dataUrl;
@@ -491,7 +422,7 @@ export function setupMaterialLabels({
       if (status) status.textContent = (failure as Error).message;
     }
     status?.classList.toggle('warning', !valid && selectedCount > 0);
-    if (printButton) printButton.disabled = !valid;
+    if (printButton) printButton.disabled = !valid || printButton.classList.contains('is-loading');
     return valid;
   }
 
@@ -534,8 +465,11 @@ export function setupMaterialLabels({
   }
 
   function openBatchLabels() {
+    const state = getState();
+    if (!state) return;
+    templates.load(state.user.id);
     const subtitle = $('#batch-label-title')?.nextElementSibling;
-    if (loopback && subtitle) subtitle.textContent = localNotice;
+    if (loopback() && subtitle) subtitle.textContent = localNotice;
     batchLabelSelectedIds.clear();
     const search = $<HTMLInputElement>('[data-batch-label-search]');
     if (search) search.value = '';
@@ -577,15 +511,18 @@ export function setupMaterialLabels({
     try {
       const size = selectedBatchLabelSize();
       const copies = selectedBatchLabelCopies();
+      const template = templates.current();
+      const cutLines = $<HTMLInputElement>('[data-batch-cut-lines]')?.checked ?? true;
+      const userId = getState()?.user.id;
       const dataUrls: string[] = [];
       for (let index = 0; index < selectedMaterials.length; index += 1) {
         const material = selectedMaterials[index];
         if (buttonText) buttonText.textContent = `正在生成 ${index + 1} / ${selectedMaterials.length}`;
         const qrDataUrl = await createMaterialQrDataUrl(material.id);
-        const labelDataUrl = await createMaterialLabelPng(material, size, qrDataUrl);
+        const labelDataUrl = await renderLabel(size, qrDataUrl, contentFor(material, null, template));
+        if (!batchLabelModal?.classList.contains('open') || getState()?.user.id !== userId) return;
         for (let copy = 0; copy < copies; copy += 1) dataUrls.push(labelDataUrl);
       }
-      const cutLines = $<HTMLInputElement>('[data-batch-cut-lines]')?.checked ?? true;
       await printMaterialImages(prepareA4MaterialPrintLabels(dataUrls, size, cutLines));
     } catch (failure) {
       document.body.classList.remove('printing-material-label');
@@ -619,6 +556,7 @@ export function setupMaterialLabels({
     }
   });
   function refreshLabelSize() {
+    if (qrMaterialDataUrl) materialLabelPreviewGeneration += 1;
     materialLabelPreviewDataUrl = '';
     materialLabelPreviewSignature = '';
     syncMaterialLabelControls();

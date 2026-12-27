@@ -1,7 +1,7 @@
 import { inventoryTargetFromQrText, materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { addQuantity, reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
 import { memberLoginAdvice, warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncParts, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
-import { createQrFrameRetry, loadZxing } from './qr-reader';
+import { cameraPreview, createQrFrameRetry, loadZxing } from './qr-reader';
 import { installWarehouseReader } from './warehouse-reader';
 import { announceLogout, onOtherTabLogout } from './workbench-session';
 
@@ -75,6 +75,7 @@ let busy = false;
 type Batch = { requestId: string; type: Direction; counterparty: string | null; note: string; lines: object[] };
 let pending: Batch | null = null;
 const video = element<HTMLVideoElement>('camera-video');
+const previewControls = cameraPreview(video, button('camera-mirror'));
 let cameraControls: { stop: () => void } | null = null;
 let cameraStream: MediaStream | null = null;
 let cameraGeneration = 0;
@@ -227,6 +228,7 @@ function stopCamera(feedback = '') {
   cameraControls = null;
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = null;
+  previewControls.stop();
   video.pause();
   video.srcObject = null;
   element('camera-preview').hidden = true;
@@ -242,11 +244,6 @@ function stopCamera(feedback = '') {
 }
 
 // Camera orientation can change while the stream is playing on a tablet.
-video.addEventListener('resize', () => {
-  if (video.videoWidth && video.videoHeight) {
-    element('camera-preview').style.setProperty('--camera-ratio', String(video.videoWidth / video.videoHeight));
-  }
-});
 
 async function startCamera() {
   if (pending || busy || cameraOpening || cameraControls || document.hidden) return;
@@ -319,6 +316,7 @@ async function startCamera() {
     });
     if (generation !== cameraGeneration) { controls.stop(); return; }
     cameraControls = controls;
+    previewControls.start();
     preview.hidden = false;
     updateCameraReview();
     toggleLabel.textContent = '关闭摄像头';
@@ -1265,7 +1263,13 @@ window.addEventListener('pageshow', (event) => {
   const query = new URLSearchParams(location.search);
   if (event.persisted && (query.has('mine') || query.has('setup') || query.has('sync'))) location.reload();
 });
-document.addEventListener('visibilitychange', () => { if (document.hidden) hideBadge(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hideBadge();
+  else if (ownCredentials && !labCodes && !element('setup').hidden) {
+    // Recheck the signed-in account instead of reusing a previous member's pixels.
+    location.reload();
+  }
+});
 
 button('print-badge').addEventListener('click', () => {
   if (!busy && !document.hidden && !element('issued').hidden) window.print();
@@ -1356,12 +1360,13 @@ handoffTerminal.addEventListener('click', () => {
 function updateBadgeControls() {
   const label = {
     ready: '首次查看时自动生成，无需管理员发码。',
-    active: '个人码可用。再次查看不会改变二维码。',
+    active: ownCredentials ? (element('issued').hidden ? '未显示个人码，请刷新后重试。' : '在仓库登记机上出示此码。') : '个人码可用。再次查看不会改变二维码。',
     legacy: '已保存的旧码仍可使用。需要新码时可自行换发。',
     revoked: ownCredentials ? '个人码已作废。需要时可自行换发。' : '个人码已停用。重新启用会生成一个新码。',
   };
   element('badge-status').textContent = badgeStatus ? label[badgeStatus] : '正在读取个人码状态…';
-  viewBadge.hidden = badgeStatus === 'legacy' || badgeStatus === 'revoked';
+  viewBadge.hidden = ownCredentials || badgeStatus === 'legacy' || badgeStatus === 'revoked';
+  form('personal-code-form').hidden = viewBadge.hidden;
   viewBadge.disabled = !badgeStatus || busy;
   replaceBadge.hidden = !badgeStatus || badgeStatus === 'ready';
   replaceBadge.disabled = busy;
@@ -1513,15 +1518,22 @@ onSubmit('card-form', async (event) => {
   }
   message(cardBound ? `已为 ${member.name} 绑定卡片。` : `已解除 ${member.name} 的卡片绑定。`);
 }, updateCardControls);
-onSubmit('personal-code-form', async (event) => {
+onSubmit('personal-code-form', event => updateBadge((event.submitter as HTMLButtonElement | null)?.value ?? 'view'));
+
+async function displayOwnBadge() {
+  viewBadge.hidden = true;
+  form('personal-code-form').hidden = true;
+  if (badgeStatus !== 'active' && badgeStatus !== 'ready') return;
+  element('badge-status').textContent = '正在加载个人码…';
+  await updateBadge('view');
+}
+
+async function updateBadge(action: string) {
   const member = membersById.get(selectedMemberId);
   if ((!ownCredentials && !member) || !badgeStatus) return;
-  const action = (event.submitter as HTMLButtonElement | null)?.value ?? 'view';
   const selection = memberSelectionVersion;
   const hiding = action === 'view' && !element('issued').hidden;
-  hideBadge();
-  if (hiding) return;
-  const visible = badgeVisibilityVersion;
+  if (hiding) return hideBadge();
   if (ownCredentials && action !== 'view') {
     const title = action === 'revoke' ? '作废个人码' : '换发个人码';
     const note = labBadge ? '登记机同步后才会拒绝旧码。若已丢失，请提醒实验室让离线的登记机联网。' : '已保存或打印的旧码将立即失效。';
@@ -1532,6 +1544,9 @@ onSubmit('personal-code-form', async (event) => {
       : `将为 ${member?.name} 生成新码。此前保存的二维码不能再用。`;
     if (!await confirmWarehouseAction(title + '？', description, title)) return;
   }
+  if (selection !== memberSelectionVersion || document.hidden) return;
+  hideBadge();
+  const visible = badgeVisibilityVersion;
   const result = labBadge ? await api<BadgeResult>('member-badge', { action, revision: badgeRevision })
     : await api<BadgeResult>('badge', { action, ...(member ? { userId: member.id } : {}) });
   if (selection !== memberSelectionVersion) return;
@@ -1549,7 +1564,7 @@ onSubmit('personal-code-form', async (event) => {
   element('issued').hidden = false;
   viewBadge.setAttribute('aria-expanded', 'true');
   element('view-badge-label').textContent = '隐藏个人码';
-});
+}
 
 function displaySync(status: SyncStatus) {
   const previousScope = requiresSeparateBatches();
@@ -1813,6 +1828,7 @@ void run(async () => {
     for (const id of ['member-picker', 'test-devices', 'handoff-terminal', 'card-section']) element(id).hidden = true;
     element('setup').hidden = false;
     element('member-credentials').hidden = false;
+    await displayOwnBadge();
     return;
   }
   const status = await initialStatus();
@@ -1852,6 +1868,7 @@ void run(async () => {
     element('card-section').hidden = true;
     element('setup').hidden = false;
     element('member-credentials').hidden = false;
+    await displayOwnBadge();
     return;
   }
   if (query.has('setup')) {

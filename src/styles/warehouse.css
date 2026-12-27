@@ -221,6 +221,9 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
 #camera-toggle:disabled { color: var(--muted); }
 #camera-tools-panel { margin-top: .55rem; }
 #camera-status { overflow-wrap: anywhere; }
+.camera-guidance { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+#camera-tools-panel #camera-mirror { flex: none; min-height: 2.25rem; padding: 0 .65rem; font-size: .875rem; }
+#camera-mirror[aria-pressed=true] { color: var(--accent); border-color: currentColor; }
 #camera-status[data-error] { color: #992b23; }
 #camera-status { font-weight: 600; max-height: 3.1em; overflow-y: auto; }
 .camera-preview {
@@ -345,7 +348,7 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
   }
   .cart-scroll { overflow-y: auto; margin-inline: -5px; padding: 3px 5px; }
   .confirm-actions { flex-wrap: nowrap; }
-  #item-camera-slot .camera-preview { --camera-height: clamp(11rem, 100dvh - 30rem, 23rem); }
+  #item-camera-slot .camera-preview { --camera-height: clamp(11rem, 100dvh - 31rem, 23rem); }
   #item-camera-slot #camera-status { line-height: 1.3; max-height: 2.6em; }
 }
 .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-block: 1rem; }
@@ -413,6 +416,9 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
 #setup.personal :is(.actions, .credentials-heading) { justify-content: center; gap: .65rem; }
 #setup.personal .credentials-heading h2 { margin-right: 0; }
 #setup.personal #badge-qr { margin-inline: auto; }
+@media screen {
+  #setup.personal #badge-qr { width: min(100%, 360px); image-rendering: pixelated; }
+}
 #setup.personal #issued p { text-align: left; margin-top: .8rem; }
 #setup.personal #badge-management { border-top: 1px solid var(--line); padding-top: 1rem; }
 @media print {

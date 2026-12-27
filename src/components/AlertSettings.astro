@@ -1,0 +1,30 @@
+---
+import { Bell, Info } from 'lucide-react';
+---
+<div data-settings-panel="alerts" hidden>
+  <div class="settings-section-heading">
+    <span class="settings-section-icon"><Bell size={18} /></span>
+    <div><h3>首页预警</h3><p>选择实验室首页和库存通知中显示的提醒。</p></div>
+  </div>
+  <form data-alert-settings-form>
+    <div class="alert-preference-list">
+      <label class="alert-preference">
+        <span><strong>缺货</strong><small>在用耗材的可用数量为 0。</small></span>
+        <input type="checkbox" data-alert-show-out-of-stock />
+      </label>
+      <label class="alert-preference">
+        <span><strong>低库存</strong><small>可用数量大于 0，且不高于该耗材的安全库存。</small></span>
+        <input type="checkbox" data-alert-show-low-stock />
+      </label>
+      <label class="alert-preference">
+        <span><strong>临期 / 过期批次</strong><small>已进入提醒期或已过期的库存单元。</small></span>
+        <input type="checkbox" data-alert-show-expiry />
+      </label>
+    </div>
+    <p class="alert-preference-note"><Info size={16} /><span>库存页仍可查看所有状态。关闭提醒不会解除过期库存的出库限制。</span></p>
+    <div class="modal-footer">
+      <button class="button" type="button" data-close-modal>取消</button>
+      <button class="button primary" type="submit">保存首页预警</button>
+    </div>
+  </form>
+</div>

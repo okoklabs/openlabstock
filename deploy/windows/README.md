@@ -4,7 +4,7 @@
 
 Windows x64 安装器和免安装便携版都从 [GitHub Releases](https://github.com/okoklabs/openlabstock/releases) 获取。Setup EXE 按当前 Windows 用户安装并创建开始菜单入口；程序与本地 SQLite 数据分开放置，卸载会保留数据库和备份。两个 EXE 尚未代码签名，Windows SmartScreen 可能提示未知发布者；分发时应同时提供 `.sha256` 校验文件和包内 `BUILD.txt`。
 
-免安装请下载 `OpenLabStock-Portable-windows-x64-版本.exe`，双击后在默认浏览器工作。右键点击通知区图标可以备份、重置本机管理员密码和退出。兼容 ZIP 内只有此 EXE。每次启动会临时解包到当前用户的 `OpenLabStock\Run` 子目录，正常退出时清理本次程序文件。两种模式都无需另装 Node.js，本机库存和备份均保存在 `%LOCALAPPDATA%\OpenLabStock\Warehouse\`。
+免安装请下载 `OpenLabStock-Portable-windows-x64-版本.exe`，双击后在默认浏览器工作。右键点击通知区图标可以备份、重置本机管理员密码和退出。每次启动会临时解包到当前用户的 `OpenLabStock\Run` 子目录，正常退出时清理本次程序文件。两种模式都无需另装 Node.js，本机库存和备份均保存在 `%LOCALAPPDATA%\OpenLabStock\Warehouse\`。
 
 安装包的可重复构建和隔离安装/升级/卸载验收脚本见 [`installer/`](./installer/)。
 
@@ -22,7 +22,7 @@ Windows x64 安装器和免安装便携版都从 [GitHub Releases](https://githu
 -RequireSignature -SigningThumbprint $thumbprint -TimestampUrl $timestampUrl -SignToolPath $signToolPath
 ```
 
-选择当前用户个人证书库中有私钥的有效代码签名证书，指定受信任的 HTTPS 时间戳服务和 Windows SDK 的 signtool.exe。安装器使用 SHA-256 签名和时间戳，验签并核对签名者后再计算分发摘要。若失败，停止生成安装包。生效范围为 Setup EXE，便携 EXE 和兼容 ZIP 仍由摘要校验。正式启用前，须将发布任务接至受控签名机，验证下载后的签名、升级及卸载行为。
+选择当前用户个人证书库中有私钥的有效代码签名证书，指定受信任的 HTTPS 时间戳服务和 Windows SDK 的 signtool.exe。安装器使用 SHA-256 签名和时间戳，验签并核对签名者后再计算分发摘要。若失败，停止生成安装包。生效范围为 Setup EXE，便携 EXE 仍由摘要校验。正式启用前，须将发布任务接至受控签名机，验证下载后的签名、升级及卸载行为。
 
 `OpenLabStock-Operations.cmd` 是面向 Windows 维护者的双击入口，用于连接一台已经安装好 OpenLabStock 的 Linux/systemd 实例。它把常用操作收敛为一个菜单：
 

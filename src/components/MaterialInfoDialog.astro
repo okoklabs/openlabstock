@@ -1,0 +1,35 @@
+---
+import { ClipboardCheck, ClipboardList, QrCode, Settings } from 'lucide-react';
+import WorkbenchDialog from './WorkbenchDialog.astro';
+---
+<WorkbenchDialog name="material-info" class="material-info-modal" title="耗材详情" subtitle="库存与耗材信息">
+  <div class="material-info-actions">
+    <button class="button tonal" type="button" data-material-info-detail hidden><ClipboardList size={16} />库存明细</button>
+    <button class="button tonal" type="button" data-material-info-qr><QrCode size={16} />二维码标签</button>
+    <button class="button tonal" type="button" data-count-one hidden><ClipboardCheck size={16} />盘点这项</button>
+    <button class="button" type="button" data-material-info-manage hidden><Settings size={16} />管理耗材</button>
+  </div>
+  <div class="material-info-list">
+    <div class="material-info-item"><span>当前库存</span><strong data-material-info-stock>-</strong>
+    </div>
+    <div class="material-info-item"><span>安全库存</span><strong data-material-info-safety>-</strong>
+    </div>
+    <div class="material-info-item"><span>分类</span><strong data-material-info-category>-</strong>
+    </div>
+    <div class="material-info-item"><span>规格 / 型号</span><strong data-material-info-spec>-</strong>
+    </div>
+    <div class="material-info-item"><span>管理方式</span><strong data-material-info-tracking>-</strong>
+    </div>
+    <div class="material-info-item"><span>档案状态</span><strong data-material-info-lifecycle>-</strong>
+    </div>
+    <div class="material-info-item wide"><span>有效期提醒</span><strong data-material-info-expiry>-</strong>
+    </div>
+    <div class="material-info-item wide"><span>最近更新</span><strong data-material-info-updated>-</strong>
+    </div>
+  </div>
+  <div slot="actions" class="modal-footer">
+    <button class="button" type="button" data-close-modal>关闭</button>
+    <button class="button tonal" type="button" data-info-register="in" hidden>入库</button>
+    <button class="button primary" type="button" data-info-register="out" hidden>领用</button>
+  </div>
+</WorkbenchDialog>

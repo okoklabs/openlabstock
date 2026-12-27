@@ -31,7 +31,7 @@ Windows account that normally runs OpenLabStock; it is not a browser action.
 
 Uninstalling OpenLabStock removes the installed program but intentionally keeps
 the database and backups. Copy a verified backup to another device regularly.
-The Windows x64 portable ZIP remains available if you prefer not to install.
+For Windows x64 without installation, download the portable EXE.
 
 Check the installer signature in Windows file properties. Unsigned builds
 may show an unknown publisher notice. Check the SHA-256 file and BUILD.txt

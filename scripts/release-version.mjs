@@ -47,6 +47,13 @@ export function releaseArtifactNames(version) {
   };
 }
 
+export function windowsExecutableNames(releaseTag) {
+  return [
+    `OpenLabStock-Portable-windows-x64-${releaseTag}.exe`,
+    `OpenLabStock-Setup-windows-x64-${releaseTag}.exe`,
+  ];
+}
+
 export function defaultReleasePaths(rootDir, version) {
   const names = releaseArtifactNames(version);
   if (!names) return null;
