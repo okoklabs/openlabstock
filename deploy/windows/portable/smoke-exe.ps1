@@ -66,9 +66,25 @@ function Wait-Page([string]$Route) {
     } while ([DateTime]::UtcNow -lt $limit)
     throw "EXE did not serve $Route."
 }
-function Stop-PortableExe([switch]$Setup) {
+function Stop-PortableExe([switch]$Setup, [switch]$HoldRuntime) {
     $owner = [IO.File]::ReadAllText("$warehouse/launcher.pid")
-    [IO.File]::WriteAllText("$warehouse/stop.request", $owner)
+    $held = $null
+    try {
+        if ($HoldRuntime) {
+            $runtime = Get-Item "$profilePath/OpenLabStock/Run/*/runtime/node.exe"
+            $held = [IO.File]::Open($runtime.FullName, 'Open', 'Read', 'ReadWrite')
+        }
+        [IO.File]::WriteAllText("$warehouse/stop.request", $owner)
+        if ($held) {
+            $limit = [DateTime]::UtcNow.AddSeconds(10)
+            while ((Test-Path -LiteralPath "$warehouse/launcher.pid") -and [DateTime]::UtcNow -lt $limit) {
+                Start-Sleep -Milliseconds 25
+            }
+            Start-Sleep -Milliseconds 490
+        }
+    } finally {
+        if ($held) { $held.Dispose() }
+    }
     if (!$process.WaitForExit(25000) -or $process.ExitCode -ne 0) { throw 'Portable EXE did not stop cleanly.' }
     if (!$Setup -and [IO.File]::ReadAllText("$warehouse/stop.complete") -ne $owner) { throw 'Missing graceful shutdown.' }
     if ((Test-Path "$warehouse/launcher.pid") -or (Get-ChildItem "$profilePath/OpenLabStock/Run" -Force)) { throw 'Runtime cleanup failed.' }
@@ -110,7 +126,8 @@ try {
     Invoke-CommandPost 'login' @{ username = 'warehouse-admin'; password = $password } | Out-Null
     $snapshot = Invoke-RestMethod "$base/api/bootstrap" -WebSession $session -NoProxy -OperationTimeoutSeconds 15
     if ($snapshot.transactionTotal -ne 1 -or ($snapshot.materials | Where-Object id -eq $material.id).quantity -ne 9) { throw 'Lost inventory.' }
-    Stop-PortableExe
+    Write-Output '[EXE] Release a temporary runtime lock during shutdown'
+    Stop-PortableExe -HoldRuntime
     if (@(Get-ChildItem -LiteralPath $folder.FullName -Force).Count -ne 1) { throw 'Unexpected files beside EXE.' }
     Write-Output '[EXE] Occupied port'
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)

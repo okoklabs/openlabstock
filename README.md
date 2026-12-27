@@ -3,23 +3,23 @@
   <h1>OpenLabStock</h1>
   <p><strong>开源的实验室库存管理软件</strong></p>
   <p>登记入库与领用，打印二维码标签，盘点库存，及时发现缺货。</p>
-  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Portable-windows-x64-20261227-r3.exe"><img src="./docs/assets/openlabstock-download-zh.svg" width="272" alt="下载 Windows x64 免安装版 EXE" /></a></p>
-  <p><a href="#快速启动"><strong>三分钟入门</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Setup-windows-x64-20261227-r3.exe">Windows 安装版</a> · <a href="https://github.com/okoklabs/openlabstock/releases">所有版本</a> · <a href="./README.en.md">English</a></p>
+  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Portable-windows-x64-20261227-r4.exe"><img src="./docs/assets/openlabstock-download-zh.svg" width="272" alt="下载 Windows x64 免安装版 EXE" /></a></p>
+  <p><a href="#快速启动"><strong>三分钟入门</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Setup-windows-x64-20261227-r4.exe">Windows 安装版</a> · <a href="https://github.com/okoklabs/openlabstock/releases">所有版本</a> · <a href="./README.en.md">English</a></p>
 </div>
 
-**第一次用，选 Windows 免安装版。** 下载[单个 EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Portable-windows-x64-20261227-r3.exe)，双击即可在这台电脑的浏览器中使用。无需注册云端账号、安装开发工具或配置服务器，断网也能登记。想从开始菜单打开，可以选安装版。两种版本选一个就好。
+**第一次用，选 Windows 免安装版。** 下载[单个 EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Portable-windows-x64-20261227-r4.exe)，双击即可在这台电脑的浏览器中使用。无需注册云端账号、安装开发工具或配置服务器，断网也能登记。想从开始菜单打开，可以选安装版。两种版本选一个就好。
 
-[公开预览 20261227-r3](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r3) · Windows x64 · 两个程序均未签名，Windows 可能提示未知发布者。请从本仓库下载，打开前核对 [免安装版 SHA-256](https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Portable-windows-x64-20261227-r3.exe.sha256) 或 [安装版 SHA-256](https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Setup-windows-x64-20261227-r3.exe.sha256)。
+[公开预览 20261227-r4](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r4) · Windows x64 · 两个程序均未签名，Windows 可能提示未知发布者。请从本仓库下载，打开前核对 [免安装版 SHA-256](https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Portable-windows-x64-20261227-r4.exe.sha256) 或 [安装版 SHA-256](https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Setup-windows-x64-20261227-r4.exe.sha256)。
 
 ## 快速启动
 
 **三分钟上手，记下第一笔入库。** 下面用 10 盒丁腈手套演示。保存会写入本机账本，正式建库请填写实际库存。
 
-1. **打开程序。** 双击下载的 Portable EXE。首次打开时，为本机管理员 `warehouse-admin` 设置至少 8 位密码，重复输入后点「创建管理员」。登录时账号已填好，输入刚设置的密码。
+1. **打开程序。** 双击免安装版 EXE，为本机管理员 `warehouse-admin` 设置至少 8 位密码。再输入一次，点「创建管理员并进入工作台」。如果出现登录页，用刚设置的密码登录。
 2. **选择入库。** 在「开始使用库存工作台」点第一项「在本机登记第一笔入库」。已有库存服务器的实验室请先配对，换电脑请先从备份恢复。
-3. **填三项，保存一次。** 名称填「丁腈手套」，数量填 `10`，把单位从「件」改成「盒」。其余选项可以保留默认值。向下滚动，点「保存记录」。系统会同时建立耗材档案。
+3. **填三项，保存一次。** 耗材名称填「丁腈手套」，数量填 `10`，点常用单位「盒」。核对「将入库」里的名称和数量，点「保存记录」。系统会同时建立耗材档案。
 
-看到 **丁腈手套 已入库 · 10 盒** 就完成了。在「库存管理」核对数量，到「库存活动」查看这一笔记录。
+看到 **丁腈手套 已入库 · 10 盒** 就完成了。点「查看库存」核对数量，到「库存活动」查看这一笔记录。
 
 ![首次入库成功后，可直接添加成员或打印耗材标签](./docs/assets/openlabstock-receipt.png)
 
@@ -34,7 +34,7 @@
 
 #### 只填标有「必填」的三项
 
-<img src="./docs/assets/openlabstock-form.png" alt="登记入库示例，名称为丁腈手套、数量为 10、单位为盒，保存记录在表单最下方" width="364" />
+<img src="./docs/assets/openlabstock-form.png" alt="登记入库示例，名称为丁腈手套、数量为 10、单位为盒，核对预览后点保存记录" width="484" />
 
 若保存后没有看到提示，先到「库存活动」核对是否已经登记，避免重复入库。
 
@@ -56,7 +56,7 @@
 
 | 你的使用场景 | 从这里开始 |
 | --- | --- |
-| 一个人管理，或大家轮流在仓库电脑上登记 | [Windows 单机版](https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Portable-windows-x64-20261227-r3.exe)。添加成员后，在侧栏打开「仓库登记」 |
+| 一个人管理，或大家轮流在仓库电脑上登记 | [Windows 单机版](https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Portable-windows-x64-20261227-r4.exe)。添加成员后，在侧栏打开「仓库登记」 |
 | 希望成员用各自的手机或电脑访问同一份库存 | [申请 OKK Lab 云托管](https://okklab.com/)，由 OKK Lab 维护服务器 |
 | 实验室有自己的服务器和维护人员 | [自部署指南](./DEPLOYMENT.md) · [Docker 安装](./deploy/docker/README.md#首次安装) · [systemd 安装](./deploy/systemd/README.md) |
 

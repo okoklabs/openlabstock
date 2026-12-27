@@ -1835,7 +1835,7 @@ function updateMaterialSelection() {
     unit.value = material.unit;
   }
   if (unit) unit.readOnly = Boolean(material);
-  if (newFields) newFields.hidden = !isNewInbound;
+  if (newFields) newFields.hidden = !isNewInbound && !(canCreateMaterial && !materialName && transactionModal?.classList.contains('first-entry'));
   const routesToInventoryDetail = Boolean(material && material.trackingMode !== 'quantity');
   $$<HTMLElement>('[data-transaction-direct-field]').forEach((field) => {
     field.hidden = routesToInventoryDetail;
@@ -2983,12 +2983,14 @@ function renderFirstLedger(current: Bootstrap) {
   next.hidden = !owner || firstInboundOwner !== current.user.id || current.transactionTotal !== 1 || !first?.active;
   if (!next.hidden && first) {
     $('[data-first-summary]', next)!.textContent = `${first.name} 已入库 · ${formatNumber(first.quantity)} ${first.unit}`;
+    $('[data-first-check]', next)!.hidden = shared;
     $('[data-first-label]', next)!.dataset.firstLabel = first.id;
     $('[data-first-member]', next)!.hidden = current.directory.some(person => !person.isOwner);
   }
   guide.hidden = !owner || !empty || dismissedLedgerOwner === current.user.id;
   if (guide.hidden) return;
   const connected = current.firstLedger === 'connected';
+  guide.classList.toggle('local-ledger', current.firstLedger === 'local' && !shared);
   $('[data-first-local]', guide)!.hidden = shared;
   $('[data-first-shared]', guide)!.hidden = !shared;
   $('[data-first-pair]', guide)!.hidden = shared;
@@ -2998,7 +3000,7 @@ function renderFirstLedger(current: Bootstrap) {
   $('[data-ledger-intro]', guide)!.textContent = shared
     ? '团队库存还是空的。先录入一种耗材，再添加成员、打印标签。'
     : connected ? '原有数据已保留在本机。请先连接服务器，再开始登记。'
-      : '还没有库存。可以直接入库，也可以连接已有的库存服务器。';
+      : '第一次使用，先登记手边的一种耗材。已有库存数据？请先导入、连接服务器或恢复备份。';
 }
 $('[data-first-done]')?.addEventListener('click', () => {
   firstInboundOwner = '';
@@ -3531,6 +3533,10 @@ function showLogin(message = '', { notice = '', username = '' } = {}) {
   resetProtection();
   bootstrapGeneration++;
   pendingStockRequest = null;
+  if (transactionModal?.classList.contains('first-entry')) {
+    transactionForm?.reset();
+    setTransactionType('in');
+  }
   registrationFeedback('');
   firstInboundOwner = '';
   pendingSharedImportRequest = null;
@@ -4093,7 +4099,63 @@ async function logoutCurrentSession(button?: HTMLButtonElement) {
 
 $$<HTMLButtonElement>('[data-logout]').forEach((button) => button.addEventListener('click', () => { void logoutCurrentSession(button); }));
 
-function setTransactionType(type: 'in' | 'out') {
+// Keep the regular registration form, validation and retry identity for the first delivery.
+const firstTools = $('[data-first-tools]')!;
+const firstMore = $('[data-first-more]')!;
+const firstPreview = $('[data-first-preview]')!;
+const entryName = $<HTMLInputElement>('#material-name')!;
+const entryLabel = $('label[for="material-name"]')!;
+const normalNameLabel = entryLabel.textContent;
+const entryQuantity = $<HTMLInputElement>('#material-quantity')!;
+const entryUnit = $<HTMLInputElement>('#material-unit')!;
+const normalNamePlaceholder = entryName.placeholder;
+
+function updateFirstPreview() {
+  if (firstTools.hidden) return;
+  const name = entryName.value.trim();
+  const unit = entryUnit.value.trim();
+  const quantity = entryQuantity.valueAsNumber;
+  for (const choice of $$<HTMLButtonElement>('[data-pick-unit]', firstTools)) {
+    choice.setAttribute('aria-pressed', String(choice.dataset.pickUnit === unit));
+    choice.disabled = entryUnit.readOnly;
+  }
+  firstPreview.textContent = name && quantity > 0 && unit
+    ? `将入库　${name} · ${formatNumber(quantity)} ${unit}`
+    : '例如，丁腈手套 10 盒。请按实际库存填写。';
+}
+
+function expandFirstFields(expanded: boolean) {
+  firstMore.setAttribute('aria-expanded', String(expanded));
+  transactionModal?.classList.toggle('first-compact', !firstTools.hidden && !expanded);
+}
+firstMore.addEventListener('click', () => expandFirstFields(firstMore.getAttribute('aria-expanded') !== 'true'));
+for (const button of $$<HTMLButtonElement>('[data-pick-unit]', firstTools)) {
+  button.addEventListener('click', () => {
+    if (entryUnit.readOnly || firstTools.hidden) return;
+    entryUnit.value = button.dataset.pickUnit!;
+    entryUnit.dispatchEvent(new Event('input', { bubbles: true }));
+    closeM3Menus();
+  });
+}
+
+function setTransactionType(type: 'in' | 'out', first = false) {
+  const wasFirst = !firstTools.hidden;
+  if (wasFirst !== first) {
+    // Do not replace a unit or hide optional data already entered in a draft.
+    if (!entryName.value && !entryQuantity.value && !pendingStockRequest) {
+      if (first && entryUnit.value === entryUnit.defaultValue) entryUnit.value = '';
+      if (!first && !entryUnit.value) entryUnit.value = entryUnit.defaultValue;
+    }
+    transactionModal?.classList.toggle('first-entry', first);
+    firstTools.hidden = firstPreview.hidden = !first;
+    entryLabel.textContent = first ? '耗材名称' : normalNameLabel;
+    entryName.placeholder = first ? '例如，丁腈手套' : normalNamePlaceholder;
+    entryQuantity.placeholder = first ? '例如，10' : '0';
+    entryUnit.placeholder = first ? '选择或输入单位' : '';
+    const extra = $('[data-new-material-fields]')!;
+    (first ? firstTools : $('[data-registration-scope]')!).after(extra);
+    expandFirstFields(first && Boolean(entryName.value || entryQuantity.value || pendingStockRequest));
+  }
   $$<HTMLButtonElement>('[data-transaction-type]').forEach((item) => {
     const active = item.dataset.transactionType === type;
     item.classList.toggle('active', active);
@@ -4107,16 +4169,19 @@ function setTransactionType(type: 'in' | 'out') {
   if (title) title.textContent = type === 'out' ? '领用 / 使用登记' : '登记入库';
   if (subtitle) subtitle.textContent = type === 'out'
     ? '普通耗材登记数量，探针等耗材进入具体盒子或位置'
-    : '登记采购、归还或调拨入库';
+    : first ? '填写这台电脑上的第一笔库存，保存后自动创建耗材。' : '登记采购、归还或调拨入库';
   if (person) person.textContent = type === 'out' ? '去向（房间号 / 领用人 / 项目）' : '来源（供应商）';
   if (input) input.placeholder = type === 'out' ? '填写房间号、领用人或项目' : '填写供应商名称';
   if (hint) hint.textContent = type === 'out' ? '记录耗材实际流向，房间号、领用人或项目可任选其一填写。' : '记录采购或补货来源，通常填写供应商名称。';
   renderMaterialOptions(type);
   updateMaterialSelection();
+  updateFirstPreview();
 }
 
 $$<HTMLButtonElement>('[data-open-modal], [data-first-inbound]').forEach((button) => button.addEventListener('click', () => {
-  setTransactionType(button.dataset.openModal === 'out' ? 'out' : 'in');
+  const first = button.hasAttribute('data-first-inbound') && state?.firstLedger === 'local'
+    && state.user.isOwner && !isTeamWorkspace && !state.materials.length && state.transactionTotal === 0;
+  setTransactionType(button.dataset.openModal === 'out' ? 'out' : 'in', first);
   suggestTransactionTime();
   openModal(transactionModal);
 }));
@@ -4160,7 +4225,13 @@ function registrationFeedback(message: string) {
 }
 
 const transactionForm = $<HTMLFormElement>('[data-transaction-form]');
+transactionForm?.addEventListener('invalid', (event) => {
+  if (!firstTools.hidden && (event.target as Element).closest('[data-new-material-fields], [data-entry-extra]')) {
+    expandFirstFields(true);
+  }
+}, true);
 transactionForm?.addEventListener('input', () => {
+  updateFirstPreview();
   if (!pendingStockRequest?.uncertain) registrationFeedback('');
 });
 transactionForm?.addEventListener('reset', () => registrationFeedback(''));
@@ -4175,6 +4246,11 @@ transactionForm?.addEventListener('submit', async (event) => {
     const type = currentTransactionType();
     const material = materialFromInput();
     const materialName = $<HTMLInputElement>('#material-name')?.value.trim() ?? '';
+    if (!firstTools.hidden && (!materialName || !entryUnit.value.trim())) {
+      registrationFeedback(!materialName ? '请填写耗材名称' : '请填写单位，或选择一个常用单位');
+      (!materialName ? entryName : entryUnit).focus();
+      return;
+    }
     if (isTeamWorkspace && type === 'in' && !material && !canCreateInventoryMaterial(state?.user)) {
       toast('请选择候选项中的已有耗材；新耗材请联系库存管理员建档');
       $<HTMLInputElement>('#material-name')?.focus();
@@ -4241,7 +4317,9 @@ transactionForm?.addEventListener('submit', async (event) => {
       const status = (error as { status?: number }).status;
       if (!status || status >= 500 || status === 408) {
         request.uncertain = true;
-        registrationFeedback('保存结果未确认。请勿刷新或修改内容，联网后点「保存记录」重试原单。');
+        registrationFeedback(firstTools.hidden
+          ? '保存结果未确认。请勿刷新或修改内容，联网后点「保存记录」重试原单。'
+          : '保存结果未确认。请保持程序运行，直接点「保存记录」重试原单，避免重复入库。');
         return;
       }
       if (status !== 409) throw error;

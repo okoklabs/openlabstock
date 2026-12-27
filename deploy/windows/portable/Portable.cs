@@ -250,8 +250,16 @@ internal sealed class Portable : ApplicationContext
 
         public void Dispose()
         {
-            foreach (string name in files) {
-                try { File.Delete(name); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+            // Windows can keep the runtime image open briefly after the child exits.
+            // Retry only our own remaining files, never walk the profile or block exit indefinitely.
+            for (int attempt = 0; files.Count > 0 && attempt < 6; attempt++) {
+                if (attempt > 0) Thread.Sleep(50 << (attempt - 1));
+                for (int i = files.Count - 1; i >= 0; i--) {
+                    try {
+                        File.Delete(files[i]);
+                        files.RemoveAt(i);
+                    } catch (IOException) {} catch (UnauthorizedAccessException) {}
+                }
             }
             var dirs = new List<string>(folders);
             dirs.Sort((a, b) => b.Length.CompareTo(a.Length));

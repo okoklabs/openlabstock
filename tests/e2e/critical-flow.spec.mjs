@@ -321,11 +321,14 @@ test('空账本首次入库后可添加成员、打印标签，成员扫码确�
     await login(page, 'warehouse-admin');
     await page.locator('[data-first-inbound]').click();
     await page.locator('#material-name').fill('样品瓶');
+    await expect(page.locator('#material-category')).toBeHidden();
+    await page.locator('[data-first-more]').click();
     await page.locator('#material-category').fill('容器');
     await page.locator('#material-unit').fill('盒');
     await page.locator('#material-quantity').fill('12');
     await page.locator('[data-transaction-form] button[type=submit]').click();
     await expect(page.locator('[data-first-summary]')).toContainText('12 盒');
+    expect((await readBootstrap(page)).materials[0].category).toBe('容器');
     await page.locator('[data-first-member]').click();
     await page.locator('#member-name').fill('测试成员');
     await page.locator('#member-username').fill('first-member');
@@ -446,6 +449,62 @@ test('空账本可从故障通知进入数据管理，重试后回到简洁的�
     await expect(page.locator('[data-protection-loss]')).toBeHidden();
     await page.getByText('查看备份详情').click();
     await expect(page.locator('[data-protection-loss]')).toContainText('本机和备份同时损坏');
+  } finally { await app.stop(); }
+});
+
+test('单机首次入库只需三项，预览不写入，丢失回执重试只登记一次', { tag: '@flow-first-ledger' }, async ({ page }) => {
+  const password = 'first-delivery-test';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local',
+    INITIAL_ADMIN_PASSWORD: password });
+  try {
+    await page.goto(app.url);
+    await page.locator('#login-password').fill(password);
+    await page.locator('[data-login-form] button[type=submit]').click();
+    await page.getByRole('button', { name: /在本机登记第一笔入库/ }).click();
+    const form = page.locator('[data-transaction-form]');
+    const save = form.getByRole('button', { name: '保存记录' });
+    const unit = form.locator('#material-unit');
+    await expect(form.locator('input:visible')).toHaveCount(3);
+    await expect(unit).toHaveValue('');
+    await form.getByLabel('耗材名称').fill('丁腈手套');
+    await form.getByLabel('数量').fill('0');
+    await form.locator('[data-pick-unit="盒"]').click();
+    await save.click();
+    await expect(form.locator('#material-quantity')).toBeFocused();
+    await form.getByLabel('数量').fill('10');
+    await unit.fill('双');
+    const preview = form.locator('[data-first-preview]');
+    await expect(preview).toContainText('10 双');
+    await form.locator('[data-pick-unit="盒"]').click();
+    await expect(preview).toContainText('丁腈手套 · 10 盒');
+    await expect(form.locator('input:visible')).toHaveCount(3);
+    await expect(save).toBeInViewport({ ratio: 0.99 });
+    expect((await readBootstrap(page)).transactionTotal).toBe(0);
+    const ids = [];
+    await page.route('**/api/transactions', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      ids.push(route.request().headers()['x-request-id']);
+      if (ids.length > 1) return route.continue();
+      expect((await route.fetch()).status()).toBe(201);
+      await route.abort('connectionreset');
+    });
+    await save.click();
+    await expect(form.locator('[data-registration-feedback]')).toContainText('重试原单');
+    await save.click();
+    await expect(page.locator('[data-first-summary]')).toContainText('丁腈手套 已入库 · 10 盒');
+    expect(ids[0]).toBeTruthy();
+    expect(ids).toEqual([ids[0], ids[0]]);
+    await page.locator('[data-first-check]').click();
+    await expect(page.getByText('丁腈手套', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    const snapshot = await readBootstrap(page);
+    expect(snapshot.transactionTotal).toBe(1);
+    expect(snapshot.materials).toMatchObject([{ name: '丁腈手套', quantity: 10, unit: '盒' }]);
+    await page.reload();
+    await expect(page.locator('body')).toHaveClass(/auth-ready/);
+    await expect(page.locator('[data-first-ledger]')).toBeHidden();
+    await page.locator('[data-open-modal="in"]:visible').first().click();
+    await expect(page.locator('[data-transaction-type="out"]')).toBeVisible();
+    await expect(page.locator('[data-first-tools]')).toBeHidden();
   } finally { await app.stop(); }
 });
 
