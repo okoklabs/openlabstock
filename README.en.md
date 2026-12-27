@@ -3,23 +3,23 @@
   <h1>OpenLabStock</h1>
   <p><strong>Open-source inventory software for labs</strong></p>
   <p>Receive supplies, record checkouts, print QR labels and see what needs restocking.</p>
-  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Portable-windows-x64-20261227-r3.exe"><img src="./docs/assets/openlabstock-download-en.svg" width="272" alt="Download the Windows x64 portable EXE" /></a></p>
-  <p><a href="#quick-start"><strong>Three-minute guide</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Setup-windows-x64-20261227-r3.exe">Windows installer</a> · <a href="https://github.com/okoklabs/openlabstock/releases">All releases</a> · <a href="./README.md">简体中文</a></p>
+  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Portable-windows-x64-20261227-r4.exe"><img src="./docs/assets/openlabstock-download-en.svg" width="272" alt="Download the Windows x64 portable EXE" /></a></p>
+  <p><a href="#quick-start"><strong>Three-minute guide</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Setup-windows-x64-20261227-r4.exe">Windows installer</a> · <a href="https://github.com/okoklabs/openlabstock/releases">All releases</a> · <a href="./README.md">简体中文</a></p>
 </div>
 
-**Start with the [portable Windows EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Portable-windows-x64-20261227-r3.exe).** Double-click it to open the app in your browser. It works offline on this PC without a server, a cloud account or developer tools. Choose the installer instead if you want a Start menu shortcut. **The interface is in Chinese.** This guide includes the exact button labels.
+**Start with the [portable Windows EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Portable-windows-x64-20261227-r4.exe).** Double-click it to open the app in your browser. It works offline on this PC without a server, a cloud account or developer tools. Choose the installer instead if you want a Start menu shortcut. **The interface is in Chinese.** This guide includes the exact button labels.
 
-[Public preview 20261227-r3](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r3) · Windows x64 · Both programs are unsigned, so Windows may flag an unknown publisher. Download from this repository and check the SHA-256 file for the [portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Portable-windows-x64-20261227-r3.exe.sha256) or [installer](https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Setup-windows-x64-20261227-r3.exe.sha256) before opening it.
+[Public preview 20261227-r4](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r4) · Windows x64 · Both programs are unsigned, so Windows may flag an unknown publisher. Download from this repository and check the SHA-256 file for the [portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Portable-windows-x64-20261227-r4.exe.sha256) or [installer](https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Setup-windows-x64-20261227-r4.exe.sha256) before opening it.
 
 ## Quick start
 
 **Try your first stock entry in three minutes.** The example uses 10 boxes of nitrile gloves. Saving writes to your local inventory, so use your actual counts when setting up a real lab.
 
-1. **Open the portable EXE.** Set a password of at least eight characters for the local administrator, `warehouse-admin`. Enter it twice and select **创建管理员** (create administrator). Your username is already filled in on the sign-in screen. Use the password you just set.
+1. **Open the portable EXE.** Enter a new password of at least eight characters twice for the local administrator, `warehouse-admin`. Click **创建管理员并进入工作台** (create administrator and open the workspace). If prompted to sign in, use the same password.
 2. **Choose the first option, 在本机登记第一笔入库** (record the first delivery on this PC). If your lab already uses a stock server, pair with it first. If you're replacing a PC, restore your backup first.
-3. **Fill in three fields.** Enter `丁腈手套` (nitrile gloves) under **搜索或填写耗材名称**, enter `10` under **数量** (quantity), then change **单位** (unit) from 件 (pieces) to 盒 (boxes). Leave the other defaults in place. Scroll down and click **保存记录** (save) once. The app creates the item for you.
+3. **Fill in three fields.** Enter `丁腈手套` (nitrile gloves) under **耗材名称**, enter `10` under **数量** (quantity), then select **盒** (boxes) under **常用单位**. Check the **将入库** preview and click **保存记录** (save) once. The app creates the item for you.
 
-Look for **丁腈手套 已入库 · 10 盒**. Check the balance in **库存管理** (inventory) and the single entry in **库存活动** (history).
+Look for **丁腈手套 已入库 · 10 盒**. Click **查看库存** (view inventory) to check the balance. Find the single entry in **库存活动** (history).
 
 ![Receipt confirming 10 boxes of nitrile gloves, with shortcuts to add members or print labels](./docs/assets/openlabstock-receipt.png)
 
@@ -34,7 +34,7 @@ Skipped this page? From **总览** (overview), choose **入库登记** (receive 
 
 #### Fill in the fields marked 必填 (required)
 
-<img src="./docs/assets/openlabstock-form.png" alt="The form shows nitrile gloves, 10 and boxes. The green Save button is at the bottom." width="364" />
+<img src="./docs/assets/openlabstock-form.png" alt="The form shows nitrile gloves, 10 and boxes. The green Save button is at the bottom." width="484" />
 
 If the confirmation is missing, check **库存活动** before saving again to avoid a duplicate entry.
 
@@ -56,7 +56,7 @@ If the confirmation is missing, check **库存活动** before saving again to av
 
 | Your lab | Where to start |
 | --- | --- |
-| One person or a shared stockroom PC | [Windows portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r3/OpenLabStock-Portable-windows-x64-20261227-r3.exe). Add members and open **仓库登记** for shared checkouts. |
+| One person or a shared stockroom PC | [Windows portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r4/OpenLabStock-Portable-windows-x64-20261227-r4.exe). Add members and open **仓库登记** for shared checkouts. |
 | Team members on their own phones or computers | [Request OKK Lab hosting](https://okklab.com/) for a shared inventory managed by OKK Lab. |
 | Your own server and IT support | [Self-hosting guide](./DEPLOYMENT.md) · [Docker](./deploy/docker/README.md#首次安装) · [systemd](./deploy/systemd/README.md) |
 

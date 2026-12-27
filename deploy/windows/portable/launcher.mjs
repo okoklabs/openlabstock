@@ -19,6 +19,7 @@ const noBrowser = process.argv.includes('--no-browser') || process.env.OPENLABST
 const tray = process.argv.includes('--portable-ui');
 let reopen;
 let cancelSetup;
+let finishSetup;
 
 function openBrowser(address) {
   const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', address], { stdio: 'ignore', windowsHide: true });
@@ -30,41 +31,77 @@ const setupPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 <title>设置 OpenLabStock</title>
 <link rel="icon" href="/favicon.ico">
 <style>
-  *{box-sizing:border-box} body{margin:0;background:#f5f8fb;color:#15263b;font:16px/1.55 system-ui,sans-serif}
-  main{width:min(100% - 32px,460px);margin:clamp(24px,12vh,120px) auto;padding:32px;border:1px solid #dbe4ef;border-radius:16px;background:#fff}
-  h1{margin:0;font-size:26px;line-height:1.25} p{color:#47576b} label{display:block;margin:16px 0 6px;font-weight:600}
-  input,button{width:100%;font:inherit;border-radius:8px;padding:10px 12px} input{border:1px solid #8093a7}
-  button{margin-top:20px;background:#184b81;color:#fff;border:0;font-weight:650;cursor:pointer} button:disabled{opacity:.65}
-  #status{margin-bottom:0} #status:empty{display:none}
+  *{box-sizing:border-box} body{margin:0;background:#f5f8f6;color:#18201c;font:15px/1.55 Inter,"Microsoft YaHei",system-ui,sans-serif}
+  main{width:min(100% - 32px,456px);margin:clamp(16px,9vh,92px) auto;padding:clamp(20px,5vw,32px);border:1px solid #c4cec8;border-radius:8px;background:#fff}
+  header{display:flex;align-items:center;gap:10px;color:#135d56;font-size:18px;font-weight:700}
+  h1{margin:22px 0 8px;font-size:24px;line-height:1.35} p{color:#52615a;margin:0 0 8px}
+  label{display:block;margin:16px 0 6px;font-weight:600} label span{font-weight:400;color:#52615a;font-size:14px}
+  input,button{width:100%;font:inherit;font-size:16px;padding:11px 12px} input{border:1px solid #7a8981;border-radius:4px}
+  :focus-visible{outline:2px solid #006b55;outline-offset:2px}
+  button{margin-top:22px;background:#006b55;color:#fff;border:0;border-radius:24px;font-weight:650;cursor:pointer}
+  button:hover{background:#005946} button:active{background:#004638} button:disabled{opacity:.65;cursor:wait}
+  #status{margin:12px 0 0;color:#a62921} #status:empty{display:none}
 </style>
-<main><h1>设置这台电脑</h1><p>为本机管理员 <strong>warehouse-admin</strong> 设置密码。登录后即可使用库存工作台，数据保存在这台电脑，无需连接服务器。</p>
-<form><label for="password">管理员密码（至少 8 位）</label><input id="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+<main>
+<header><img src="/favicon.ico" width="34" height="34" alt="">OpenLabStock</header>
+<h1>设置本机管理员密码</h1>
+<p>库存保存在这台电脑上，断网也能用。设置好密码就可以登记第一笔库存。</p>
+<p>下次登录用 <strong>warehouse-admin</strong> 和这个密码。</p>
+<form>
+<input type="hidden" name="username" autocomplete="username" value="warehouse-admin">
+<label for="password">新密码 <span>至少 8 位</span></label>
+<input id="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required autofocus>
 <label for="confirm">确认密码</label><input id="confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
-<button>创建管理员</button><p id="status" role="status"></p></form></main>
+<button>创建管理员并进入工作台</button><p id="status" role="status"></p></form></main>
 <script>
   const form = document.querySelector('form');
   const button = form.querySelector('button');
   const status = document.querySelector('#status');
   const token = location.hash.slice(1);
   history.replaceState(null, '', location.pathname);
-  if (!token) { status.textContent = '请使用启动程序自动打开的设置窗口。'; button.disabled = true; }
+  if (!token) { status.textContent = '请从任务栏重新打开 OpenLabStock，使用新打开的设置窗口。'; button.disabled = true; }
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (button.disabled) return;
     const password = document.querySelector('#password').value;
-    if (password !== document.querySelector('#confirm').value) { status.textContent = '两次密码不一致，请重新输入。'; return; }
+    const confirm = document.querySelector('#confirm');
+    if (password !== confirm.value) {
+      status.textContent = '两次密码不一致，请再次输入确认密码。';
+      confirm.select();
+      return;
+    }
+    status.textContent = '';
     button.disabled = true;
+    button.textContent = '正在打开工作台…';
+    for (const field of form.querySelectorAll('input')) field.readOnly = true;
     try {
-      const response = await fetch('/setup', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Setup-Token': token }, body: JSON.stringify({ password }) });
-      if (!response.ok) throw new Error((await response.json()).error);
-      form.reset();
-      status.textContent = '正在启动工作台…';
-      for (let attempt = 0; attempt < 40; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        const health = await fetch('/api/health', { cache: 'no-store' }).catch(() => null);
-        if (health?.ok) { location.replace('/'); return; }
+      const response = await fetch('/setup', { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', 'X-Setup-Token': token }, body: JSON.stringify({ password }) });
+      if (!response.ok) {
+        status.textContent = (await response.json()).error;
+        if (response.status === 400) {
+          button.disabled = false;
+          button.textContent = '创建管理员并进入工作台';
+          for (const field of form.querySelectorAll('input')) field.readOnly = false;
+        } else {
+          form.reset();
+          button.textContent = '请重新打开工作台';
+        }
+        return;
       }
-      status.textContent = '启动等待超时，请重新双击启动程序。';
-    } catch (error) { status.textContent = error.message; button.disabled = false; }
+      form.reset();
+    } catch {
+      form.reset();
+      button.textContent = '连接已中断';
+      status.textContent = '请重新打开 OpenLabStock。如果出现登录页，请用刚设置的密码登录。';
+      return;
+    }
+    // Use the normal login flow once. A failed request falls back to the sign-in screen.
+    await fetch('/api/login', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'warehouse-admin', password })
+    }).catch(() => null);
+    location.replace('/');
   });
 </script></html>`;
 
@@ -120,8 +157,11 @@ async function firstPassword(shouldStop) {
         if (accepted) return json(409, { error: '已经完成设置。' });
         accepted = true;
         cancelSetup = reopen = undefined;
-        json(200, { ok: true });
-        setup.close(() => resolve(password));
+        // Release the listener but keep this authenticated POST open. Only let the
+        // browser sign in after the real server is listening and the ledger is ready.
+        setup.close();
+        finishSetup = () => json(200, { ok: true });
+        resolve(password);
       } catch {
         if (!response.headersSent) json(400, { error: '无法读取设置，请重新输入。' });
       }
@@ -349,6 +389,8 @@ async function main() {
   delete process.env.INITIAL_ADMIN_PASSWORD;
   await waitForApp(appVersion, token);
   start.commit();
+  finishSetup?.();
+  finishSetup = undefined;
   const openUrl = `${url}launch${openWarehouse ? '?warehouse=1' : ''}`;
   if (tray) {
     reopen = () => { if (!noBrowser) openBrowser(openUrl); };
