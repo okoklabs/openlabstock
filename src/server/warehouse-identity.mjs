@@ -50,7 +50,7 @@ function disconnected(error) {
 
 // Runs outside the SQLite writer. Only a network outage permits offline use.
 // HTTP errors, device rejection, certificate failures and redirects cannot do so.
-export async function prepareMemberLogin(config, sync, input, readKey) {
+export async function prepareMemberLogin(config, sync, input, readKey, workbench = false) {
   if (!validInput(input)) return { denied: true };
   const username = input.username.trim();
   const { deviceId, warehouseId } = config;
@@ -61,7 +61,7 @@ export async function prepareMemberLogin(config, sync, input, readKey) {
   try {
     response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(4000),
       headers: { Authorization: 'Bearer ' + config.token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceId, warehouseId, username, password: input.password }) });
+      body: JSON.stringify({ deviceId, warehouseId, username, password: input.password, ...(workbench ? { badgeAccess: true } : {}) }) });
   } catch (error) {
     if (!disconnected(error)) throw unavailable();
     const grant = sync.findLogin(username);
@@ -102,7 +102,7 @@ export async function prepareMemberLogin(config, sync, input, readKey) {
   const checkedAt = Date.now();
   const grant = { id, username, stamp, checkedAt, expiresAt: checkedAt + offlineWindow,
     ...hashPassword(proof(key, config, id, stamp, username, input.password)) };
-  return { id, grant, epoch };
+  return { id, grant, epoch, badgeTicket: workbench ? result.badgeTicket : undefined, badgeUsername: result.username };
 }
 
 export function acceptMemberLogin(view, result) {

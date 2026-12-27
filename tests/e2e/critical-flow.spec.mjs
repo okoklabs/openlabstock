@@ -81,6 +81,96 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await demoApp?.stop(); });
 
+test('工作台常用操作、独立个人码与手机底栏', { tag: '@flow-login' }, async ({ page }, testInfo) => {
+  await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  await page.goto(baseUrl);
+  const bar = page.locator('.mobile-nav');
+  await expect(page.locator('[data-open-personal-code]')).toHaveAttribute('href', baseUrl + '/warehouse/?mine=1');
+  await expect(page.locator('[data-open-personal-code]')).toBeVisible();
+  if (!testInfo.project.name.startsWith('mobile')) {
+    await expect(bar).toBeHidden();
+    await expect(page.locator('.dashboard-heading [data-open-scanner]')).toBeVisible();
+    await page.locator('.dashboard-heading [data-open-modal="out"]').click();
+    await expect(page.locator('[data-modal=transaction]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.locator('.sidebar [data-view-target=transactions]').click();
+    await expect(page.locator('[data-record-scope=all]')).toHaveAttribute('aria-pressed', 'true');
+    return;
+  }
+  await expect(bar).toBeVisible();
+  for (const width of [320, 390, 412]) {
+    await page.setViewportSize({ width, height: 660 });
+    expect(await page.locator('.low-stock-panel .stock-table td').evaluateAll(cells =>
+      cells.every(cell => cell.scrollWidth <= cell.clientWidth + 1))).toBe(true);
+    await bar.getByText('库存', { exact: true }).click();
+    await expect(page.locator('[data-view=inventory]')).toBeVisible();
+    await expect(page.locator('#inventory-search')).not.toBeFocused();
+    const rects = await bar.locator('button:visible').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    expect(rects).toHaveLength(5);
+    expect(Math.abs(rects[2].left + rects[2].width / 2 - width / 2)).toBeLessThan(1);
+    for (const [i, box] of rects.entries()) {
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      expect(box.bottom).toBeLessThanOrEqual(660);
+      expect(box.y + box.height / 2).toBeCloseTo(rects[0].y + rects[0].height / 2, 0);
+      expect(box.left).toBeGreaterThanOrEqual(rects[i - 1]?.right ?? 0);
+    }
+    await bar.getByText('我的记录').click();
+    await expect(page.locator('[data-record-scope=mine]')).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('[data-record-scope=all]').click();
+    await expect(bar.getByText('我的记录')).not.toHaveClass(/active/);
+    await bar.locator('.mobile-register').click();
+    await expect(page.locator('[data-modal=transaction]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await bar.getByText('首页').click();
+  }
+});
+
+test('配对工作台联网登录后可从个人码和我的账号短时查看本人码', { tag: '@flow-sync' }, async ({ page, browser }, testInfo) => {
+  const password = 'test-terminal-password';
+  const terminal = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', INITIAL_ADMIN_PASSWORD: password });
+  const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
+  const remote = await browser.newContext();
+  const post = async (client, origin, path, data) => {
+    const response = await client.post(origin + '/api/' + path, { data });
+    expect(response.ok(), path + ' ' + response.status()).toBeTruthy();
+    return response.json();
+  };
+  try {
+    const settings = 'warehouse-sync/settings';
+    await post(remote.request, center.url, 'login', { username: 'admin', password: 'admin123' });
+    const { code } = await post(remote.request, center.url, settings, { action: 'pairing-code', origin: center.url });
+    const local = (path, body) => post(page.request, terminal.url, path, body);
+    await local('login', { username: 'warehouse-admin', password });
+    const { confirmation } = await local(settings, { action: 'test', code });
+    await local(settings, { action: 'pair', code, confirmation });
+    await page.goto(terminal.url);
+    await expect(page.locator('body')).toHaveClass(/auth-ready/);
+    await expect(page.locator('.topbar [data-terminal-code]')).toBeHidden();
+    await page.context().clearCookies();
+    await local('login', { username: 'student', password: 'demo123' });
+    await page.reload();
+    const canvas = page.locator('[data-terminal-code-dialog] canvas');
+    await page.locator('.topbar [data-terminal-code]').click();
+    await expect(canvas).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(canvas).toHaveJSProperty('width', 0);
+    if (testInfo.project.name.startsWith('mobile')) {
+      const settingsPanel = await openSystemSettings(page, testInfo);
+      if (!await settingsPanel.locator('[data-terminal-code]').isVisible()) {
+        await selectSettingsCategory(settingsPanel, 'account');
+      }
+    } else await page.locator('[data-open-account-settings]').click();
+    await page.locator('[data-my-warehouse-credentials] [data-terminal-code]').click();
+    await expect(canvas).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(canvas).toHaveJSProperty('width', 0);
+  } finally {
+    await remote.close();
+    await terminal.stop();
+    await center.stop();
+  }
+});
+
 test('单机断外网手工出入库、盘点、导出并用下载的备份换电脑继续登记', { tag: '@flow-restore' }, async ({ page }, testInfo) => {
   const portable = { NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local' };
   const oldPassword = 'warehouse-source-fixture-123';
@@ -428,6 +518,13 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     await page.locator('[data-view-target=dashboard]:visible').first().click();
     const quick = page.locator('[data-recent-item]').first();
     await expect(quick).toContainText('丁腈手套');
+    if (testInfo.project.name.startsWith('mobile')) {
+      await page.locator('.mobile-register').click();
+      await page.locator('[data-entry-item]').filter({ hasText: '丁腈手套' }).click();
+      await expect(page.locator('#material-quantity')).toHaveValue('1');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#material-quantity')).toHaveValue('');
+    }
     await quick.click();
     await expect(page.locator('#material-quantity')).toHaveValue('1');
     if (testInfo.project.name === 'desktop') await expect(page.locator('#material-quantity')).toBeFocused();
@@ -1438,7 +1535,7 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   await dashboard.locator('[data-open-modal="in"]').click();
   await expect(normalRegistration.getByRole('heading', { name: '登记入库' })).toBeVisible();
   await normalRegistration.getByRole('button', { name: '取消' }).click();
-  await dashboard.locator('[data-open-modal="out"]').first().click();
+  await page.locator('.mobile-register:visible, .dashboard-heading [data-open-modal="out"]:visible').first().click();
   await expect(normalRegistration).toHaveClass(/open/);
   await normalRegistration.getByRole('button', { name: '取消' }).click();
 
@@ -1482,15 +1579,16 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   await expect(actionCell).toHaveClass(/record-actions/);
   if (testInfo.project.name.startsWith('mobile')) {
     const row = correctionButton.locator('xpath=ancestor::tr[1]');
-    const [actionBox, typeBox, noteBox] = await Promise.all([
-      actionCell.boundingBox(),
-      row.locator('.record-type').boundingBox(),
-      row.locator('.record-note').boundingBox(),
+    const [actionBox, timeBox, repeatBox] = await Promise.all([
+      correctionButton.boundingBox(),
+      row.locator('.record-time').boundingBox(),
+      row.locator('[data-repeat-material]').boundingBox(),
     ]);
-    expect(actionBox && typeBox && noteBox).toBeTruthy();
-    expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(noteBox.x);
-    expect(actionBox.y).toBeGreaterThanOrEqual(typeBox.y);
-    expect(actionBox.y).toBeLessThan(noteBox.y);
+    expect(actionBox && timeBox && repeatBox).toBeTruthy();
+    expect(actionBox.x).toBeGreaterThanOrEqual(timeBox.x + timeBox.width);
+    expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(repeatBox.x);
+    expect(actionBox.y).toBeCloseTo(repeatBox.y, 0);
+    expect(actionBox.y + actionBox.height / 2).toBeCloseTo(timeBox.y + timeBox.height / 2, 0);
   }
 
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
@@ -1500,7 +1598,7 @@ test('图片扫码换采样比例识别后仍检查耗材归属，不自动写�
   await page.request.post(baseUrl + '/api/login', { data: { username: 'student', password: 'demo123' } });
   await page.goto(baseUrl);
   const before = await readBootstrap(page);
-  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
   const scanner = page.getByRole('dialog', { name: '扫描耗材二维码' });
   // Both are synthetic. The second pattern also misses at 75% until rotated.
   const upload = page.locator('[data-scanner-image]');
@@ -1531,7 +1629,7 @@ test('键盘扫码重试与旧域名标签只定位，不提交库存', { tag: '
   const material = before.materials.find((item) => item.active && item.trackingMode === 'quantity' && item.quantity >= 1);
   expect(material).toBeTruthy();
 
-  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
   const scanner = page.getByRole('dialog', { name: '扫描耗材二维码' });
   const code = scanner.getByLabel('耗材码或库存单元码');
   await expect(code).toBeVisible();
@@ -1564,7 +1662,7 @@ test('已核对的旧编号可扫码和直达，不改变库存', { tag: '@flow-
   await expect(modal).toHaveClass(/open/);
   await expect(page.locator('#material-name')).toHaveValue(material.name);
   await modal.getByRole('button', { name: '取消' }).click();
-  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
   const code = page.getByLabel('耗材码或库存单元码');
   await code.fill(`https://former-inventory.example.test/?material=${oldId.toUpperCase()}`);
   await code.press('Enter');
@@ -3125,11 +3223,33 @@ test('记录页自定义时间段保持紧凑并用于导出请求', { tag: '@fl
   await transactionNavigation.click();
   await expect(page.locator('[data-view="transactions"]')).toHaveClass(/active/);
 
-  const rangeSelect = page.locator('select[data-record-range]');
-  await rangeSelect.evaluate((select) => {
-    select.value = 'custom';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  const view = page.locator('[data-view="transactions"]');
+  if (testInfo.project.name.startsWith('mobile')) {
+    // The default list should start after the title/actions and two rows of filters.
+    const layout = await view.evaluate(async node => {
+      // Fractional translateY during the view transition distorts 44px DOMRects in Chromium.
+      await Promise.all(node.getAnimations().map(animation => animation.finished));
+      const box = selector => node.querySelector(selector).getBoundingClientRect();
+      const heading = box('.page-heading');
+      return {
+        toolbarHeight: box('.records-panel').top - heading.top,
+        actions: Array.from(document.querySelectorAll('.mobile-nav [data-open-scanner], .mobile-register, .records-heading-actions [data-download-records]'), button => {
+          const { width, height } = button.getBoundingClientRect();
+          return Math.min(width, height);
+        }),
+        scopeTop: box('.record-scope').top,
+        searchTop: box('#record-search').top,
+      };
+    });
+    expect(layout.toolbarHeight).toBeLessThan(180);
+    expect(layout.actions).toHaveLength(3);
+    expect(Math.min(...layout.actions)).toBeGreaterThanOrEqual(44);
+    expect(layout.searchTop).toBeCloseTo(layout.scopeTop, 1);
+    await expect(view.locator('[data-record-scope=mine]')).toHaveAttribute('aria-pressed', 'true');
+    await view.locator('[data-record-scope=all]').click();
+  }
+  await view.getByRole('combobox', { name: /记录时间/ }).click();
+  await view.getByRole('option', { name: '自定义时间段' }).click();
   const customRange = page.locator('[data-record-custom-range]');
   await expect(customRange).toBeVisible();
   const from = page.locator('[data-record-range-from]');
@@ -3143,6 +3263,20 @@ test('记录页自定义时间段保持紧凑并用于导出请求', { tag: '@fl
   expect(requestUrl.searchParams.get('from')).toBeTruthy();
   expect(requestUrl.searchParams.get('to')).toBeTruthy();
   expect(requestUrl.searchParams.get('scope')).toBe('all');
+
+  await view.getByRole('button', { name: '我的记录' }).click();
+  await view.getByRole('combobox', { name: /记录类型/ }).click();
+  await view.getByRole('option', { name: '领出库存' }).click();
+  const filtered = page.waitForRequest(request => {
+    const { pathname, searchParams } = new URL(request.url());
+    return pathname === '/api/transactions' && searchParams.get('mode') === 'page' && searchParams.get('q') === '手套';
+  });
+  await view.getByLabel('搜索记录').fill('手套');
+  const filters = new URL((await filtered).url()).searchParams;
+  expect(filters.get('type')).toBe('out');
+  expect(filters.get('scope')).toBe('mine');
+  expect(filters.get('from')).toBe(requestUrl.searchParams.get('from'));
+  expect(filters.get('to')).toBe(requestUrl.searchParams.get('to'));
 
   const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(hasHorizontalOverflow, `${testInfo.project.name} 的自定义时间段不应产生页面级横向滚动`).toBe(false);

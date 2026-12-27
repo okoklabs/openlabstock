@@ -143,6 +143,7 @@ import AlertSettings from './AlertSettings.astro';
           <h4>仓库登记凭证</h4>
           <p>个人码只用于这台电脑的共享登记。首次查看会自动生成。</p>
           <div><a class="button tonal" href="/warehouse/?mine=1"><QrCode size={16} aria-hidden="true" />查看我的个人码</a></div>
+          <button class="button tonal" type="button" data-terminal-code hidden><QrCode size={16} aria-hidden="true" />查看我的个人码</button>
         </section>
         <div class="modal-footer" data-fine-account-action hidden>
           <a class="button primary" href="https://id.okkfine.com/auth/fine/account">前往 OKK 账号中心</a>

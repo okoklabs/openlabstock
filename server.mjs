@@ -54,6 +54,8 @@ import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
 import { createWarehouseRegistration } from './src/server/warehouse-registration.mjs';
 import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import { memberBadgePath, ownMemberBadge } from './src/server/member-badge.mjs';
+import { badgePurpose, terminalBadgePath, issueBadgeTicket, lookupBadgeTicket, requireBadgeOwner,
+  rememberBadgeTicket, forgetBadgeTicket, fetchTerminalBadge } from './src/server/terminal-badge.mjs';
 import { acceptMemberLogin, activeGrant, checkMemberLogin, memberVersions, prepareMemberLogin, warehouseLoginPath } from './src/server/warehouse-identity.mjs';
 import { authorizeScopedReceiver } from './src/server/warehouse-sync.mjs';
 import {
@@ -1602,7 +1604,7 @@ async function prepareTerminalLogin(request, path, input) {
   if (attempt.limited) throw Object.assign(new Error('尝试次数过多，请稍后再试。'), { statusCode: 429 });
   if (kiosk && maintenance && typeof input.password === 'string' && input.password.length <= 128
       && verifyPassword(input.password, local)) return;
-  const authenticate = () => prepareMemberLogin(config, view.warehouseSync, input, deviceKey);
+  const authenticate = () => prepareMemberLogin(config, view.warehouseSync, input, deviceKey, !kiosk);
   let result = await authenticate();
   // A first directory refresh can finish while the password check is in flight.
   if (result.grant && result.epoch !== view.warehouseSync.accessEpoch() && config === warehouseSyncConfig) {
@@ -1976,6 +1978,17 @@ async function handleWarehouseSettings(request, response) {
   return sendJson(response, 200, { ok: true }, headers);
 }
 
+async function inventoryMemberBadge(request, view, actor, input) {
+  const { result, save, audit } = ownMemberBadge({ actor, scope: 'inventory', key: await deviceKey(true),
+    row: view.warehouseSync.memberBadge(actor.id), input });
+  if (save) {
+    view.warehouseSync.saveMemberBadge(actor.id, save);
+    await appendAuditLog(request, actor, { action: 'warehouse.' + audit, targetType: 'user', targetId: actor.id,
+      summary: { badge_create: '生成本人个人码', badge_replace: '换发本人个人码', badge_revoke: '作废本人个人码' }[audit] });
+  }
+  return result;
+}
+
 async function handleApi(request, response, url) {
   if (url.pathname === memberBadgePath && request.method === 'POST' && (scopedReceiver || warehouseSyncConfig?.mode === 'receiver')) {
     const view = requestStorage.getStore();
@@ -1983,13 +1996,7 @@ async function handleApi(request, response, url) {
     const actor = session && view.readActiveUser(session.userId);
     if (!actor) return sendJson(response, 401, { error: '请先登录实验室工作台。' });
     const input = await readJsonBody(request);
-    const { result, save, audit } = ownMemberBadge({ actor, scope: 'inventory', key: await deviceKey(true),
-      row: view.warehouseSync.memberBadge(actor.id), input });
-    if (save) {
-      view.warehouseSync.saveMemberBadge(actor.id, save);
-      await appendAuditLog(request, actor, { action: 'warehouse.' + audit, targetType: 'user', targetId: actor.id,
-        summary: { badge_create: '生成本人个人码', badge_replace: '换发本人个人码', badge_revoke: '作废本人个人码' }[audit] });
-    }
+    const result = await inventoryMemberBadge(request, view, actor, input);
     return sendJson(response, 200, result, { 'Cache-Control': 'no-store' });
   }
   if (url.pathname === warehouseSyncBaselinePath && request.method === 'GET') {
@@ -2126,12 +2133,14 @@ async function handleApi(request, response, url) {
     const now = Date.now();
     const expires = Math.min(now + sessionMaxAgeMs, preparedLogins.get(request)?.result.grant?.expiresAt ?? Infinity);
     view.createSession(token, user.id, expires);
+    rememberBadgeTicket(token, preparedLogins.get(request));
     return sendJson(response, 200, { user: publicUser(user) }, { 'Set-Cookie': `${sessionCookieName}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.ceil((expires - now) / 1000)}${secureCookieSuffix(request)}` });
   }
 
   if (url.pathname === '/api/logout' && request.method === 'POST') {
     const token = parseCookies(request.headers.cookie)[sessionCookieName];
     if (token) requestStorage.getStore().deleteSession(token);
+    forgetBadgeTicket(token);
     return sendJson(response, 200, { ok: true }, { 'Set-Cookie': `${sessionCookieName}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureCookieSuffix(request)}` });
   }
 
@@ -2404,7 +2413,10 @@ async function handleApi(request, response, url) {
       && !(workspaceSlot === 'local' && selection.hasSecondary) ? workspaceSlot : null;
     return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs, bootstrapHistory), warehouseSettings,
       ...(canEnterWarehouse(request) ? { warehouseEntry: true } : {}),
-      ...(warehouseSyncConfig?.mode === 'terminal' ? { pairedTerminal: true, localMaintenance: view.warehouseSync.isLocalSetupOwner(user.id) } : {}),
+      ...(warehouseSyncConfig?.mode === 'terminal' ? {
+        pairedTerminal: true, localMaintenance: view.warehouseSync.isLocalSetupOwner(user.id),
+        labelOrigin: new URL(warehouseSyncConfig.destination).origin,
+      } : {}),
       ...(scopedReceiver || warehouseSyncConfig?.mode === 'receiver' ? { memberBadge: true } : {}),
       ...(scopedReceiver ? { warehouseSelection: true, warehouseNames: view.warehouseNames() } : {}),
       ...(firstLedger ? { firstLedger } : {}),
@@ -3492,13 +3504,15 @@ const server = createServer(async (request, response) => {
       const body = await readJsonBody(request);
       const attempt = loginAttemptState(request, body?.username, hostTeamSlug || 'warehouse');
       if (attempt.limited) return sendJson(response, 429, { error: '尝试次数过多，请稍后再试。' });
+      const badgeGrant = body?.purpose === badgePurpose ? lookupBadgeTicket(body, hostTeamSlug) : null;
       let identity;
       if (hostTeamSlug) {
         if (!sharedPostgresRuntime?.handleWarehouseDevice || !['lab', 'either'].includes(sharedPostgresRuntime.localAuthMode)) {
           return sendJson(response, 404, { error: '团队账号登记未启用。' });
         }
         const result = await sharedPostgresRuntime.handleWarehouseDevice({ teamSlug: hostTeamSlug,
-          path: url.pathname, query: url.searchParams, headers: request.headers, body });
+          path: url.pathname, query: url.searchParams, headers: request.headers, body, badgeGrant });
+        if (badgeGrant) return sendJson(response, result.status, result.body);
         if (![200, 401].includes(result.status)) return sendJson(response, result.status, result.body, { 'Cache-Control': 'no-store' });
         identity = result.status === 200 ? result.body : null;
       } else {
@@ -3511,9 +3525,21 @@ const server = createServer(async (request, response) => {
           if (error.statusCode === 401) return sendJson(response, 403, { error: '登记机配对无效。' });
           throw error;
         }
+        if (badgeGrant) {
+          const result = await withStorageMutation(async write => {
+            if (scopedReceiver) authorizeScopedReceiver(write, body.deviceId, request.headers.authorization);
+            else authorizeWarehouseUpload(warehouseSyncConfig, request.headers.authorization);
+            const actor = write.readActiveUser(badgeGrant.memberId);
+            requireBadgeOwner(badgeGrant, actor);
+            const { code, badgeStatus } = await inventoryMemberBadge(request, write, actor, { action: 'view' });
+            return { code, badgeStatus, memberId: actor.id };
+          });
+          return sendJson(response, 200, result);
+        }
         const account = typeof body?.username === 'string' && view.readActiveUserByUsername(body.username.trim());
         identity = checkMemberLogin(binding, account, body);
       }
+      if (identity && body.badgeAccess === true) identity.badgeTicket = issueBadgeTicket(identity, hostTeamSlug);
       if (identity) loginProtection.resetAccount(attempt);
       else loginProtection.recordFailure(attempt);
       return sendJson(response, identity ? 200 : 401, identity ?? { error: '账号或密码不正确。' }, { 'Cache-Control': 'no-store' });
@@ -3680,6 +3706,21 @@ const server = createServer(async (request, response) => {
           authorizeWarehouseUpload(warehouseSyncConfig, request.headers.authorization);
         }
         const input = await readJsonBody(request);
+        if (url.pathname === terminalBadgePath && request.method === 'POST' && warehouseSyncConfig?.mode === 'terminal') {
+          // Do not hold the SQLite writer during a network request. Check the session again after it.
+          const config = warehouseSyncConfig;
+          const view = storage.readView;
+          const session = getSession(request);
+          if (!session) return sendJson(response, 401, { error: '请先登录工作台。' });
+          if (!warehouseLocalRequest(request) || view.warehouseSync.isLocalSetupOwner(session.userId)
+              || input?.memberId !== session.userId) return sendJson(response, 403, { error: '只能查看当前实验室成员本人的个人码。' });
+          const token = parseCookies(request.headers.cookie)[sessionCookieName];
+          const result = await fetchTerminalBadge(token, view.readActiveUser(session.userId), config);
+          if (config !== warehouseSyncConfig || getSession(request)?.userId !== session.userId) {
+            return sendJson(response, 401, { error: '请重新登录。' });
+          }
+          return sendJson(response, 200, result);
+        }
         if (request.method === 'POST') await prepareTerminalLogin(request, url.pathname, input);
         const buffered = createBufferedResponse();
         await withStorageMutation(async write => {

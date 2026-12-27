@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowDownToLine,
+  ArrowDownUp as RegistrationIcon,
   ArrowRightLeft,
   ArrowUpFromLine,
   Bell,
@@ -150,6 +151,14 @@ import '../styles/team-workspace.css';
       .search input:focus { border-color: var(--primary); background: var(--surface); box-shadow: 0 0 0 3px rgba(18,107,89,.12); }
       .topbar-spacer { flex: 1; }
       .personal-code-link { display: inline-flex; flex: none; align-items: center; gap: 5px; min-height: 44px; color: var(--primary); font-size: 14px; font-weight: 650; text-decoration: none; }
+      button.personal-code-link { background: transparent; border: 0; padding: 0; }
+      .terminal-code { width: min(360px, 94vw); padding: 22px; border-radius: 24px; border: 0; text-align: center; color: var(--ink); background: var(--surface); }
+      .terminal-code::backdrop { background: rgb(18 32 26 / 45%); }
+      .terminal-code h2 { margin: 0 0 6px; font-size: 20px; }
+      .terminal-code strong { overflow-wrap: anywhere; }
+      .terminal-code canvas { display: block; width: min(100%, 48dvh); margin: 12px auto; }
+      .terminal-code p { color: var(--muted); font-size: 14px; line-height: 1.5; }
+      .terminal-code .button { min-height: 44px; width: 100%; }
       .topbar-link { color: var(--muted); font-size: 12px; font-weight: 650; }
       .topbar-link:hover { color: var(--primary); }
       .notification { position: relative; }
@@ -281,6 +290,16 @@ import '../styles/team-workspace.css';
       .record-actions-header, .record-actions { width: 1%; min-width: 92px; text-align: right !important; white-space: nowrap; }
       .record-action-list { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
       .record-action-button { width: 36px; height: 36px; color: var(--primary-deep); }
+      .record-repeat {
+        display: inline-flex; position: relative; isolation: isolate; align-items: center; justify-content: center;
+        gap: 4px; height: 44px; min-width: 44px; padding: 0 11px; border: 0; border-radius: 22px;
+        background: transparent; color: var(--primary); font-size: 13px; font-weight: 650; white-space: nowrap;
+      }
+      .record-repeat::before {
+        content: ""; position: absolute; inset: 5px 0; z-index: -1; border-radius: 18px; background: var(--primary-soft);
+      }
+      .record-repeat svg { width: 18px; height: 18px; }
+      .record-repeat:hover::before { background: color-mix(in srgb, var(--primary) 18%, var(--surface)); }
       .record-action-button svg { width: 17px; height: 17px; }
       .record-action-state { display: inline-flex; align-items: center; min-height: 32px; color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
       .record-actions-empty { color: var(--muted); font-size: 14px; }
@@ -404,8 +423,7 @@ import '../styles/team-workspace.css';
       }
       .record-custom-range { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 12px; }
       .record-custom-range[hidden] { display: none; }
-      .record-custom-range label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
-      .record-custom-range input { width: 132px; height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 20px; color: var(--ink); background: transparent; font: inherit; font-size: 13px; }
+      .record-custom-range input { width: 142px; min-width: 0; height: var(--record-control); padding: 0 10px; border: 1px solid var(--line); border-radius: 22px; color: var(--ink); background: transparent; font: inherit; font-size: 14px; }
       .record-custom-range input:focus { border-color: var(--primary); outline: none; box-shadow: 0 0 0 3px rgba(18,107,89,.11); }
       .filter-select { height: 40px; padding: 0 34px 0 14px; border: 1px solid var(--line); border-radius: 20px; color: var(--muted); background: transparent; font-size: 12px; }
       select[data-m3-enhanced] { position: absolute !important; width: 1px !important; height: 1px !important; min-height: 1px !important; margin: 0 !important; padding: 0 !important; border: 0 !important; opacity: 0; pointer-events: none; }
@@ -455,7 +473,7 @@ import '../styles/team-workspace.css';
         height: var(--record-control); min-height: var(--record-control); border-radius: 22px;
         margin-block: 0; font-size: 14px;
       }
-      .record-scope .segment { height: calc(var(--record-control) - 8px); font-size: 14px; }
+      .record-scope .segment { height: calc(var(--record-control) - 8px); gap: 0; font-size: 14px; }
       .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
       .field { display: grid; gap: 6px; }
       .field.full { grid-column: 1 / -1; }
@@ -1074,8 +1092,7 @@ import '../styles/team-workspace.css';
         [data-view="transactions"] .view-toolbar > .m3-select { width: 100%; min-width: 0; }
         [data-view="transactions"] .record-scope { flex-basis: auto; }
         [data-view="transactions"] .record-custom-range { grid-column: 1 / -1; width: 100%; }
-        [data-view="transactions"] .record-custom-range label { flex: 1; }
-        [data-view="transactions"] .record-custom-range input { width: 100%; }
+        [data-view="transactions"] .record-custom-range input { flex: 1; }
         [data-view="transactions"] .toolbar-spacer { display: none; }
         .records-panel { border: 0; background: transparent; overflow: visible; }
         .records-panel .table-scroll { overflow: visible; }
@@ -1096,7 +1113,8 @@ import '../styles/team-workspace.css';
         .records-panel .record-user { grid-area: user; justify-self: end; color: var(--muted); font-size: 12px; }
         .records-panel .record-user .mini-avatar { width: 20px; height: 20px; }
         .records-panel .record-context { grid-area: context; padding-top: 3px !important; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-        .records-panel .record-context-label { display: inline; color: var(--muted); font-weight: 700; }
+        .records-panel .record-row > td.record-context { display: block; overflow-wrap: anywhere; }
+        .record-context-label { display: inline; color: var(--muted); font-weight: 700; }
         .records-panel .record-note { grid-area: note; color: var(--ink); font-size: 12px; }
         .records-panel .record-actions { grid-area: actions; display: none; width: auto; min-width: 0; padding-top: 7px !important; border-top: 1px solid #e7ece9 !important; }
         .records-panel .record-actions.has-actions { display: flex; justify-content: flex-end; }
@@ -1135,42 +1153,46 @@ import '../styles/team-workspace.css';
         .sidebar.mobile-open :is(.brand, .nav-label, .nav-item, .sidebar-note, .sidebar-version, .user-card) { animation: drawer-content-in .24s cubic-bezier(.2, 0, 0, 1) both; }
         .drawer-scrim { position: fixed; top: var(--mobile-viewport-offset-top, 0px); right: 0; bottom: auto; left: 0; z-index: 41; display: block; width: 100%; height: var(--mobile-drawer-height, 100dvh); padding: 0; border: 0; visibility: hidden; opacity: 0; pointer-events: none; background: rgba(20,30,25,.32); transition: opacity .25s linear, visibility 0s linear .25s; touch-action: none; }
         .drawer-scrim.open { visibility: visible; opacity: 1; pointer-events: auto; transition-delay: 0s; }
-        .topbar { height: 62px; gap: 10px; padding: 0 16px; }
-        .mobile-menu { display: grid; }
+        .main .topbar { position: sticky; top: 0; z-index: 19; height: 60px; gap: 4px; padding: 0 8px; background: var(--surface); }
+        .topbar :is(.mobile-menu, .notification) { display: grid; width: 44px; height: 44px; flex: 0 0 44px; }
+        .topbar .personal-code-link { flex-direction: column; justify-content: center; gap: 1px; font-size: 12px; width: 44px; }
+        .topbar .search input { height: 44px; padding-inline: 34px 8px; text-overflow: ellipsis; }
         .search { flex: 1; width: auto; }
         .topbar .topbar-spacer { display: none; }
         .topbar .search { min-width: 0; }
         .topbar-link { display: none; }
         .topbar .avatar { display: none; }
-        .content { padding: 22px 16px 93px; }
-        .page-heading { align-items: flex-start; flex-direction: column; gap: 16px; margin-bottom: 20px; }
-        .page-heading h1 { font-size: 22px; }
-        .heading-actions { width: 100%; }
-        .heading-actions .button { min-width: 0; flex: 1; line-height: 1.25; white-space: normal; }
-        .heading-actions [data-open-scanner] { width: 44px; flex: 0 0 44px; padding: 0; }
-        .heading-actions .scan-button-label { display: none; }
-        .inventory-heading-actions { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 9px; }
-        .inventory-heading-actions > [data-open-scanner] { grid-column: 1; }
-        .inventory-heading-actions > [data-open-modal] { grid-column: 2; min-width: 0; }
-        .inventory-overflow { grid-column: 3; }
-        .inventory-overflow > .icon-button { width: 44px; height: 40px; }
+        .content { padding: 14px 16px calc(90px + env(safe-area-inset-bottom)); }
+        .view > .page-heading { flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; min-height: 36px; }
+        .view > .page-heading h1 { font-size: 20px; letter-spacing: 0; }
+        .page-heading > div:first-child > p, .action-detail { display: none; }
+        .page-heading .heading-actions { display: flex; align-items: center; margin-inline-start: auto; gap: 6px; }
+        .heading-actions > .button {
+          flex: none; min-height: 44px; padding-inline: 12px; gap: 5px; border-radius: 22px;
+          line-height: 1.25; white-space: nowrap;
+        }
+        .view .page-heading .dashboard-heading-actions, .heading-actions > :is([data-open-scanner], [data-open-modal="out"]) { display: none; }
+        .inventory-overflow > .icon-button { width: 44px; height: 44px; }
         .inventory-command-menu { width: min(260px, calc(100vw - 32px)); }
-        .records-heading-actions { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 9px; }
-        .records-heading-actions > [data-open-modal] { grid-column: 1 / -1; grid-row: 1; min-width: 0; }
-        .records-heading-actions > [data-open-scanner] { grid-column: 1; grid-row: 2; }
-        .records-heading-actions > [data-download-records] { grid-column: 2; grid-row: 2; min-width: 0; }
-        .summary-grid { gap: 9px; margin-bottom: 16px; }
-        .summary-card { min-height: 116px; padding: 13px; }
-        .summary-card-top { font-size: 10px; }
-        .summary-value { margin-top: 13px; font-size: 22px; }
-        .summary-meta { margin-top: 6px; font-size: 9px; }
+        .records-intro { display: contents; }
+        [data-view="transactions"]:has([data-record-picker]:not([hidden])) [data-records-description] {
+          display: block; order: 1; flex-basis: 100%; margin: 0;
+        }
+        .record-scope .record-suffix { display: none; }
+        .daily-recent { margin-block-end: 12px; }
+        .summary-grid { gap: 8px; margin-bottom: 16px; }
+        .summary-grid .summary-card { min-height: 0; padding: 12px 14px; }
+        .summary-card-top { gap: 4px; }
+        .summary-grid .summary-icon { width: 24px; height: 24px; }
+        .summary-grid .summary-value { margin-top: 4px; font-size: 24px; font-variant-numeric: tabular-nums; line-height: 1.15; overflow-wrap: anywhere; }
+        .summary-meta { margin-top: 4px; overflow-wrap: anywhere; line-height: 1.45; }
         .panel-header { min-height: 55px; padding-inline: 14px; }
         .stock-table th, .stock-table td, .transaction-table th, .transaction-table td, .data-table th, .data-table td { padding: 11px 13px; }
         .inventory-panel .data-table { table-layout: fixed; }
         .inventory-panel .table-scroll { overflow-x: hidden; }
         .inventory-panel .data-table th, .inventory-panel .data-table td { height: 62px; padding: 9px 6px; }
         .inventory-panel .data-table :is(th, td):nth-child(2), .inventory-panel .data-table :is(th, td):nth-child(5), .inventory-panel .data-table :is(th, td):nth-child(6) { display: none; }
-        .inventory-panel .data-table thead th { height: 54px; line-height: 1.25; white-space: normal; overflow-wrap: break-word; }
+        .inventory-panel .data-table thead th { height: 44px; line-height: 1.25; white-space: normal; overflow-wrap: break-word; }
         .inventory-header-full { display: none; }
         .inventory-header-mobile { display: inline; }
         .inventory-panel .data-table :is(th, td):nth-child(1) { width: 35%; padding-left: 12px; }
@@ -1188,15 +1210,26 @@ import '../styles/team-workspace.css';
         .inventory-panel [data-inventory-quantity]::after, .inventory-panel [data-inventory-safety]::after { content: " " attr(data-unit); color: var(--muted); font-size: 9px; }
         .inventory-panel .status-chip { width: 100%; max-width: 100%; min-width: 0; justify-content: center; padding: 4px 3px; font-size: 11px; line-height: 1.2; text-align: center; white-space: normal; overflow-wrap: anywhere; }
         .inventory-panel [data-inventory-detail], .inventory-panel [data-material-qr], .inventory-panel [data-material-action] { display: none !important; }
-        .inventory-panel .material-info-action { width: 36px; height: 36px; display: grid; }
+        .inventory-panel .material-info-action { width: 44px; height: 44px; display: grid; }
         .inventory-panel .material-row-actions { gap: 0; }
-        .material-info-list { grid-template-columns: 1fr; column-gap: 0; }
-        .material-info-actions { gap: 6px; }
-        .material-info-actions .button { gap: 5px; padding-inline: 5px; }
+        .material-info-list { column-gap: 16px; }
+        .material-info-item { align-content: start; padding: 10px 0; }
+        .material-info-item.wide { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+        .material-info-item.wide span { flex-shrink: 0; }
+        .material-info-item.wide strong { text-align: end; }
+        .material-info-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 12px; }
+        .material-info-actions .button { flex: 1 0 auto; gap: 5px; padding-inline: 6px; min-height: 44px; }
+        .material-info-modal .modal-footer .button { min-height: 44px; }
         .low-stock-panel .panel-header > div { min-width: 0; }
         .low-stock-panel .stock-table { table-layout: fixed; }
+        .low-stock-panel .stock-table :is(th, td) { padding: 9px 6px; overflow-wrap: anywhere; }
+        .low-stock-panel .stock-item, .low-stock-panel .stock-item > span { min-width: 0; white-space: normal; }
+        .low-stock-panel .stock-item .item-avatar { display: none; }
+        .low-stock-panel .stock-table :is(th, td):first-child { padding-left: 12px; }
+        .low-stock-panel .stock-table :is(th, td):last-child { padding-right: 10px; }
+        .low-stock-panel .stock-table th { height: 42px; }
         .low-stock-panel .stock-table :is(th, td):nth-child(1) { width: 46%; }
-        .low-stock-panel .stock-table :is(th, td):nth-child(2) { width: 23%; white-space: nowrap; }
+        .low-stock-panel .stock-table :is(th, td):nth-child(2) { width: 23%; white-space: normal; }
         .low-stock-panel .stock-table :is(th, td):nth-child(4) { width: 31%; }
         .stock-table th:nth-child(3), .stock-table td:nth-child(3) { display: none; }
         .low-stock-panel .table-scroll { max-height: 304px; overflow-y: auto; }
@@ -1207,37 +1240,39 @@ import '../styles/team-workspace.css';
         .records-panel table, .recent-records-panel table, .records-panel tbody, .recent-records-panel tbody { display: block; width: 100%; }
         .records-panel thead, .recent-records-panel thead { display: none; }
         .records-panel tbody, .recent-records-panel tbody { display: grid; gap: 10px; }
-        .records-panel .record-row, .recent-records-panel .record-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; grid-template-areas: "type material quantity" "type time user" "type context context" "type note note"; gap: 5px 10px; min-height: 116px; padding: 14px; border: 1px solid #dce4df; border-radius: 8px; background: var(--surface); }
-        .recent-records-panel .record-row { grid-template-areas: "type material quantity" "type time user" "type note note"; min-height: 94px; }
-        .records-panel .record-row > td, .recent-records-panel .record-row > td { display: flex; align-items: center; height: auto; min-width: 0; padding: 0; border: 0; }
-        .record-type { grid-area: type; align-self: stretch; justify-content: center; border-right: 1px solid #e7ece9 !important; }
-        .record-type .type-chip { align-self: flex-start; justify-content: center; width: 46px; min-height: 30px; }
-        .record-material { grid-area: material; }
-        .record-material-wrap { min-width: 0; gap: 8px; }
-        .record-material-wrap strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* Let the title, text and footer wrap independently. Action count must not constrain the text. */
+        :is(.records-panel, .recent-records-panel) .record-row {
+          display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px;
+          padding: 12px 12px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+        }
+        :is(.records-panel, .recent-records-panel) .record-row > td {
+          display: flex; align-items: center; height: auto; min-width: 0; padding: 0; border: 0;
+        }
+        .record-type { order: 1; }
+        .record-type .type-chip { min-height: 26px; padding: 3px 8px; }
+        .record-material { order: 2; flex: 1 1 0; }
+        .record-material-wrap { min-width: 0; }
+        .record-material-copy { overflow-wrap: anywhere; white-space: normal; }
         .record-material-icon { display: none; }
-        .record-quantity { grid-area: quantity; justify-self: end; font-size: 13px; }
-        .record-time { grid-area: time; font-size: 11px !important; }
-        .record-user { grid-area: user; justify-self: end; color: var(--muted); font-size: 11px !important; }
-        .record-user .mini-avatar { width: 20px; height: 20px; }
-        .record-context { grid-area: context; padding-top: 3px !important; color: var(--muted); font-size: 11px !important; }
-        .record-context-label { display: inline; color: var(--muted); font-weight: 700; }
-        .record-note { grid-area: note; color: var(--ink); font-size: 12px !important; }
-        .records-panel .record-row { grid-template-areas: "type material quantity" "actions time user" "actions context context" "actions note note"; }
-        .records-panel .record-type, .records-panel .record-actions { border-right: 1px solid #e7ece9 !important; }
-        .records-panel .record-actions { grid-area: actions; display: none; width: auto; min-width: 0; align-self: stretch; padding: 4px 5px 0 0 !important; }
-        .records-panel .record-actions.has-action-buttons { display: flex; align-items: flex-start; justify-content: center; }
-        .records-panel .record-actions.has-action-buttons .record-action-list { width: 46px; flex-direction: column; align-items: center; gap: 4px; }
-        .records-panel .record-actions.has-action-buttons .record-action-button { width: 40px; height: 40px; }
-        .records-panel .record-actions.has-action-state { grid-area: auto; grid-column: 1 / -1; grid-row: 5; display: flex; justify-content: flex-end; width: auto; padding: 7px 0 0 !important; border-top: 1px solid #e7ece9 !important; border-right: 0 !important; }
-        .records-panel .record-actions.has-action-state .record-action-list { width: 100%; }
-        [data-view="audit"] .page-heading { align-items: flex-start; }
-        [data-view="audit"] .heading-actions, [data-view="audit"] .heading-actions .button { width: 100%; }
-        .audit-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .audit-toolbar .search { grid-column: 1 / -1; width: 100%; }
-        .audit-toolbar > .m3-select { width: 100%; min-width: 0; }
-        .audit-toolbar > .m3-select:last-of-type { grid-column: 1 / -1; }
-        .audit-toolbar .toolbar-spacer { display: none; }
+        .record-quantity { order: 3; max-width: 40%; text-align: right; overflow-wrap: anywhere; white-space: normal; }
+        .records-panel .record-row > td.record-context, .record-row > td.record-note {
+          order: 4; flex: 0 0 100%; overflow-wrap: anywhere; white-space: normal;
+          font-size: 13px !important; line-height: 1.45; margin-top: 6px;
+        }
+        .records-panel .record-row > td.record-context { display: block; }
+        .record-context-label { display: inline; font-weight: 650; }
+        .record-row > td.record-note { color: var(--ink); }
+        .records-panel .record-row > td[data-empty] { display: none; }
+        .record-row::after { content: ""; order: 5; flex-basis: 100%; margin-top: 6px; }
+        .record-time, .record-user { color: var(--muted); font-size: 12px !important; min-height: 24px; }
+        .record-time { order: 6; white-space: nowrap; }
+        .record-user { order: 7; flex: 1 1 0; }
+        .record-user .mini-avatar { display: none; }
+        .records-panel .record-actions { order: 8; margin-left: auto; width: auto; max-width: 100%; }
+        .records-panel .record-action-list { flex-wrap: wrap; gap: 2px; }
+        .records-panel .record-action-button { width: 44px; height: 44px; color: var(--muted); }
+        .records-panel .record-action-button svg { width: 19px; height: 19px; }
+        .records-panel .record-action-state { white-space: normal; overflow-wrap: anywhere; }
         .audit-panel { border: 0; background: transparent; overflow: visible; }
         .audit-panel .table-scroll { overflow: visible; }
         .audit-table, .audit-table tbody { display: block; width: 100%; }
@@ -1269,23 +1304,43 @@ import '../styles/team-workspace.css';
         .members-panel tbody td:nth-child(3) { grid-area: role; }
         .permission-grid { grid-template-columns: 1fr; gap: 8px; }
         .permission-role { padding: 13px; background: var(--surface-soft); }
-        .directory-grid { grid-template-columns: 1fr; padding-inline: 0; }
+        .directory-grid { grid-template-columns: 1fr; padding: 0; }
         .directory-panel { border: 0; background: transparent; overflow: visible; }
-        .directory-panel .panel-header { min-height: 64px; margin-bottom: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
-        .member-directory-toolbar .toolbar-count { width: 100%; }
-        .member-directory-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
-        .member-directory-toolbar .search { grid-column: 1 / -1; }
-        .member-directory-toolbar .m3-select { width: 100%; }
-        .member-directory-toolbar > .m3-select:last-of-type { grid-column: 1 / -1; }
-        .member-directory-toolbar .toolbar-count { grid-column: 1 / -1; order: 2; }
-        .directory-person-actions .member-action-button { width: 40px; height: 40px; }
-        .view-toolbar { flex-wrap: wrap; }
-        .record-scope { width: 100%; flex-basis: 100%; order: -1; }
+        .directory-panel .panel-header { display: none; }
+        .directory-person p { min-height: 0; margin-top: 8px; }
+        .directory-person-actions .member-action-button { width: 44px; height: 44px; }
+        .members-heading .heading-actions .button { padding-inline: 9px; }
+        .members-heading .tonal svg { display: none; }
+        .view-toolbar { flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+        .view-toolbar :is(.search input, .m3-select-trigger) { height: 44px; min-height: 44px; font-size: 14px; border-radius: 22px; }
         .view-toolbar .search { flex: 0 0 100%; width: 100%; order: 0; }
+        .view-toolbar .search input { text-overflow: ellipsis; }
         .view-toolbar .toolbar-select { flex: 1 1 128px; order: 1; }
+        .view-toolbar:is(.member-directory-toolbar, .audit-toolbar) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .member-directory-toolbar .search { grid-column: span 2; }
+        .member-directory-toolbar .toolbar-count { text-align: end; white-space: normal; }
+        .audit-toolbar .search { grid-column: 1 / -1; }
+        :is(.member-directory-toolbar, .audit-toolbar) > .toolbar-select { min-width: 0; }
+        :is(.member-directory-toolbar, .audit-toolbar) .m3-select-trigger { padding-inline: 10px; gap: 4px; }
+        .toolbar-select:has(:is([data-member-group-filter], [data-audit-range])) .m3-select-menu { left: 50%; translate: -50% 0; }
+        .toolbar-select:has(:is([data-member-tag-filter], [data-audit-actor], [data-filter-select="stock"])) .m3-select-menu { left: auto; right: 0; }
+        [data-view="inventory"] .view-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) 122px 44px; }
+        [data-view="inventory"] .view-toolbar > .toolbar-select { order: 0; min-width: 0; }
+        [data-view="inventory"] .warehouse-picker { grid-column: 1 / -1; }
+        [data-open-material-guide] { width: 44px; height: 44px; }
+        #inventory-search, #member-search { padding-inline: 34px 8px; min-width: 0; }
+        .record-scope { flex-basis: clamp(104px, 34%, 154px); padding-block: 0; }
+        .record-scope .segment {
+          height: var(--record-control); border-block: 4px solid transparent; border-radius: 22px;
+          background-clip: padding-box; box-shadow: none;
+        }
+        [data-view="transactions"] .view-toolbar .search { flex: 1 1 55%; min-width: 0; }
+        #record-search { padding-inline: 36px 10px; text-overflow: ellipsis; }
+        [data-view="transactions"] .view-toolbar > .toolbar-select { flex-basis: 46%; min-width: 0; }
+        [data-view="transactions"] [data-record-picker] { flex-basis: 100%; }
+        .toolbar-select:has([data-record-range]) .m3-select-menu { left: auto; right: 0; }
         [data-view="transactions"] .record-custom-range { width: 100%; order: 2; }
-        [data-view="transactions"] .record-custom-range label { flex: 1; }
-        [data-view="transactions"] .record-custom-range input { width: 100%; min-width: 0; }
+        [data-view="transactions"] .record-custom-range input { flex: 1; }
         .toolbar-spacer { display: none; }
         .view-toolbar .button { margin-left: auto; }
         .toolbar-actions { width: 100%; justify-content: flex-end; order: 2; }
@@ -1390,7 +1445,9 @@ import '../styles/team-workspace.css';
         .qr-output-actions .button { min-width: 0; padding-inline: 10px; }
         .qr-output-actions [data-print-material-qr] { grid-column: 1 / -1; }
         .scanner-source-actions { display: grid; grid-template-columns: 1fr 1fr; }
-        .scanner-source-actions .button { min-width: 0; padding-inline: 10px; }
+        .scanner-source-actions .button { min-height: 44px; min-width: 0; gap: 5px; padding-inline: 5px; white-space: normal; }
+        .scanner-viewport:not(.camera-active) { max-height: 28dvh; }
+        .scanner-modal .modal-header p { margin-top: 4px; }
         .material-qr-action { align-items: stretch; flex-direction: column; }
         .material-qr-action .button { width: 100%; }
         .tracking-summary { grid-template-columns: 1fr 1fr; }
@@ -1421,10 +1478,20 @@ import '../styles/team-workspace.css';
         .inventory-anomaly-item { align-items: stretch; flex-direction: column; }
         .inventory-anomaly-actions { justify-content: stretch; }
         .inventory-anomaly-actions .button { width: 100%; justify-content: center; }
-        .mobile-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 1fr); padding: 7px 7px calc(7px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: rgba(255,255,255,.96); box-shadow: 0 -4px 14px rgba(23,33,29,.08); }
-        .mobile-nav.without-members { grid-template-columns: repeat(3, 1fr); }
-        .mobile-nav button { display: grid; justify-items: center; gap: 4px; min-height: 44px; padding: 4px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; font-size: 9px; font-weight: 650; }
-        .mobile-nav button.active { color: var(--primary); background: var(--primary-soft); }
+        .mobile-nav {
+          position: fixed; inset: auto 0 0; z-index: 20; display: grid; grid-auto-flow: column;
+          grid-auto-columns: minmax(0, 1fr); column-gap: 4px; padding: 6px 8px calc(7px + env(safe-area-inset-bottom));
+          border-top: 1px solid var(--line); background: var(--surface);
+        }
+        .mobile-nav button {
+          display: grid; place-items: center; align-content: center; gap: 3px; min-height: 50px; padding: 3px 0;
+          border: 0; border-radius: 12px; color: var(--muted); background: transparent; font-size: 12px; font-weight: 500;
+        }
+        .mobile-nav button svg { width: 21px; height: 21px; }
+        .mobile-nav .mobile-register { color: var(--primary-deep); background: var(--primary-soft); font-weight: 650; }
+        .mobile-nav button.active { color: var(--primary); font-weight: 700; }
+        .mobile-nav button.active svg { stroke-width: 2.5; }
+        .app-shell:has([data-view="dashboard"].active [data-first-ledger]:not([hidden])) ~ .mobile-nav .mobile-register { display: none; }
       }
       @keyframes drawer-content-in { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: translateX(0); } }
       @media print {
@@ -1471,7 +1538,6 @@ import '../styles/team-workspace.css';
         .inventory-panel .status-chip { width: 100%; max-width: 100%; min-width: 0; padding: 4px 3px; font-size: 11px; line-height: 1.2; text-align: center; white-space: normal; overflow-wrap: anywhere; overflow: visible; }
         .record-time, .record-user, .record-context, .record-note, .members-panel tbody td { font-size: 12px !important; }
         .toolbar-actions .button { min-height: 44px; padding-inline: 8px; font-size: 12px; line-height: 1.25; white-space: normal; }
-        .mobile-nav button { font-size: 11px; }
         .records-load-state { padding-inline: 14px; }
         .record-pagination { justify-content: space-between; padding-inline: 10px; }
         .record-pagination-summary { min-width: 0; }
@@ -1489,8 +1555,20 @@ import '../styles/team-workspace.css';
         .inventory-panel .data-table :is(th, td):nth-child(7) { padding-inline: 2px; }
         .inventory-panel .data-table :is(th, td):nth-child(8) { width: 52px !important; padding-inline: 4px; }
       }
+      @media (max-width: 379px) {
+        .heading-actions > .button:not([data-open-scanner]) { padding-inline: 8px; }
+        .members-heading [data-add-member] svg { display: none; }
+        .inventory-panel .data-table :is(th, td):nth-child(7) { width: 57px; }
+        .inventory-panel .data-table :is(th, td):nth-child(1) { width: auto; }
+        .inventory-panel .status-chip { padding-inline: 1px; }
+        .scanner-source-actions .button svg { display: none; }
+        [data-view="inventory"] .view-toolbar { grid-template-columns: minmax(0, 1fr) 104px 44px; }
+        [data-view="inventory"] .toolbar-select .m3-select-trigger { padding-inline: 9px; gap: 4px; }
+      }
       @media (max-width: 350px) {
-        .material-info-actions .button { gap: 4px; padding-inline: 3px; font-size: 12px; }
+        .view > .page-heading h1 { font-size: 18px; }
+        .material-info-actions .button { gap: 4px; padding-inline: 3px; }
+        .material-info-actions .button svg { display: none; }
         .tracking-balance-table tr { grid-template-areas: "code code quantity" "status scope scope" "action action action"; gap: 4px 8px; padding-block: 8px; }
         .tracking-balance-table td:nth-child(5) { width: 100%; justify-self: stretch; }
         .tracking-balance-actions { width: 100%; }
@@ -1621,9 +1699,10 @@ import '../styles/team-workspace.css';
       <div class="main">
         <header class="topbar">
           <button class="icon-button mobile-menu" type="button" title="打开导航" aria-label="打开导航" aria-controls="primary-navigation" aria-expanded="false" data-menu-toggle><Menu size={20} /></button>
-          <div class="search"><Search size={16} /><label class="sr-only" for="global-search">搜索耗材或记录</label><input id="global-search" data-global-search type="search" placeholder="搜耗材、记录或扫码" enterkeyhint="search" autocomplete="off" /></div>
+          <div class="search"><Search size={16} /><label class="sr-only" for="global-search">搜索耗材或记录</label><input id="global-search" data-global-search type="search" placeholder="搜耗材或记录" enterkeyhint="search" autocomplete="off" /></div>
           <div class="topbar-spacer"></div>
           <a class="personal-code-link" href="/warehouse/?mine=lab" aria-label="我的个人码" data-open-personal-code hidden><QrCode size={18} aria-hidden="true" />个人码</a>
+          <button class="personal-code-link" type="button" data-terminal-code aria-label="我的个人码" hidden><QrCode size={18} aria-hidden="true" />个人码</button>
           <button class="icon-button notification" type="button" title="库存通知" data-open-notifications><Bell size={18} /><i class="notification-dot is-hidden" data-notification-dot></i></button><button class="avatar account-avatar" type="button" title="打开账号安全" aria-label="打开账号安全" data-open-account-settings data-current-avatar>林</button>
         </header>
 
@@ -1642,7 +1721,7 @@ import '../styles/team-workspace.css';
               <div><h1>库存总览</h1><p data-dashboard-greeting>这里是实验室耗材管理系统的实时库存情况。</p></div>
               <div class="heading-actions dashboard-heading-actions">
                 <button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记"><ScanLine size={17} /><span class="scan-button-label">扫码登记</span></button>
-                <button class="button primary" type="button" data-open-modal="out"><ArrowUpFromLine size={16} />领用 / 使用登记</button>
+                <button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记"><RegistrationIcon size={18} aria-hidden="true" /><span><span class="registration-prefix">领用 / 使用</span>登记</span></button>
                 <p class="team-scan-tip" data-team-only>
                   <strong>微信扫码</strong>
                   <span>普通耗材码可登记入库或领用</span>
@@ -1661,15 +1740,15 @@ import '../styles/team-workspace.css';
             </div>
             <div class="section-row">
               <section class="panel low-stock-panel"><div class="panel-header"><div><h2>库存预警</h2><p data-low-stock-panel-subtitle>需要及时补货的耗材</p></div><button class="text-button" type="button" data-show-low-stock>在库存中查看</button></div><div class="table-scroll"><table class="stock-table"><thead><tr><th>耗材名称</th><th>可用库存</th><th>安全库存</th><th>库存状态</th></tr></thead><tbody data-low-stock-body><tr><td colspan="4" class="empty-note">正在读取库存预警</td></tr></tbody></table></div></section>
-              <section class="panel quick-panel"><div class="panel-header"><div><h2>快捷操作</h2><p>常用的库存管理动作</p></div></div><div class="quick-list"><button class="quick-action out" type="button" data-open-modal="out"><span class="quick-action-icon"><ArrowUpFromLine size={16} /></span><span><strong>领用 / 使用登记</strong><span data-standalone-only>领取普通耗材，或登记探针等单元状态</span><span data-team-only>登记普通耗材领用</span></span><ChevronRight size={15} /></button><button class="quick-action" type="button" data-open-modal="in"><span class="quick-action-icon"><ArrowDownToLine size={16} /></span><span><strong>入库登记</strong><span>采购、归还或调拨入库</span></span><ChevronRight size={15} /></button><button class="quick-action" type="button" data-standalone-only data-open-import data-inventory-admin-only><span class="quick-action-icon"><FileSpreadsheet size={16} /></span><span><strong>批量导入库存</strong><span>选择 Excel 文件或粘贴表格</span></span><ChevronRight size={15} /></button><button class="quick-action records" type="button" data-go-my-records><span class="quick-action-icon"><ClipboardList size={16} /></span><span><strong>我的记录</strong><span>查看我登记的领用、入库和状态变更</span></span><ChevronRight size={15} /></button><button class="quick-action import" type="button" data-go-view="inventory"><span class="quick-action-icon"><Package size={16} /></span><span><strong>库存管理</strong><span>搜索耗材并查看安全库存</span></span><ChevronRight size={15} /></button></div><div class="notice"><AlertTriangle size={14} /><span data-low-stock-notice>当前库存预警会在这里显示。</span></div></section>
+              <section class="panel quick-panel"><div class="panel-header"><div><h2>快捷操作</h2><p>常用的库存管理动作</p></div></div><div class="quick-list"><button class="quick-action out" type="button" data-open-modal="out"><span class="quick-action-icon"><RegistrationIcon size={18} aria-hidden="true" /></span><span><strong>领用 / 使用登记</strong><span data-standalone-only>领取普通耗材，或登记探针等单元状态</span><span data-team-only>登记普通耗材领用</span></span><ChevronRight size={15} /></button><button class="quick-action" type="button" data-open-modal="in"><span class="quick-action-icon"><ArrowDownToLine size={16} /></span><span><strong>入库登记</strong><span>采购、归还或调拨入库</span></span><ChevronRight size={15} /></button><button class="quick-action" type="button" data-standalone-only data-open-import data-inventory-admin-only><span class="quick-action-icon"><FileSpreadsheet size={16} /></span><span><strong>批量导入库存</strong><span>选择 Excel 文件或粘贴表格</span></span><ChevronRight size={15} /></button><button class="quick-action records" type="button" data-go-my-records><span class="quick-action-icon"><ClipboardList size={16} /></span><span><strong>我的记录</strong><span>查看我登记的领用、入库和状态变更</span></span><ChevronRight size={15} /></button><button class="quick-action import" type="button" data-go-view="inventory"><span class="quick-action-icon"><Package size={16} /></span><span><strong>库存管理</strong><span>搜索耗材并查看安全库存</span></span><ChevronRight size={15} /></button></div><div class="notice"><AlertTriangle size={14} /><span data-low-stock-notice>当前库存预警会在这里显示。</span></div></section>
             </div>
             <section class="panel" style="margin-bottom:18px"><div class="panel-header"><div><h2>出入库趋势</h2><p>根据真实流水汇总的最近 6 个月记录笔数</p></div><span class="status-chip ok">近 6 个月</span></div><div class="chart"><div class="chart-legend"><span><i class="legend-dot"></i>入库</span><span><i class="legend-dot out"></i>出库</span></div><div class="bars" data-trend-bars></div></div></section>
             <section class="panel recent-records-panel"><div class="panel-header"><div><h2 data-recent-heading>最近动态</h2><p data-recent-description>团队成员最近的库存活动</p></div><button class="text-button" type="button" data-go-all-records data-all-records-label>全部记录</button></div><div class="table-scroll"><table class="transaction-table"><thead><tr><th>时间</th><th>类型</th><th>耗材</th><th>数量</th><th>操作人</th><th>备注</th></tr></thead><tbody data-recent-body></tbody></table></div></section>
           </section>
 
           <section class="view" data-view="inventory">
-            <div class="page-heading"><div><h1>库存管理</h1><p>维护耗材基础信息，实时掌握可用数量。</p></div><div class="heading-actions inventory-heading-actions"><button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记"><ScanLine size={16} /><span class="scan-button-label">扫码登记</span></button><button class="button primary" type="button" data-open-modal="out"><ArrowUpFromLine size={16} />领用 / 使用登记</button><div class="inventory-overflow" data-inventory-overflow><button class="icon-button" type="button" title="更多库存操作" aria-label="更多库存操作" aria-haspopup="menu" aria-expanded="false" aria-controls="inventory-command-menu" data-inventory-more><MoreVertical size={19} /></button><button class="inventory-command-scrim" type="button" aria-label="关闭更多库存操作" tabindex="-1" data-inventory-more-scrim></button><div class="inventory-command-menu" id="inventory-command-menu" role="menu" aria-hidden="true" data-inventory-command-menu><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="batch"><Printer size={18} />批量打印标签</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="export"><FileSpreadsheet size={18} />导出库存统计</button><button class="inventory-command-item is-hidden" type="button" role="menuitem" data-inventory-action="transfer"><ArrowRightLeft size={18} />仓库调拨</button><div class="inventory-command-divider" role="separator" data-inventory-admin-only></div><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="stocktake" data-inventory-admin-only><ClipboardCheck size={18} />盘点任务</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="add" data-inventory-admin-only><Package size={18} />新增耗材</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="import" data-inventory-admin-only><Upload size={18} />导入库存</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="template" data-inventory-admin-only><Download size={18} />下载导入模板</button></div></div><div class="inventory-action-proxies" aria-hidden="true"><button type="button" tabindex="-1" data-open-batch-labels></button><button type="button" tabindex="-1" data-add-material data-inventory-admin-only></button><button type="button" tabindex="-1" data-open-import data-inventory-admin-only></button><button type="button" tabindex="-1" data-download-template data-inventory-admin-only></button><button type="button" tabindex="-1" data-download-inventory></button></div></div></div>
-            <div class="view-toolbar"><div class="search"><Search size={16} /><label class="sr-only" for="inventory-search">搜索库存</label><input id="inventory-search" type="search" placeholder="名称、规格或扫码" enterkeyhint="search" data-filter="inventory" /></div><div class="warehouse-picker" hidden><select class="filter-select" aria-label="库存仓库" data-stock-warehouse><option value="">全部仓库</option></select></div><select class="filter-select" data-filter-select="stock"><option value="active">全部在用</option><option value="low">库存预警</option><option value="expired">有过期批次</option><option value="expiring">有临期批次</option><option value="ok">库存正常</option><option value="archived" data-material-admin-filter>已归档</option></select><button class="icon-button" type="button" title="查看耗材状态说明" aria-label="查看耗材状态说明" data-open-material-guide><Info size={17} /></button><span class="toolbar-spacer"></span></div>
+            <div class="page-heading"><div><h1>库存管理</h1><p>维护耗材基础信息，实时掌握可用数量。</p></div><div class="heading-actions inventory-heading-actions"><button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记"><ScanLine size={16} /><span class="scan-button-label">扫码<span class="action-detail">登记</span></span></button><button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记"><RegistrationIcon size={18} aria-hidden="true" /><span><span class="registration-prefix">领用 / 使用</span>登记</span></button><div class="inventory-overflow" data-inventory-overflow><button class="icon-button" type="button" title="更多库存操作" aria-label="更多库存操作" aria-haspopup="menu" aria-expanded="false" aria-controls="inventory-command-menu" data-inventory-more><MoreVertical size={19} /></button><button class="inventory-command-scrim" type="button" aria-label="关闭更多库存操作" tabindex="-1" data-inventory-more-scrim></button><div class="inventory-command-menu" id="inventory-command-menu" role="menu" aria-hidden="true" data-inventory-command-menu><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="batch"><Printer size={18} />批量打印标签</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="export"><FileSpreadsheet size={18} />导出库存统计</button><button class="inventory-command-item is-hidden" type="button" role="menuitem" data-inventory-action="transfer"><ArrowRightLeft size={18} />仓库调拨</button><div class="inventory-command-divider" role="separator" data-inventory-admin-only></div><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="stocktake" data-inventory-admin-only><ClipboardCheck size={18} />盘点任务</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="add" data-inventory-admin-only><Package size={18} />新增耗材</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="import" data-inventory-admin-only><Upload size={18} />导入库存</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="template" data-inventory-admin-only><Download size={18} />下载导入模板</button></div></div><div class="inventory-action-proxies" aria-hidden="true"><button type="button" tabindex="-1" data-open-batch-labels></button><button type="button" tabindex="-1" data-add-material data-inventory-admin-only></button><button type="button" tabindex="-1" data-open-import data-inventory-admin-only></button><button type="button" tabindex="-1" data-download-template data-inventory-admin-only></button><button type="button" tabindex="-1" data-download-inventory></button></div></div></div>
+            <div class="view-toolbar"><div class="search"><Search size={16} /><label class="sr-only" for="inventory-search">搜索库存</label><input id="inventory-search" type="search" placeholder="名称、规格或扫码" enterkeyhint="search" data-filter="inventory" /></div><div class="warehouse-picker" hidden><select class="filter-select" aria-label="库存仓库" data-stock-warehouse><option value="">全部仓库</option></select></div><select class="filter-select" aria-label="库存状态" data-filter-select="stock"><option value="active">全部在用</option><option value="low">库存预警</option><option value="expired">有过期批次</option><option value="expiring">有临期批次</option><option value="ok">库存正常</option><option value="archived" data-material-admin-filter>已归档</option></select><button class="icon-button" type="button" title="查看耗材状态说明" aria-label="查看耗材状态说明" data-open-material-guide><Info size={17} /></button><span class="toolbar-spacer"></span></div>
             <p data-stock-summary role="status" hidden></p>
             <section class="panel inventory-panel">
               <nav class="record-pagination" data-inventory-pagination hidden aria-label="耗材库存分页"><button class="icon-button" type="button" data-inventory-previous title="上一页" aria-label="上一页"><ChevronLeft size={18} /></button><span class="record-pagination-summary" aria-live="polite"><span data-inventory-range>第 0–0 种，共 0 种</span><strong data-inventory-page>第 1 / 1 页</strong></span><button class="icon-button" type="button" data-inventory-next title="下一页" aria-label="下一页"><ChevronRight size={18} /></button></nav>
@@ -1679,19 +1758,82 @@ import '../styles/team-workspace.css';
           </section>
 
           <section class="view" data-view="transactions">
-            <div class="page-heading"><div><h1>库存活动记录</h1><p data-records-description>查看全部或仅自己的流水；普通耗材记录领用去向，探针等库存单元记录使用状态。</p></div><div class="heading-actions records-heading-actions"><button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记"><ScanLine size={16} /><span class="scan-button-label">扫码登记</span></button><button class="button" type="button" data-download-records><Download size={15} />导出记录</button><button class="button primary" type="button" data-open-modal="out"><ArrowUpFromLine size={16} />领用 / 使用登记</button></div></div>
-            <div class="view-toolbar"><div class="segmented record-scope" role="group" aria-label="记录范围"><button class="segment active" type="button" data-record-scope="all" aria-pressed="true">全部记录</button><button class="segment" type="button" data-record-scope="mine" aria-pressed="false">我的记录</button></div><div class="search"><Search size={16} /><label class="sr-only" for="record-search">搜索记录</label><input id="record-search" placeholder="搜索耗材、操作人、盒号、位置或备注" data-filter="records" /></div><select class="filter-select" data-record-type><option value="all">全部类型</option><option value="in">入库</option><option value="out">领出库存</option><option value="use">使用登记</option><option value="inventory_event">状态 / 归属变更</option></select><select class="filter-select" data-record-range><option value="30">近 30 天</option><option value="month">本月</option><option value="90">近 90 天</option><option value="year">今年以来</option><option value="all">全部时间</option><option value="custom">自定义时间段</option></select><div class="warehouse-picker" data-record-picker hidden><select class="filter-select" aria-label="流水仓库" data-record-warehouse><option value="">全部仓库</option></select></div><div class="record-custom-range" data-record-custom-range hidden><label><span>从</span><input type="date" data-record-range-from aria-label="记录开始日期" /></label><span aria-hidden="true">至</span><label><span>到</span><input type="date" data-record-range-to aria-label="记录结束日期" /></label></div><span class="toolbar-spacer"></span></div>
+            <div class="page-heading records-heading">
+              <div class="records-intro">
+                <h1>库存活动记录</h1>
+                <p data-records-description>查看全部或仅自己的流水；普通耗材记录领用去向，探针等库存单元记录使用状态。</p>
+              </div>
+              <div class="heading-actions records-heading-actions">
+                <button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记">
+                  <ScanLine size={18} /><span class="scan-button-label">扫码登记</span>
+                </button>
+                <button class="button" type="button" data-download-records aria-label="导出记录" title="导出记录">
+                  <Download size={16} /><span>导出<span class="record-suffix">记录</span></span>
+                </button>
+                <button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记">
+                  <RegistrationIcon size={18} aria-hidden="true" /><span><span class="registration-prefix">领用 / 使用</span>登记</span>
+                </button>
+              </div>
+            </div>
+            <div class="view-toolbar">
+              <div class="segmented record-scope" role="group" aria-label="记录范围">
+                <button class="segment active" type="button" data-record-scope="all" aria-label="全部记录" aria-pressed="true">全部<span class="record-suffix">记录</span></button>
+                <button class="segment" type="button" data-record-scope="mine" aria-label="我的记录" aria-pressed="false">我的<span class="record-suffix">记录</span></button>
+              </div>
+              <div class="search">
+                <Search size={16} />
+                <label class="sr-only" for="record-search">搜索记录</label>
+                <input id="record-search" placeholder="搜索耗材、操作人等" title="搜索耗材、操作人、盒号、位置或备注" data-filter="records" />
+              </div>
+              <select class="filter-select" data-record-type aria-label="记录类型">
+                <option value="all">全部类型</option>
+                <option value="in">入库</option>
+                <option value="out">领出库存</option>
+                <option value="use">使用登记</option>
+                <option value="inventory_event">状态 / 归属变更</option>
+              </select>
+              <select class="filter-select" data-record-range aria-label="记录时间">
+                <option value="30">近 30 天</option>
+                <option value="month">本月</option>
+                <option value="90">近 90 天</option>
+                <option value="year">今年以来</option>
+                <option value="all">全部时间</option>
+                <option value="custom">自定义时间段</option>
+              </select>
+              <div class="warehouse-picker" data-record-picker hidden>
+                <select class="filter-select" aria-label="流水仓库" data-record-warehouse><option value="">全部仓库</option></select>
+              </div>
+              <div class="record-custom-range" data-record-custom-range hidden>
+                <input type="date" data-record-range-from aria-label="记录开始日期" />
+                <span aria-hidden="true">至</span>
+                <input type="date" data-record-range-to aria-label="记录结束日期" />
+              </div>
+              <span class="toolbar-spacer"></span>
+            </div>
             <section class="panel records-panel"><div class="records-load-state" data-records-loading hidden><div class="m3-linear-progress" aria-hidden="true"></div><div class="records-load-copy"><span data-records-loading-label>正在加载完整流水</span><button class="button" type="button" data-retry-records hidden>重试</button></div></div><div class="table-scroll"><table class="data-table"><thead><tr><th>时间</th><th>类型</th><th>耗材</th><th>数量</th><th>操作人</th><th title="入库为供应商，领用 / 使用为房间号、领用人或项目">来源 / 去向</th><th>备注</th><th class="record-actions-header">操作</th></tr></thead><tbody data-records-body></tbody></table></div><nav class="record-pagination" data-record-pagination hidden aria-label="库存活动记录分页"><button class="icon-button" type="button" data-record-page-previous title="上一页" aria-label="上一页"><ChevronLeft size={18} /></button><span class="record-pagination-summary"><span data-record-page-range>第 0–0 条，共 0 条</span><strong data-record-page-label>第 1 / 1 页</strong></span><button class="icon-button" type="button" data-record-page-next title="下一页" aria-label="下一页"><ChevronRight size={18} /></button></nav></section>
           </section>
 
           <section class="view" data-view="members">
-            <div class="page-heading"><div><h1 data-members-page-title>成员管理</h1><p data-members-page-description>组内成员使用账号登录，无需邮箱；权限按身份分级管理。</p></div><div class="heading-actions"><a class="button tonal" href="/warehouse/?setup=1" data-manage-warehouse-badges hidden><ScanLine size={16} aria-hidden="true" /><span>个人码与卡片</span></a><button class="button tonal" type="button" data-open-permissions><ShieldCheck size={16} />身份与权限</button><button class="button primary" type="button" data-add-member><Plus size={16} />添加成员</button></div></div>
-            <div class="view-toolbar member-directory-toolbar"><div class="search"><Search size={16} /><label class="sr-only" for="member-search">搜索成员</label><input id="member-search" placeholder="搜索姓名、职责、分组或标签" data-filter="members" /></div><select class="filter-select" data-member-role-filter aria-label="按身份筛选"><option value="all">全部身份</option><option value="admin">系统所有者 / 系统管理员</option><option value="inventory">库存管理员</option><option value="member">普通成员</option></select><select class="filter-select" data-member-group-filter aria-label="按组织分组筛选"><option value="all">全部分组</option></select><select class="filter-select" data-member-tag-filter aria-label="按成员标签筛选"><option value="all">全部标签</option></select><span class="toolbar-spacer"></span><span class="toolbar-count" data-member-filter-count>0 / 0 位</span></div>
+            <div class="page-heading members-heading">
+              <div><h1 data-members-page-title>成员管理</h1><p data-members-page-description>组内成员使用账号登录，无需邮箱，权限按身份分级管理。</p></div>
+              <div class="heading-actions">
+                <a class="button tonal" href="/warehouse/?setup=1" data-manage-warehouse-badges hidden>
+                  <ScanLine size={16} aria-hidden="true" /><span>个人码与卡片</span>
+                </a>
+                <button class="button tonal" type="button" data-open-permissions aria-label="身份与权限" title="身份与权限">
+                  <ShieldCheck size={16} /><span><span class="action-detail">身份与</span>权限</span>
+                </button>
+                <button class="button primary" type="button" data-add-member aria-label="添加成员">
+                  <Plus size={16} /><span>添加<span class="action-detail">成员</span></span>
+                </button>
+              </div>
+            </div>
+            <div class="view-toolbar member-directory-toolbar"><div class="search"><Search size={16} /><label class="sr-only" for="member-search">搜索成员</label><input id="member-search" placeholder="搜索姓名、职责或分组" title="搜索姓名、职责、分组或标签" data-filter="members" /></div><select class="filter-select" data-member-role-filter aria-label="按身份筛选"><option value="all">全部身份</option><option value="admin">系统所有者 / 系统管理员</option><option value="inventory">库存管理员</option><option value="member">普通成员</option></select><select class="filter-select" data-member-group-filter aria-label="按组织分组筛选"><option value="all">全部分组</option></select><select class="filter-select" data-member-tag-filter aria-label="按成员标签筛选"><option value="all">全部标签</option></select><span class="toolbar-spacer"></span><span class="toolbar-count" data-member-filter-count>0 / 0 位</span></div>
             <section class="panel directory-panel"><div class="panel-header"><div><h2>成员目录</h2><p data-directory-description>所有启用中的成员都可以查看负责范围和联系方式。</p></div><span class="toolbar-count" data-directory-count></span></div><div class="directory-grid" data-directory-body></div><p class="empty-note is-hidden" data-directory-empty>没有符合条件的成员</p></section>
           </section>
 
           <section class="view" data-view="audit">
-            <div class="page-heading"><div><h1>系统审计</h1><p>查看账号、权限、组织、设置和库存配置的管理员操作。</p></div><div class="heading-actions"><button class="button" type="button" data-download-audit><Download size={15} />导出审计记录</button></div></div>
+            <div class="page-heading"><div><h1>系统审计</h1><p>查看账号、权限、组织、设置和库存配置的管理员操作。</p></div><div class="heading-actions"><button class="button" type="button" data-download-audit aria-label="导出审计记录"><Download size={15} />导出审计记录</button></div></div>
             <div class="view-toolbar audit-toolbar"><div class="search"><Search size={16} /><label class="sr-only" for="audit-search">搜索审计记录</label><input id="audit-search" placeholder="搜索操作者、对象、动作或请求编号" data-filter="audit" /></div><select class="filter-select" data-audit-type aria-label="按对象类型筛选"><option value="all">全部对象</option><option value="user">成员与权限</option><option value="settings">实验室设置</option><option value="group">组织分组</option><option value="tag">成员标签</option><option value="material">耗材档案</option><option value="inventory_status">库存状态</option><option value="inventory_unit">库存单元</option><option value="inventory_anomaly">异常修复</option><option value="stocktake">盘点任务</option><option value="database">数据库</option></select><select class="filter-select" data-audit-range aria-label="按时间筛选"><option value="30">近 30 天</option><option value="90">近 90 天</option><option value="year">今年以来</option><option value="all">全部时间</option></select><select class="filter-select" data-audit-actor aria-label="按操作者筛选"><option value="all">全部操作者</option></select><span class="toolbar-spacer"></span></div>
             <section class="panel audit-panel"><div class="records-load-state" data-audit-loading hidden><div class="m3-linear-progress" aria-hidden="true"></div><div class="records-load-copy"><span data-audit-loading-label>正在读取系统审计记录</span><button class="button" type="button" data-retry-audit hidden>重试</button></div></div><div class="table-scroll"><table class="data-table audit-table"><thead><tr><th>时间</th><th>操作者</th><th>操作</th><th>对象</th><th>来源</th><th><span class="sr-only">查看详情</span></th></tr></thead><tbody data-audit-body><tr><td colspan="6" class="empty-note">打开后读取系统审计记录</td></tr></tbody></table></div><nav class="record-pagination" data-audit-pagination hidden aria-label="系统审计记录分页"><button class="icon-button" type="button" data-audit-page-previous title="上一页" aria-label="上一页"><ChevronLeft size={18} /></button><span class="record-pagination-summary"><span data-audit-page-range>第 0–0 条，共 0 条</span><strong data-audit-page-label>第 1 / 1 页</strong></span><button class="icon-button" type="button" data-audit-page-next title="下一页" aria-label="下一页"><ChevronRight size={18} /></button></nav></section>
           </section>
@@ -1700,7 +1842,20 @@ import '../styles/team-workspace.css';
     </div>
     <button class="drawer-scrim" type="button" aria-label="关闭导航" data-drawer-scrim></button>
 
-    <nav class="mobile-nav" aria-label="移动端导航"><button class="active" type="button" data-view-target="dashboard"><LayoutDashboard size={18} />总览</button><button type="button" data-view-target="inventory"><Package size={18} />库存</button><button type="button" data-view-target="transactions"><ClipboardList size={18} />记录</button><button type="button" data-view-target="members"><Users size={18} />成员</button></nav>
+    <dialog class="terminal-code" data-terminal-code-dialog aria-labelledby="terminal-code-title">
+      <h2 id="terminal-code-title">我的个人码</h2>
+      <strong></strong>
+      <canvas hidden aria-label="本人个人码"></canvas>
+      <p role="status"></p>
+      <button class="button primary" autofocus type="button">关闭</button>
+    </dialog>
+    <nav class="mobile-nav" aria-label="常用操作">
+      <button class="active" type="button" data-view-target="dashboard"><LayoutDashboard size={19} />首页</button>
+      <button type="button" data-view-target="inventory"><Package size={19} />库存</button>
+      <button class="mobile-register" type="button" data-open-modal="out" aria-label="登记领用或入库" aria-haspopup="dialog"><RegistrationIcon size={20} aria-hidden="true" />登记</button>
+      <button type="button" data-open-scanner aria-haspopup="dialog"><ScanLine size={19} />扫码</button>
+      <button type="button" data-view-target="transactions" data-mine-shortcut><ClipboardList size={19} />我的记录</button>
+    </nav>
 
     <template data-inventory-row-template><tr><td><button class="stock-item material-info-trigger" type="button" title="查看耗材详情" data-material-info><span class="item-avatar" aria-hidden="true" data-inventory-initial>耗</span><span><strong data-inventory-name>耗材</strong><span data-inventory-spec><span class="spec-label">规格、型号：</span><span data-spec-value></span></span><span class="tracking-mode-label" data-inventory-tracking hidden>按状态统计</span></span></button></td><td data-inventory-category></td><td><div class="inventory-quantity-stack"><strong class="stock-number" data-inventory-quantity></strong><small data-inventory-total hidden></small></div></td><td data-inventory-safety></td><td data-inventory-unit></td><td data-inventory-updated></td><td><span class="status-chip" data-inventory-status></span></td><td class="member-actions"><span class="material-row-actions"><button class="icon-button member-action-button material-info-action" type="button" title="查看耗材详情" aria-label="查看耗材详情" data-material-info><Info size={18} /></button><button class="icon-button member-action-button" type="button" title="查看库存明细" data-inventory-detail><ClipboardList size={18} /></button><button class="icon-button member-action-button" type="button" title="查看二维码标签" data-material-qr><QrCode size={18} /></button><button class="icon-button member-action-button" type="button" title="管理耗材" data-material-action><MoreVertical size={18} /></button></span></td></tr></template>
     <div class="modal-backdrop" data-modal="transfers">
@@ -1742,7 +1897,8 @@ import '../styles/team-workspace.css';
       </section>
     </div>
     <template data-member-action-icon-template><MoreVertical size={18} /></template>
-    <template data-inventory-register-icon-template><ClipboardList size={16} /></template>
+    <template data-registration-icon><RegistrationIcon size={20} aria-hidden="true" /></template>
+    <template data-inventory-detail-icon><ClipboardList size={16} /></template>
     <template data-inventory-more-icon-template><MoreVertical size={18} /></template>
     <template data-inventory-in-icon-template><ArrowDownToLine size={16} /></template>
     <template data-inventory-qr-icon-template><QrCode size={18} /></template>
@@ -1762,6 +1918,9 @@ import '../styles/team-workspace.css';
     <div class="modal-backdrop" data-modal="transaction"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="transaction-title"><div class="modal-header"><div><h2 id="transaction-title">领用 / 使用登记</h2><p data-transaction-subtitle>普通耗材登记数量，探针等耗材进入具体盒子或位置</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div>
             <form data-transaction-form>
             <div class="modal-body"><div class="segmented" role="group" aria-label="登记类型"><button class="segment" type="button" data-transaction-type="in" aria-pressed="false"><ArrowDownToLine size={14} /> 入库</button><button class="segment active" type="button" data-transaction-type="out" aria-pressed="true"><ArrowUpFromLine size={14} /> 领用 / 使用</button></div>
+            <div class="daily-recent" data-entry-recent hidden>
+              <strong>最近领用</strong><div data-entry-choices></div>
+            </div>
             <div class="form-grid">
             <div class="field full"><div class="field-heading"><label for="material-name">搜索或填写耗材名称</label><button class="field-inline-action" type="button" data-open-scanner-from-transaction><ScanLine size={14} />扫描二维码</button></div><input id="material-name" list="material-options" data-next-field="material-quantity" placeholder="输入名称或规格选择耗材" autocomplete="off" required /><datalist id="material-options" data-material-options></datalist><span class="field-hint" data-material-hint>选择已有耗材；探针等耗材会进入具体盒子或位置</span></div>
             <div class="field full" data-registration-scope hidden><label for="registration-warehouse">登记仓库</label><select id="registration-warehouse" disabled></select></div>

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { createBuildInfo } from '../../src/server/build-info.mjs';
@@ -28,7 +29,7 @@ const existingMaterial = {
 test.use({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai' });
 
 // Serve the real build while isolating the shared API from any deployed workspace.
-async function serveWorkspace(page, { role = 'member', materials = [], recentlyUsedMaterialIds = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [], pairedTerminal = false, warehouseSelection = false }) {
+async function serveWorkspace(page, { role = 'member', materials = [], recentlyUsedMaterialIds = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [], pairedTerminal = false, origin = workspaceUrl, labelOrigin, warehouseSelection = false }) {
   const user = {
     id: userId ?? '6af51843-e527-4dee-9e03-11aa91f54b33',
     username: 'stock-regression',
@@ -45,6 +46,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], recentlyU
   const bootstrap = {
     build,
     pairedTerminal,
+    labelOrigin,
     warehouseSelection,
     warehouseSettings,
     warehouseEntry: warehouseSettings === 'terminal',
@@ -83,7 +85,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], recentlyU
   await page.context().route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin !== workspaceUrl) return route.abort();
+    if (url.origin !== origin) return route.abort();
     if (request.method() === 'GET' && url.pathname === '/api/bootstrap') {
       if (!signedIn) return route.fulfill({ status: 401, json: {} });
       return route.fulfill({ json: bootstrap });
@@ -105,7 +107,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], recentlyU
     return route.fulfill({ status: 404 });
   });
 
-  await page.goto(workspaceUrl);
+  await page.goto(origin);
   return writes;
 }
 
@@ -395,6 +397,104 @@ test('库存搜索按名称和规格找同一项，名称和信息按钮打开�
   expect(errors).toEqual([]);
 });
 
+test('配对登记机从本机地址打印与网页完全相同的耗材二维码', async ({ page, browser }) => {
+  const terminal = await browser.newPage({ viewport: page.viewportSize(), serviceWorkers: 'block' });
+  const options = { materials: [existingMaterial], role: 'admin', owner: true };
+  const download = async (target) => {
+    await target.locator('[data-view-target=inventory]:visible').first().click();
+    await target.locator('[data-inventory-body] [data-material-info]:visible').first().click();
+    await target.locator('[data-material-info-qr]').click();
+    const file = target.waitForEvent('download');
+    await target.locator('[data-download-material-qr]').click();
+    return readFile(await (await file).path());
+  };
+  try {
+    await serveWorkspace(page, options);
+    await serveWorkspace(terminal, { ...options, build: local, origin: 'http://127.0.0.1:4388',
+      warehouseSettings: 'terminal', pairedTerminal: true, labelOrigin: workspaceUrl });
+    const web = await download(page);
+    const station = await download(terminal);
+    expect(web.length).toBeGreaterThan(1000);
+    expect(station.equals(web)).toBe(true);
+    await expect(terminal.locator('[data-modal=material-qr]')).toContainText(new URL(workspaceUrl).host);
+    await expect(terminal.locator('[data-modal=material-qr]')).not.toContainText('本机地址');
+  } finally { await terminal.close(); }
+});
+
+test('我的记录按当前耗材重新登记，不复用数量、去向或探针格位', async ({ page }, testInfo) => {
+  const userId = '6af51843-e527-4dee-9e03-11aa91f54b33';
+  const probe = { ...existingMaterial, id: '6980b71a-3877-49c4-9f75-448c9f432328', name: '探针', trackingMode: 'tracked', availableQuantity: 0 };
+  const empty = { ...existingMaterial, id: '228e80ff-3375-4873-9209-54b23ab4ad95', name: '空盒', availableQuantity: 0 };
+  const writes = await serveWorkspace(page, { materials: [existingMaterial, probe, empty], userId,
+    role: 'admin', build: testInfo.project.name === 'tablet-900x1200' ? hosted : local });
+  const occurredAt = '2026-10-06T08:00:00.000Z';
+  const record = { id: 'test-history', userId, userName: '甲', type: 'out', materialId: existingMaterial.id,
+    materialName: '旧名称', sourceType: 'manual', quantity: 9, unit: '盒', counterparty: '旧去向', note: '旧备注', occurredAt };
+  const items = [
+    { kind: 'transaction', occurredAt, record },
+    { kind: 'event', occurredAt, event: { ...record, id: 'test-use', eventType: 'use', materialId: probe.id,
+      materialName: probe.name, inventoryUnitId: 'old-unit', inventoryUnitLabel: '探针盒 A', fromPositionCode: '第 3 排第 6 格', fromStatusName: '已开封',
+      counterparty: '低温实验室 · 样品表面形貌测量', note: '样品编号 SAMPLE-2026-10-06-TEST-0402' } },
+    { kind: 'event', occurredAt, event: { ...record, id: 'test-status', eventType: 'state_change', materialId: probe.id,
+      materialName: probe.name, inventoryUnitId: 'old-unit', inventoryUnitLabel: '探针盒 A', fromStatusName: '未开封', toStatusName: '已开封' } },
+    { kind: 'transaction', occurredAt, record: { ...record, id: 'test-missing', materialId: 'removed' } },
+    { kind: 'transaction', occurredAt, record: { ...record, id: 'test-empty', materialId: empty.id } },
+    { kind: 'transaction', occurredAt, record: { ...record, id: 'test-corrected', correctedQuantity: 0 } },
+  ];
+  await page.route('**/api/transactions?*', route => route.fulfill({ json: { items, total: items.length, hasMore: false, nextCursor: '' } }));
+  await page.route('**/api/inventory-units?*', route => route.fulfill({ json: {
+    material: probe, summary: { sharedUsable: 0, reservedUsable: 5, unavailable: 0, total: 5 }, statuses: [], units: [],
+  } }));
+  await page.locator('[data-view-target=transactions]:visible').first().click();
+  await page.locator('[data-record-scope=mine]').click();
+  const repeat = page.locator('[data-repeat-material]');
+  await expect(repeat).toHaveCount(2);
+  const row = page.locator('.record-row').filter({ has: page.locator('[data-repeat-material="' + probe.id + '"]') });
+  await expect(row.locator('.record-material-detail')).toHaveText('探针盒 A · 第 3 排第 6 格');
+  await expect(page.locator('[data-records-body] [data-open-record-unit]')).toHaveCount(0);
+  await expect(page.locator('[data-record-type="inventory_event"] .record-context')).toContainText('未开封 → 已开封');
+  if (testInfo.project.name.startsWith('mobile')) {
+    await expect(row.locator('[data-correct-inventory-event]')).toBeVisible();
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const { actions, textWidth, cardWidth, time } = await row.evaluate(node => ({
+        actions: Array.from(node.querySelectorAll('.record-actions button'), el => el.getBoundingClientRect().toJSON()),
+        textWidth: node.querySelector('.record-context').clientWidth, cardWidth: node.clientWidth,
+        time: node.querySelector('.record-time').getBoundingClientRect().toJSON(),
+      }));
+      expect(actions).toHaveLength(2);
+      expect(textWidth).toBeGreaterThanOrEqual(cardWidth - 28);
+      for (const [i, action] of actions.entries()) {
+        expect(Math.min(action.width, action.height)).toBeGreaterThanOrEqual(44);
+        expect(action.left).toBeGreaterThanOrEqual(actions[i - 1]?.right ?? time.right);
+        expect(action.y).toBeCloseTo(actions[0].y, 0);
+      }
+      await page.screenshot({ path: testInfo.outputPath('actions-' + width + '.png'), animations: 'disabled' });
+    }
+  }
+  await page.screenshot({ path: testInfo.outputPath('repeat.png'), animations: 'disabled' });
+  const glyph = locator => locator.locator('svg').evaluate(node => node.innerHTML);
+  const registerIcon = await glyph(page.locator('.mobile-register'));
+  for (const action of await repeat.all()) {
+    await expect(action).toHaveText('登记');
+    expect(await glyph(action)).toBe(registerIcon);
+    expect((await action.boundingBox()).width).toBeGreaterThanOrEqual(44);
+  }
+  await page.getByRole('button', { name: '再领用 无菌移液管' }).click();
+  await expect(page.locator('#material-name')).toHaveValue(existingMaterial.name);
+  await expect(page.locator('#material-quantity')).toHaveValue('1');
+  await expect(page.locator('#material-person')).toHaveValue('');
+  await expect(page.locator('#material-note')).toHaveValue('');
+  await expect(page.locator('#material-date')).not.toHaveValue(/2026-10-06/);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '登记使用 探针' }).click();
+  await expect(page.locator('[data-modal=inventory-detail] #inventory-detail-title')).toHaveText('探针');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-record-scope=all]').click();
+  await expect(repeat).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+});
+
 test('最近领用中的探针打开库存单元明细，不走普通扣库存表单', async ({ page }, testInfo) => {
   const material = { ...existingMaterial, name: '探针', trackingMode: 'tracked', availableQuantity: 0 };
   const writes = await serveWorkspace(page, {
@@ -554,6 +654,11 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
   await page.locator('[data-open-modal="out"]:visible').first().click();
   await page.locator('#material-name').fill(existingMaterial.name);
   await page.locator('.m3-autocomplete-option:visible').first().click();
+  await expect(page.locator('#material-person')).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 410 });
+  await expect(page.locator('#material-person')).toBeInViewport({ ratio: 0.99 });
+  await expect(save).toBeInViewport({ ratio: 0.99 });
+  await page.setViewportSize({ width: 390, height: 844 });
   await expect(quantity).toHaveValue('1');
   await expect(save).toBeInViewport({ ratio: 0.99 });
   await expect(page.locator('#material-note')).toBeHidden();
@@ -567,7 +672,7 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
 test('托管扫码枪支持入库，库存搜索框可识别标签，库存不足时不预填', async ({ page }, testInfo) => {
   const item = { ...existingMaterial, quantity: 0, availableQuantity: 0 };
   const writes = await serveWorkspace(page, { materials: [item] });
-  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
   const code = page.locator('#scanner-code');
   await expect(code).toBeVisible();
   if (testInfo.project.name === 'desktop') await expect(code).toBeFocused();
@@ -599,7 +704,7 @@ test('工作台前后摄像头按方向预览，翻转不改变识别和写入',
   const writes = await serveWorkspace(page, { materials: [existingMaterial] });
   for (const facing of ['user', 'environment']) {
     await camera.setSize(960, 540, facing);
-    await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+    await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
     await page.locator('[data-start-scanner]').click();
     const mirror = page.locator('[data-scan-mirror]');
     const phone = page.viewportSize().width <= 760;
