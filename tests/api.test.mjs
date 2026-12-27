@@ -972,6 +972,8 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal((await send(centerOrigin, null, '/api/public-settings')).payload.warehouseEntry, undefined);
     const centerData = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
     const terminalData = (await send(terminalOrigin, terminalOwner, '/api/bootstrap')).payload;
+    assert.equal(terminalData.labelOrigin, centerOrigin);
+    assert.equal(centerData.labelOrigin, undefined);
     assert.equal(terminalData.warehouseSettings, 'terminal');
     assert.equal(terminalData.transactionTotal, 0);
     assert.deepEqual(terminalData.materials.map(({ id }) => id).sort(), centerData.materials.map(({ id }) => id).sort());

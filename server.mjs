@@ -2413,7 +2413,10 @@ async function handleApi(request, response, url) {
       && !(workspaceSlot === 'local' && selection.hasSecondary) ? workspaceSlot : null;
     return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs, bootstrapHistory), warehouseSettings,
       ...(canEnterWarehouse(request) ? { warehouseEntry: true } : {}),
-      ...(warehouseSyncConfig?.mode === 'terminal' ? { pairedTerminal: true, localMaintenance: view.warehouseSync.isLocalSetupOwner(user.id) } : {}),
+      ...(warehouseSyncConfig?.mode === 'terminal' ? {
+        pairedTerminal: true, localMaintenance: view.warehouseSync.isLocalSetupOwner(user.id),
+        labelOrigin: new URL(warehouseSyncConfig.destination).origin,
+      } : {}),
       ...(scopedReceiver || warehouseSyncConfig?.mode === 'receiver' ? { memberBadge: true } : {}),
       ...(scopedReceiver ? { warehouseSelection: true, warehouseNames: view.warehouseNames() } : {}),
       ...(firstLedger ? { firstLedger } : {}),

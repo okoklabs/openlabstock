@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { createBuildInfo } from '../../src/server/build-info.mjs';
@@ -28,7 +29,7 @@ const existingMaterial = {
 test.use({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai' });
 
 // Serve the real build while isolating the shared API from any deployed workspace.
-async function serveWorkspace(page, { role = 'member', materials = [], recentlyUsedMaterialIds = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [], pairedTerminal = false, warehouseSelection = false }) {
+async function serveWorkspace(page, { role = 'member', materials = [], recentlyUsedMaterialIds = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [], pairedTerminal = false, origin = workspaceUrl, labelOrigin, warehouseSelection = false }) {
   const user = {
     id: userId ?? '6af51843-e527-4dee-9e03-11aa91f54b33',
     username: 'stock-regression',
@@ -45,6 +46,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], recentlyU
   const bootstrap = {
     build,
     pairedTerminal,
+    labelOrigin,
     warehouseSelection,
     warehouseSettings,
     warehouseEntry: warehouseSettings === 'terminal',
@@ -83,7 +85,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], recentlyU
   await page.context().route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin !== workspaceUrl) return route.abort();
+    if (url.origin !== origin) return route.abort();
     if (request.method() === 'GET' && url.pathname === '/api/bootstrap') {
       if (!signedIn) return route.fulfill({ status: 401, json: {} });
       return route.fulfill({ json: bootstrap });
@@ -105,7 +107,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], recentlyU
     return route.fulfill({ status: 404 });
   });
 
-  await page.goto(workspaceUrl);
+  await page.goto(origin);
   return writes;
 }
 
@@ -393,6 +395,30 @@ test('库存搜索按名称和规格找同一项，名称和信息按钮打开�
   await expect(dialog).toBeHidden();
   expect(writes[1].body).toMatchObject({ type: 'in', materialId: item.id, quantity: 5 });
   expect(errors).toEqual([]);
+});
+
+test('配对登记机从本机地址打印与网页完全相同的耗材二维码', async ({ page, browser }) => {
+  const terminal = await browser.newPage({ viewport: page.viewportSize(), serviceWorkers: 'block' });
+  const options = { materials: [existingMaterial], role: 'admin', owner: true };
+  const download = async (target) => {
+    await target.locator('[data-view-target=inventory]:visible').first().click();
+    await target.locator('[data-inventory-body] [data-material-info]:visible').first().click();
+    await target.locator('[data-material-info-qr]').click();
+    const file = target.waitForEvent('download');
+    await target.locator('[data-download-material-qr]').click();
+    return readFile(await (await file).path());
+  };
+  try {
+    await serveWorkspace(page, options);
+    await serveWorkspace(terminal, { ...options, build: local, origin: 'http://127.0.0.1:4388',
+      warehouseSettings: 'terminal', pairedTerminal: true, labelOrigin: workspaceUrl });
+    const web = await download(page);
+    const station = await download(terminal);
+    expect(web.length).toBeGreaterThan(1000);
+    expect(station.equals(web)).toBe(true);
+    await expect(terminal.locator('[data-modal=material-qr]')).toContainText(new URL(workspaceUrl).host);
+    await expect(terminal.locator('[data-modal=material-qr]')).not.toContainText('本机地址');
+  } finally { await terminal.close(); }
 });
 
 test('我的记录按当前耗材重新登记，不复用数量、去向或探针格位', async ({ page }, testInfo) => {

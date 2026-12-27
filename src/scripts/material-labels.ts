@@ -6,7 +6,7 @@ import { createInventoryUnitQrPayload, createMaterialQrPayload } from './materia
 import type { Material, InventoryUnit } from './inventory-types';
 
 type LabelControls = {
-  getState(): { user: { id: string }; materials: Material[]; settings: { appName: string } } | null;
+  getState(): { pairedTerminal?: boolean; labelOrigin?: string; user: { id: string }; materials: Material[]; settings: { appName: string } } | null;
   isTeamWorkspace(): boolean;
   openModal(modal: Element | null): void;
   materialQrModal: Element | null;
@@ -234,8 +234,22 @@ export function setupMaterialLabels({
     return unitId;
   }
 
-  const loopback = () => !isTeamWorkspace() && /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/i.test(window.location.hostname);
-  const localNotice = '此标签使用本机地址。可在本机扫码登记，其他手机不能直接打开。手机扫码请从可访问的服务器网址打印。';
+  // Labels are opened on a different device. Use only the authenticated
+  // receiver origin, never the sync endpoint, device credentials or current query.
+  function labelAddress() {
+    const state = getState();
+    const paired = state?.pairedTerminal && state.labelOrigin;
+    const receiver = paired ? new URL(paired) : null;
+    const remote = receiver?.protocol === 'https:' ? receiver : null;
+    const address = remote ?? window.location;
+    const local = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/i.test(address.hostname);
+    return {
+      href: remote ? remote.origin + '/' : window.location.href,
+      notice: local ? '此标签使用本机地址，只能在这台电脑扫码登记。'
+        : remote ? `手机扫码打开 ${remote.host}，登录实验室账号后再登记。登记机也可扫码。` : '',
+      instruction: local ? '本机扫码登记' : remote || isTeamWorkspace() ? '微信扫一扫' : '扫码登记入库或出库',
+    };
+  }
 
   async function openMaterialQr(materialId: string, unit: InventoryUnit | null = null) {
     const material = getState()?.materials.find((candidate) => candidate.id === materialId);
@@ -256,7 +270,8 @@ export function setupMaterialLabels({
       if (title) title.textContent = `${material.name} 标签输出`;
       if (subtitle) subtitle.textContent = '预览、下载与打印使用同一版式，可选择预设或自定义尺寸';
     }
-    if (loopback() && subtitle) subtitle.textContent = localNotice;
+    const { notice } = labelAddress();
+    if (subtitle && notice) subtitle.textContent = notice;
     $$<HTMLButtonElement>('[data-print-material-qr], [data-download-material-qr], [data-download-material-label]').forEach((button) => { button.disabled = true; });
     const image = $<HTMLImageElement>('[data-material-label-preview-image]');
     const loading = $('[data-material-label-preview-loading]');
@@ -283,9 +298,10 @@ export function setupMaterialLabels({
 
   async function createMaterialQrDataUrl(materialId: string, unit: InventoryUnit | null = null) {
     const QRCode = await import('qrcode');
+    const { href } = labelAddress();
     const payload = unit
-      ? createInventoryUnitQrPayload(unit.id, window.location.href)
-      : createMaterialQrPayload(materialId, window.location.href);
+      ? createInventoryUnitQrPayload(unit.id, href)
+      : createMaterialQrPayload(materialId, href);
     return QRCode.toDataURL(payload, {
       width: 640,
       margin: 3,
@@ -300,7 +316,7 @@ export function setupMaterialLabels({
   });
 
   function contentFor(material: Material, unit: InventoryUnit | null, template = templates.current()) {
-    const instruction = isTeamWorkspace() ? '微信扫一扫' : loopback() ? '本机扫码登记' : '扫码登记入库或出库';
+    const { instruction } = labelAddress();
     return labelContent(template, material, unit, getState()?.settings.appName || 'OpenLabStock', instruction);
   }
 
@@ -469,7 +485,7 @@ export function setupMaterialLabels({
     if (!state) return;
     templates.load(state.user.id);
     const subtitle = $('#batch-label-title')?.nextElementSibling;
-    if (loopback() && subtitle) subtitle.textContent = localNotice;
+    if (subtitle) subtitle.textContent = labelAddress().notice || '选择多个不同耗材，按选择顺序自动混排和分页';
     batchLabelSelectedIds.clear();
     const search = $<HTMLInputElement>('[data-batch-label-search]');
     if (search) search.value = '';
