@@ -307,6 +307,7 @@ export function warehouseSyncOverview(view, config, progress) {
   const counts = { pending: 0, applied: 0, conflict: 0, voided: 0 };
   for (const { state, count } of view.warehouseSync.counts()) counts[state] = count;
   return { enabled: true, ...counts, ...progress, lastSyncAt: view.warehouseSync.lastSyncAt(),
+    ...(!view.warehouseSync.accessEpoch() ? { memberAccessPending: true } : {}),
     mixedBatchSync: view.warehouseSync.mixedBatchSync(), inventoryUnitSync: view.warehouseSync.inventoryUnitSync() };
 }
 

@@ -3,13 +3,13 @@
   <h1>OpenLabStock</h1>
   <p><strong>开源的实验室库存管理软件</strong></p>
   <p>登记入库与领用，打印二维码标签，盘点库存，及时发现缺货。</p>
-  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Portable-windows-x64-20261227-r6.exe"><img src="./docs/assets/openlabstock-download-zh.svg" width="272" alt="下载 Windows x64 免安装版 EXE" /></a></p>
-  <p><a href="#快速启动"><strong>三分钟入门</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Setup-windows-x64-20261227-r6.exe">Windows 安装版</a> · <a href="https://github.com/okoklabs/openlabstock/releases">所有版本</a> · <a href="./README.en.md">English</a></p>
+  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Portable-windows-x64-20261227-r7.exe"><img src="./docs/assets/openlabstock-download-zh.svg" width="272" alt="下载 Windows x64 免安装版 EXE" /></a></p>
+  <p><a href="#快速启动"><strong>三分钟入门</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Setup-windows-x64-20261227-r7.exe">Windows 安装版</a> · <a href="https://github.com/okoklabs/openlabstock/releases">所有版本</a> · <a href="./README.en.md">English</a></p>
 </div>
 
-**第一次用，选 Windows 免安装版。** 下载[单个 EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Portable-windows-x64-20261227-r6.exe)，双击即可在这台电脑的浏览器中使用。无需注册云端账号、安装开发工具或配置服务器，断网也能登记。想从开始菜单打开，可以选安装版。两种版本选一个就好。
+**第一次用，选 Windows 免安装版。** 下载[单个 EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Portable-windows-x64-20261227-r7.exe)，双击即可在这台电脑的浏览器中使用。无需注册云端账号、安装开发工具或配置服务器，断网也能登记。想从开始菜单打开，可以选安装版。两种版本选一个就好。
 
-[公开预览 20261227-r6](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r6) · Windows x64 · 两个程序均未签名，Windows 可能提示未知发布者。请从本仓库下载，打开前核对 [免安装版 SHA-256](https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Portable-windows-x64-20261227-r6.exe.sha256) 或 [安装版 SHA-256](https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Setup-windows-x64-20261227-r6.exe.sha256)。
+[公开预览 20261227-r7](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r7) · Windows x64 · 两个程序均未签名，Windows 可能提示未知发布者。请从本仓库下载，打开前核对 [免安装版 SHA-256](https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Portable-windows-x64-20261227-r7.exe.sha256) 或 [安装版 SHA-256](https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Setup-windows-x64-20261227-r7.exe.sha256)。
 
 ## 快速启动
 
@@ -63,11 +63,11 @@
 
 **没有服务器也能用。** 独立账本支持本机成员按角色登录、个人码和刷卡、标签、导入、出入库、盘点纠错、统计导出和备份恢复。跨电脑同步需要配置服务器。已配对的登记机使用实验室账号，本机维护账号单独保留。
 
-共用电脑交接时，在扫码页顶部点「退出管理员账号」或「退出工作台账号」。如果正在登记，请先保存或结束本次登记。自己继续管理时，在卡片管理页点「返回工作台」即可。
+**共用电脑交接**。登录页点「进入仓库登记」，或从侧栏点「退出并进入仓库登记」。看到「请扫个人码或刷卡」后再交接。每位成员单独确认身份。换人前先提交或结束当前登记。
 
 | 你的使用场景 | 从这里开始 |
 | --- | --- |
-| 一个人管理，或大家轮流在仓库电脑上登记 | [Windows 单机版](https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Portable-windows-x64-20261227-r6.exe)。添加成员后，在侧栏打开「仓库登记」 |
+| 一个人管理，或大家轮流在仓库电脑上登记 | [Windows 单机版](https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Portable-windows-x64-20261227-r7.exe)。添加成员后，在登录页点「进入仓库登记」 |
 | 希望成员用各自的手机或电脑访问同一份库存 | [申请 OKK Lab 云托管](https://okklab.com/)，由 OKK Lab 维护服务器 |
 | 实验室有自己的服务器和维护人员 | [自部署指南](./DEPLOYMENT.md) · [Docker 安装](./deploy/docker/README.md#首次安装) · [systemd 安装](./deploy/systemd/README.md) |
 

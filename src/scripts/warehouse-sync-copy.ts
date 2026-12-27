@@ -8,6 +8,7 @@ const connectionLabels = {
 };
 
 export type WarehouseSyncProgress = {
+  memberAccessPending?: boolean;
   connection?: keyof typeof connectionLabels;
   retryInSeconds?: number | null;
   pending?: number;
@@ -16,6 +17,14 @@ export type WarehouseSyncProgress = {
 };
 
 export const warehouseQueuedReceipt = '已在本机保存。上传进度见同步状态，请勿重复登记。';
+
+export function memberLoginAdvice(status: WarehouseSyncProgress) {
+  if (status.connection === 'unreachable') return '当前离线。最近 24 小时内在这里登录过，可用原密码登记。也可以刷卡或扫个人码。';
+  if (status.memberAccessPending && status.connection === 'online') {
+    return '尚未收到成员登录信息。可先刷已绑定的卡，若持续出现请管理员核对服务器版本。';
+  }
+  return '';
+}
 export const warehouseStatusUnavailable = '暂时无法读取本机同步状态，正在自动重试。';
 
 export function warehouseInventoryScope(supported?: boolean | null) {

@@ -1,8 +1,9 @@
 import { inventoryTargetFromQrText, materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { addQuantity, reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
-import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncParts, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { memberLoginAdvice, warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncParts, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { createQrFrameRetry, loadZxing } from './qr-reader';
 import { installWarehouseReader } from './warehouse-reader';
+import { announceLogout, onOtherTabLogout } from './workbench-session';
 
 type Direction = 'in' | 'out';
 type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; positionCode: string; quantity: number };
@@ -89,7 +90,7 @@ async function api<T>(path: string, body?: object, sessionId = identity?.session
   if (sessionId) headers['X-Warehouse-Session'] = sessionId;
   const response = await fetch(path === 'member-badge' ? '/api/member-badge' : `/api/warehouse/${path}`, {
     method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined,
-    cache: 'no-store', signal: AbortSignal.timeout(12_000),
+    cache: 'no-store', signal: AbortSignal.timeout(12_000), keepalive: path === 'end',
   });
   const payload = await response.json();
   if (!response.ok) throw new RequestError(payload.error ?? '登记服务暂时不可用。', response.status);
@@ -1030,17 +1031,37 @@ scan.addEventListener('input', (event) => {
   }, 300);
 });
 
-button('end-session').addEventListener('click', async () => {
-  if (busy || !identity) return;
+function hasDraft() {
+  return Boolean(identity && (pending || rows.size || input('counterparty').value.trim() || input('note').value.trim()));
+}
+
+async function finishRegistration(leaving: boolean) {
+  if (!identity || busy || readingLabels || credentialDialog.open) return false;
   const sessionId = identity.sessionId;
-  if (pending || rows.size || input('counterparty').value.trim() || input('note').value.trim()) {
+  if (hasDraft()) {
     stopCamera();
     const leave = pending
       ? await confirmWarehouseAction('还没收到提交结果', '建议取消后点「重试提交」。现在退出后，请在工作台核对流水，不要重复登记。', '仍然退出')
-      : await confirmWarehouseAction('放弃本次登记？', '换人会清空未提交的清单和填写内容，不会更改库存。', '放弃并换人');
-    if (!leave || sessionId !== identity?.sessionId) return;
+      : await confirmWarehouseAction('放弃本次登记？', '离开会清空未提交的清单和填写内容，不会更改库存。', leaving ? '放弃并离开' : '放弃并换人');
+    if (!leave || sessionId !== identity?.sessionId || busy || readingLabels) return false;
   }
   waitForMember(pending ? '上一次提交结果未知，请在工作台流水中核对。' : '已结束，下一位成员可以开始。');
+  return true;
+}
+
+button('end-session').addEventListener('click', () => { void finishRegistration(false); });
+for (const id of ['return-workbench', 'sync-review-link']) {
+  const link = element<HTMLAnchorElement>(id);
+  link.addEventListener('click', async event => {
+    if (!identity || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (await finishRegistration(true)) location.assign(link.href);
+  });
+}
+window.addEventListener('beforeunload', event => {
+  if (!hasDraft()) return;
+  event.preventDefault();
+  event.returnValue = true;
 });
 function applyDirection(next: Direction) {
   forgetRemoval();
@@ -1236,6 +1257,7 @@ function hideBadge() {
 }
 window.addEventListener('pagehide', (event) => {
   hideBadge();
+  if (event.persisted && identity) waitForMember();
   if (event.persisted && !element('setup').hidden) element('setup').hidden = true;
   if (event.persisted) element('sync-review').hidden = true;
 });
@@ -1270,6 +1292,7 @@ async function exitWorkbench() {
     });
     const result = response.ok ? await response.json() : null;
     if (result?.ok !== true || result.revocationComplete === false) throw new Error('Logout was not confirmed');
+    announceLogout();
   } catch {
     throw new RequestError('未能确认工作台已退出。请重试，成功前不要把电脑交给下一位。', 503);
   }
@@ -1282,6 +1305,14 @@ function displayWorkbench(session: TerminalStatus['workbench']) {
   workbenchExit.hidden = !session;
   element('exit-workbench-label').textContent = admin ? '退出管理员账号' : '退出工作台账号';
 }
+
+onOtherTabLogout(() => {
+  hideBadge();
+  refreshRequest++;
+  loadingOverview = false;
+  displayWorkbench(null);
+  if (!element('setup').hidden || !element('sync-review').hidden) location.replace('/');
+});
 
 workbenchExit.addEventListener('click', () => {
   void run(async () => {
@@ -1524,15 +1555,13 @@ function displaySync(status: SyncStatus) {
   const previousScope = requiresSeparateBatches();
   syncStatus = status;
   if (status.enabled) {
-    element('local-login-help').textContent = status.connection === 'unreachable'
-      ? '当前离线。最近 24 小时内在这里登录过，可用原密码登记。也可以刷卡或扫个人码。'
-      : '使用实验室工作台的账号和密码。首次在这台电脑登记时请联网。';
+    element('local-login-help').textContent = memberLoginAdvice(status) || '使用实验室工作台的账号和密码。首次在这台电脑登记时请联网。';
   }
   if (previousScope !== requiresSeparateBatches()) showPartyScope();
   const indicator = element('sync-indicator');
   indicator.hidden = false;
   indicator.toggleAttribute('data-attention', Boolean(status.conflict || (status.connection && !['online', 'checking'].includes(status.connection))));
-  const text = status.enabled ? warehouseSyncSummary(status) : '仅保存在这台电脑';
+  const text = status.enabled ? warehouseSyncSummary(status) + (status.memberAccessPending && status.connection === 'online' ? ' · 成员登录待确认' : '') : '仅保存在这台电脑';
   if (indicator.textContent !== text) indicator.textContent = text;
   const scope = element('inventory-sync-scope');
   scope.hidden = !status.enabled || status.inventoryUnitSync !== false;
@@ -1747,10 +1776,16 @@ async function initialStatus() {
   }
 }
 
+button('retry-handoff').addEventListener('click', () => location.reload());
 void run(async () => {
   if (new URLSearchParams(location.search).has('handoff')) {
     message('正在退出工作台，请稍候…');
-    await exitWorkbench();
+    try {
+      await exitWorkbench();
+    } catch (error) {
+      button('retry-handoff').hidden = false;
+      throw error;
+    }
     history.replaceState(null, '', '/warehouse/');
   }
   const query = new URLSearchParams(location.search);

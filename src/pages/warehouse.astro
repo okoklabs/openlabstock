@@ -33,6 +33,7 @@ import '../styles/warehouse.css';
         <button id="dismiss-receipt" type="button">下一位</button>
       </div>
       <p id="notice" class="notice" role="status" aria-live="polite"></p>
+      <button id="retry-handoff" type="button" hidden>重试退出工作台</button>
       <section id="identify" aria-labelledby="identify-title" hidden>
         <div class="reader-mark" aria-hidden="true"><QrCode size={54} strokeWidth={1.6} /><Nfc size={54} strokeWidth={1.6} /></div>
         <h2 id="identify-title">请扫个人码或刷卡</h2>
@@ -187,7 +188,7 @@ import '../styles/warehouse.css';
       </dialog>
 
       <section id="sync-review" aria-labelledby="sync-review-title" hidden>
-        <div class="cart-heading"><h2 id="sync-review-title">登记同步</h2><a href="/warehouse/">返回登记终端</a></div>
+        <div class="cart-heading"><h2 id="sync-review-title">登记同步</h2><a href="/warehouse/?handoff=1">退出并返回登记终端</a></div>
         <p id="sync-review-summary" role="status">正在读取本机同步状态…</p>
         <p id="sync-last-success" class="hint"></p>
         <p id="sync-review-advice" class="hint" hidden></p>

@@ -776,7 +776,7 @@ test('已有本机库存不提供新建或切换入口，保留已有登记', { 
     await page.goto(app.url + '/launch');
     await expect(page.locator('#notice')).toContainText('未能确认工作台已退出');
     await expect(page.locator('#identify')).toBeHidden();
-    await page.reload();
+    await page.getByRole('button', { name: '重试退出工作台' }).click();
     await expect(page.locator('#identify')).toBeVisible();
     await expect(page).toHaveURL(app.url + '/warehouse/');
     expect((await page.request.get(app.url + '/api/bootstrap')).status()).toBe(401);
@@ -1107,7 +1107,7 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
 
     panel = await openSync(terminal.url, 'warehouse-admin', initialPassword, true);
     await expect(panel.getByRole('heading', { name: '单机工作台' })).toBeVisible();
-    await expect(page.locator('[data-open-warehouse]')).toHaveAttribute('href', '/warehouse/');
+    await expect(page.locator('[data-open-warehouse]')).toHaveAttribute('href', '/warehouse/?handoff=1');
     await expect(page.locator('[data-open-warehouse]')).toHaveAttribute('title', /仓库共用电脑/);
     await expect(panel.getByRole('link', { name: '查看同步详情' })).toHaveCount(0);
     await expect(panel.getByLabel('配对码')).toBeHidden();
@@ -1139,7 +1139,7 @@ test('空白单机可选配对，自建服务器仍能发码和接收初始化',
     await panel.getByRole('link', { name: '查看同步详情' }).click();
     await expect(page.getByRole('heading', { name: '登记同步' })).toBeVisible();
     await expect(page.getByRole('link', { name: '返回工作台' })).toHaveAttribute('href', '/');
-    await expect(page.getByRole('link', { name: '返回登记终端' })).toHaveAttribute('href', '/warehouse/');
+    await expect(page.getByRole('link', { name: '退出并返回登记终端' })).toHaveAttribute('href', '/warehouse/?handoff=1');
   } finally {
     await Promise.all([terminal?.stop(), center.stop()]);
   }
@@ -1316,7 +1316,7 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   await expect(page.locator('[data-login-form]')).toBeVisible();
   const recovery = page.getByText('忘记密码？', { exact: true });
   await recovery.click();
-  await expect(page.getByText('组内账号忘记密码，请联系实验室管理员重置。')).toBeVisible();
+  await expect(page.getByText('忘记成员密码，请联系实验室管理员重置。')).toBeVisible();
   await expect(page.locator('[data-local-password-recovery]')).toBeHidden();
   await recovery.click();
   await page.locator('#login-username').fill('student');
@@ -1324,7 +1324,7 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   await page.locator('[data-login-form] button[type="submit"]').click();
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   await expect(page.getByRole('heading', { name: '库存总览' })).toBeVisible();
-  await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', true);
+  await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', false);
   await expect(page.locator('[data-open-warehouse-sync]')).toHaveJSProperty('hidden', true);
   const dashboard = page.locator('[data-view="dashboard"]');
   const normalRegistration = page.locator('[data-modal="transaction"]');
@@ -1958,11 +1958,16 @@ test('多去向登记丢失响应后刷新只查本人回执，不重发清单',
   await expect(page.locator('#notice')).toContainText('还未收到');
   const pendingKeys = await markers();
   expect(pendingKeys).toHaveLength(1);
+  await page.locator('#return-workbench').click();
+  await expect(page.getByRole('dialog', { name: '还没收到提交结果' })).toBeVisible();
+  await page.locator('#credential-dialog').getByRole('button', { name: '取消' }).click();
+  expect(await markers()).toEqual(pendingKeys);
   let reads = 0, writes = 0;
   page.on('request', request => {
     if (request.url().includes('/api/warehouse/receipt?')) reads++;
     if (request.url().endsWith('/api/warehouse/register')) writes++;
   });
+  page.once('dialog', dialog => dialog.accept());
   await page.reload();
   await login('admin', 'admin123');
   const recovered = page.locator('#recovered-receipts');
@@ -2065,6 +2070,8 @@ test('仓库终端断外网时支持个人码、旧标签、重试和手工入�
   if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
     await page.screenshot({ path: testInfo.outputPath('warehouse-standby.png') });
   }
+  expect((await page.request.get(baseUrl + '/api/bootstrap')).status()).toBe(401);
+  expect((await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } })).ok()).toBeTruthy();
   const before = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
   const directory = await (await page.request.get(`${baseUrl}/api/warehouse/members`)).json();
   const member = directory.members.find((entry) => entry.username === 'student');
@@ -3265,6 +3272,9 @@ test('网页成员自己查看、保存、打印、作废和换发固定个人�
   const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
   try {
     const url = center.url;
+    await page.goto(url);
+    await expect(page.locator('[data-login-form]')).toBeVisible();
+    await expect(page.getByRole('link', { name: '进入仓库登记' })).toHaveCount(0);
     expect((await request.post(url + '/api/login', { data: { username: 'admin', password: 'admin123' } })).ok()).toBeTruthy();
     expect((await request.post(url + '/api/warehouse-sync/settings', {
       data: { action: 'pairing-code', origin: url },
@@ -3326,7 +3336,7 @@ test('普通成员打开系统设置时只显示个人账号面板', { tag: '@fl
   await expectVisibleSettingsPanel(dialog, 'account');
   await expect(dialog.locator('.settings-tabs')).toBeHidden();
   await expect(dialog.locator('[data-settings-back]')).toBeHidden();
-  await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', true);
+  await expect(page.locator('[data-open-warehouse]')).toHaveJSProperty('hidden', false);
   await expect(page.locator('[data-open-warehouse-sync]')).toHaveJSProperty('hidden', true);
   await expect(page.locator('[data-manage-warehouse-badges]')).toHaveJSProperty('hidden', true);
   await dialog.getByRole('link', { name: '查看我的个人码' }).click();
@@ -3365,6 +3375,82 @@ test('普通成员打开系统设置时只显示个人账号面板', { tag: '@fl
   expect(maintenance.status()).toBe(403);
 });
 
+
+test('登录页可直接进入登记待机，退出工作台后仍有入口，返回不恢复权限', { tag: '@flow-handoff' }, async ({ page }, testInfo) => {
+  const entry = page.getByRole('link', { name: '进入仓库登记' });
+  const login = page.locator('[data-login-form]');
+  const enterAndReturn = async () => {
+    await expect(entry).toBeVisible();
+    await entry.click();
+    await expect(page).toHaveURL(baseUrl + '/warehouse/');
+    await expect(page.locator('#identify')).toBeVisible();
+    await expect(page.locator('#register')).toBeHidden();
+    await expect(page.locator('#badge-settings')).toBeHidden();
+    await expect(page.locator('#exit-workbench')).toBeHidden();
+    expect((await page.request.get(baseUrl + '/api/warehouse/members')).status()).toBe(403);
+    await page.getByRole('link', { name: '返回工作台' }).click();
+    await expect(login).toBeVisible();
+    expect((await page.request.get(baseUrl + '/api/bootstrap')).status()).toBe(401);
+  };
+  await page.goto(baseUrl);
+  await expect(login).toBeVisible();
+  await expect(entry).toBeInViewport();
+  await enterAndReturn();
+  // Another tab may have signed in while this login page was open.
+  const signIn = () => page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  expect((await signIn()).ok()).toBe(true);
+  await enterAndReturn();
+  expect((await signIn()).ok()).toBe(true);
+  await page.reload();
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  await openSidebar(page, testInfo);
+  await page.locator('.sidebar [data-logout]').click();
+  await expect(login).toBeVisible();
+  await enterAndReturn();
+});
+
+test('侧栏交接会清除其他工作台窗口，登记返回可取消或明确放弃', { tag: '@flow-handoff' }, async ({ page, context }, testInfo) => {
+  const admin = await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+  expect(admin.ok()).toBe(true);
+  const stock = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  const item = stock.materials.find(m => m.trackingMode === 'quantity' && m.active && m.quantity >= 2);
+  const other = await context.newPage();
+  await other.goto(baseUrl);
+  await expect(other.locator('body')).toHaveClass(/auth-ready/);
+  await page.goto(baseUrl);
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  await openSidebar(page, testInfo);
+  await page.locator('[data-open-warehouse]').click();
+  await expect(page.locator('#identify')).toBeVisible();
+  await expect(other.locator('[data-login-form]')).toBeVisible();
+  expect((await page.request.get(baseUrl + '/api/bootstrap')).status()).toBe(401);
+  expect((await page.request.get(baseUrl + '/api/warehouse/members')).status()).toBe(403);
+  await page.locator('#manual-login summary').click();
+  await page.locator('#login-form [name=username]').fill('student');
+  await page.locator('#login-form [name=password]').fill('demo123');
+  await page.getByRole('button', { name: '开始登记' }).click();
+  const scan = page.locator('#scan-text');
+  await scan.fill(baseUrl + '/?material=' + item.id);
+  await scan.press('Enter');
+  const quantity = page.locator('#cart input[type=number]');
+  await quantity.fill('2');
+  await page.locator('#counterparty').fill('B305');
+  const back = page.locator('#return-workbench');
+  await back.click();
+  await expect(page.getByRole('dialog', { name: '放弃本次登记？' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(quantity).toHaveValue('2');
+  await expect(page.locator('#counterparty')).toHaveValue('B305');
+  await back.click();
+  await page.getByRole('button', { name: '放弃并离开' }).click();
+  await expect(page.locator('[data-login-form]')).toBeVisible();
+  await expect(page.locator('#login-username')).toHaveValue('');
+  await page.goBack();
+  await expect(page.locator('#identify')).toBeVisible();
+  await expect(page.locator('#cart input')).toHaveCount(0);
+  expect((await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } })).ok()).toBeTruthy();
+  expect((await readBootstrap(page)).transactionTotal).toBe(stock.transactionTotal);
+});
 
 test('扫码页可直接退出工作台，注销失败能重试，退出不结束成员登记', { tag: '@flow-handoff' }, async ({ page }, testInfo) => {
   const url = baseUrl + '/warehouse/';
