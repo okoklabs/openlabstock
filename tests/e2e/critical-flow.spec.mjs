@@ -1566,7 +1566,7 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   if (testInfo.project.name.startsWith('mobile')) {
     const row = correctionButton.locator('xpath=ancestor::tr[1]');
     const [actionBox, typeBox, noteBox] = await Promise.all([
-      actionCell.boundingBox(),
+      correctionButton.boundingBox(),
       row.locator('.record-type').boundingBox(),
       row.locator('.record-note').boundingBox(),
     ]);

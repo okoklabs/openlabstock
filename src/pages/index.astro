@@ -3,7 +3,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowDownToLine,
-  ArrowDownUp,
+  ArrowDownUp as RegistrationIcon,
   ArrowRightLeft,
   ArrowUpFromLine,
   Bell,
@@ -291,9 +291,9 @@ import '../styles/team-workspace.css';
       .record-action-list { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
       .record-action-button { width: 36px; height: 36px; color: var(--primary-deep); }
       .record-repeat {
-        min-height: 44px; padding: 0 10px; border: 0; border-radius: 12px;
-        background: var(--primary-soft); color: var(--primary-deep); font-size: 13px; font-weight: 650;
-        vertical-align: middle; white-space: nowrap;
+        display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0;
+        border: 0; border-radius: 50%; background: var(--primary-soft); color: var(--primary-deep);
+        vertical-align: middle;
       }
       .record-repeat:hover { background: color-mix(in srgb, var(--primary) 18%, var(--surface)); }
       .record-repeat + .record-action-list { margin-left: 4px; vertical-align: middle; }
@@ -1268,7 +1268,7 @@ import '../styles/team-workspace.css';
         }
         .records-panel .record-row:has(.record-repeat) > .record-user { display: none; }
         .records-panel .record-row > .record-actions:has(.record-repeat) { display: contents; }
-        .records-panel .record-repeat { grid-area: repeat; justify-self: end; align-self: center; padding: 0 8px; }
+        .records-panel .record-repeat { grid-area: repeat; justify-self: end; align-self: center; }
         .records-panel .record-repeat + .record-action-list { grid-area: actions; justify-self: center; margin: 0; }
         .records-panel .record-row:has(.record-repeat) :is(.record-time, .record-context) { overflow-wrap: anywhere; white-space: normal; }
         .audit-panel { border: 0; background: transparent; overflow: visible; }
@@ -1716,7 +1716,7 @@ import '../styles/team-workspace.css';
               <div><h1>库存总览</h1><p data-dashboard-greeting>这里是实验室耗材管理系统的实时库存情况。</p></div>
               <div class="heading-actions dashboard-heading-actions">
                 <button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记"><ScanLine size={17} /><span class="scan-button-label">扫码登记</span></button>
-                <button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记"><ArrowUpFromLine size={16} /><span><span class="registration-prefix">领用 / 使用</span>登记</span></button>
+                <button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记"><RegistrationIcon size={18} aria-hidden="true" /><span><span class="registration-prefix">领用 / 使用</span>登记</span></button>
                 <p class="team-scan-tip" data-team-only>
                   <strong>微信扫码</strong>
                   <span>普通耗材码可登记入库或领用</span>
@@ -1735,14 +1735,14 @@ import '../styles/team-workspace.css';
             </div>
             <div class="section-row">
               <section class="panel low-stock-panel"><div class="panel-header"><div><h2>库存预警</h2><p data-low-stock-panel-subtitle>需要及时补货的耗材</p></div><button class="text-button" type="button" data-show-low-stock>在库存中查看</button></div><div class="table-scroll"><table class="stock-table"><thead><tr><th>耗材名称</th><th>可用库存</th><th>安全库存</th><th>库存状态</th></tr></thead><tbody data-low-stock-body><tr><td colspan="4" class="empty-note">正在读取库存预警</td></tr></tbody></table></div></section>
-              <section class="panel quick-panel"><div class="panel-header"><div><h2>快捷操作</h2><p>常用的库存管理动作</p></div></div><div class="quick-list"><button class="quick-action out" type="button" data-open-modal="out"><span class="quick-action-icon"><ArrowUpFromLine size={16} /></span><span><strong>领用 / 使用登记</strong><span data-standalone-only>领取普通耗材，或登记探针等单元状态</span><span data-team-only>登记普通耗材领用</span></span><ChevronRight size={15} /></button><button class="quick-action" type="button" data-open-modal="in"><span class="quick-action-icon"><ArrowDownToLine size={16} /></span><span><strong>入库登记</strong><span>采购、归还或调拨入库</span></span><ChevronRight size={15} /></button><button class="quick-action" type="button" data-standalone-only data-open-import data-inventory-admin-only><span class="quick-action-icon"><FileSpreadsheet size={16} /></span><span><strong>批量导入库存</strong><span>选择 Excel 文件或粘贴表格</span></span><ChevronRight size={15} /></button><button class="quick-action records" type="button" data-go-my-records><span class="quick-action-icon"><ClipboardList size={16} /></span><span><strong>我的记录</strong><span>查看我登记的领用、入库和状态变更</span></span><ChevronRight size={15} /></button><button class="quick-action import" type="button" data-go-view="inventory"><span class="quick-action-icon"><Package size={16} /></span><span><strong>库存管理</strong><span>搜索耗材并查看安全库存</span></span><ChevronRight size={15} /></button></div><div class="notice"><AlertTriangle size={14} /><span data-low-stock-notice>当前库存预警会在这里显示。</span></div></section>
+              <section class="panel quick-panel"><div class="panel-header"><div><h2>快捷操作</h2><p>常用的库存管理动作</p></div></div><div class="quick-list"><button class="quick-action out" type="button" data-open-modal="out"><span class="quick-action-icon"><RegistrationIcon size={18} aria-hidden="true" /></span><span><strong>领用 / 使用登记</strong><span data-standalone-only>领取普通耗材，或登记探针等单元状态</span><span data-team-only>登记普通耗材领用</span></span><ChevronRight size={15} /></button><button class="quick-action" type="button" data-open-modal="in"><span class="quick-action-icon"><ArrowDownToLine size={16} /></span><span><strong>入库登记</strong><span>采购、归还或调拨入库</span></span><ChevronRight size={15} /></button><button class="quick-action" type="button" data-standalone-only data-open-import data-inventory-admin-only><span class="quick-action-icon"><FileSpreadsheet size={16} /></span><span><strong>批量导入库存</strong><span>选择 Excel 文件或粘贴表格</span></span><ChevronRight size={15} /></button><button class="quick-action records" type="button" data-go-my-records><span class="quick-action-icon"><ClipboardList size={16} /></span><span><strong>我的记录</strong><span>查看我登记的领用、入库和状态变更</span></span><ChevronRight size={15} /></button><button class="quick-action import" type="button" data-go-view="inventory"><span class="quick-action-icon"><Package size={16} /></span><span><strong>库存管理</strong><span>搜索耗材并查看安全库存</span></span><ChevronRight size={15} /></button></div><div class="notice"><AlertTriangle size={14} /><span data-low-stock-notice>当前库存预警会在这里显示。</span></div></section>
             </div>
             <section class="panel" style="margin-bottom:18px"><div class="panel-header"><div><h2>出入库趋势</h2><p>根据真实流水汇总的最近 6 个月记录笔数</p></div><span class="status-chip ok">近 6 个月</span></div><div class="chart"><div class="chart-legend"><span><i class="legend-dot"></i>入库</span><span><i class="legend-dot out"></i>出库</span></div><div class="bars" data-trend-bars></div></div></section>
             <section class="panel recent-records-panel"><div class="panel-header"><div><h2 data-recent-heading>最近动态</h2><p data-recent-description>团队成员最近的库存活动</p></div><button class="text-button" type="button" data-go-all-records data-all-records-label>全部记录</button></div><div class="table-scroll"><table class="transaction-table"><thead><tr><th>时间</th><th>类型</th><th>耗材</th><th>数量</th><th>操作人</th><th>备注</th></tr></thead><tbody data-recent-body></tbody></table></div></section>
           </section>
 
           <section class="view" data-view="inventory">
-            <div class="page-heading"><div><h1>库存管理</h1><p>维护耗材基础信息，实时掌握可用数量。</p></div><div class="heading-actions inventory-heading-actions"><button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记"><ScanLine size={16} /><span class="scan-button-label">扫码<span class="action-detail">登记</span></span></button><button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记"><ArrowUpFromLine size={16} /><span><span class="registration-prefix">领用 / 使用</span>登记</span></button><div class="inventory-overflow" data-inventory-overflow><button class="icon-button" type="button" title="更多库存操作" aria-label="更多库存操作" aria-haspopup="menu" aria-expanded="false" aria-controls="inventory-command-menu" data-inventory-more><MoreVertical size={19} /></button><button class="inventory-command-scrim" type="button" aria-label="关闭更多库存操作" tabindex="-1" data-inventory-more-scrim></button><div class="inventory-command-menu" id="inventory-command-menu" role="menu" aria-hidden="true" data-inventory-command-menu><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="batch"><Printer size={18} />批量打印标签</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="export"><FileSpreadsheet size={18} />导出库存统计</button><button class="inventory-command-item is-hidden" type="button" role="menuitem" data-inventory-action="transfer"><ArrowRightLeft size={18} />仓库调拨</button><div class="inventory-command-divider" role="separator" data-inventory-admin-only></div><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="stocktake" data-inventory-admin-only><ClipboardCheck size={18} />盘点任务</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="add" data-inventory-admin-only><Package size={18} />新增耗材</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="import" data-inventory-admin-only><Upload size={18} />导入库存</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="template" data-inventory-admin-only><Download size={18} />下载导入模板</button></div></div><div class="inventory-action-proxies" aria-hidden="true"><button type="button" tabindex="-1" data-open-batch-labels></button><button type="button" tabindex="-1" data-add-material data-inventory-admin-only></button><button type="button" tabindex="-1" data-open-import data-inventory-admin-only></button><button type="button" tabindex="-1" data-download-template data-inventory-admin-only></button><button type="button" tabindex="-1" data-download-inventory></button></div></div></div>
+            <div class="page-heading"><div><h1>库存管理</h1><p>维护耗材基础信息，实时掌握可用数量。</p></div><div class="heading-actions inventory-heading-actions"><button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记"><ScanLine size={16} /><span class="scan-button-label">扫码<span class="action-detail">登记</span></span></button><button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记"><RegistrationIcon size={18} aria-hidden="true" /><span><span class="registration-prefix">领用 / 使用</span>登记</span></button><div class="inventory-overflow" data-inventory-overflow><button class="icon-button" type="button" title="更多库存操作" aria-label="更多库存操作" aria-haspopup="menu" aria-expanded="false" aria-controls="inventory-command-menu" data-inventory-more><MoreVertical size={19} /></button><button class="inventory-command-scrim" type="button" aria-label="关闭更多库存操作" tabindex="-1" data-inventory-more-scrim></button><div class="inventory-command-menu" id="inventory-command-menu" role="menu" aria-hidden="true" data-inventory-command-menu><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="batch"><Printer size={18} />批量打印标签</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="export"><FileSpreadsheet size={18} />导出库存统计</button><button class="inventory-command-item is-hidden" type="button" role="menuitem" data-inventory-action="transfer"><ArrowRightLeft size={18} />仓库调拨</button><div class="inventory-command-divider" role="separator" data-inventory-admin-only></div><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="stocktake" data-inventory-admin-only><ClipboardCheck size={18} />盘点任务</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="add" data-inventory-admin-only><Package size={18} />新增耗材</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="import" data-inventory-admin-only><Upload size={18} />导入库存</button><button class="inventory-command-item" type="button" role="menuitem" data-inventory-action="template" data-inventory-admin-only><Download size={18} />下载导入模板</button></div></div><div class="inventory-action-proxies" aria-hidden="true"><button type="button" tabindex="-1" data-open-batch-labels></button><button type="button" tabindex="-1" data-add-material data-inventory-admin-only></button><button type="button" tabindex="-1" data-open-import data-inventory-admin-only></button><button type="button" tabindex="-1" data-download-template data-inventory-admin-only></button><button type="button" tabindex="-1" data-download-inventory></button></div></div></div>
             <div class="view-toolbar"><div class="search"><Search size={16} /><label class="sr-only" for="inventory-search">搜索库存</label><input id="inventory-search" type="search" placeholder="名称、规格或扫码" enterkeyhint="search" data-filter="inventory" /></div><div class="warehouse-picker" hidden><select class="filter-select" aria-label="库存仓库" data-stock-warehouse><option value="">全部仓库</option></select></div><select class="filter-select" aria-label="库存状态" data-filter-select="stock"><option value="active">全部在用</option><option value="low">库存预警</option><option value="expired">有过期批次</option><option value="expiring">有临期批次</option><option value="ok">库存正常</option><option value="archived" data-material-admin-filter>已归档</option></select><button class="icon-button" type="button" title="查看耗材状态说明" aria-label="查看耗材状态说明" data-open-material-guide><Info size={17} /></button><span class="toolbar-spacer"></span></div>
             <p data-stock-summary role="status" hidden></p>
             <section class="panel inventory-panel">
@@ -1766,7 +1766,7 @@ import '../styles/team-workspace.css';
                   <Download size={16} /><span>导出<span class="record-suffix">记录</span></span>
                 </button>
                 <button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记">
-                  <ArrowUpFromLine size={16} /><span><span class="registration-prefix">领用 / 使用</span>登记</span>
+                  <RegistrationIcon size={18} aria-hidden="true" /><span><span class="registration-prefix">领用 / 使用</span>登记</span>
                 </button>
               </div>
             </div>
@@ -1847,7 +1847,7 @@ import '../styles/team-workspace.css';
     <nav class="mobile-nav" aria-label="常用操作">
       <button class="active" type="button" data-view-target="dashboard"><LayoutDashboard size={19} />首页</button>
       <button type="button" data-view-target="inventory"><Package size={19} />库存</button>
-      <button class="mobile-register" type="button" data-open-modal="out" aria-label="登记领用或入库" aria-haspopup="dialog"><ArrowDownUp size={20} />登记</button>
+      <button class="mobile-register" type="button" data-open-modal="out" aria-label="登记领用或入库" aria-haspopup="dialog"><RegistrationIcon size={20} aria-hidden="true" />登记</button>
       <button type="button" data-open-scanner aria-haspopup="dialog"><ScanLine size={19} />扫码</button>
       <button type="button" data-view-target="transactions" data-mine-shortcut><ClipboardList size={19} />我的记录</button>
     </nav>
@@ -1892,7 +1892,8 @@ import '../styles/team-workspace.css';
       </section>
     </div>
     <template data-member-action-icon-template><MoreVertical size={18} /></template>
-    <template data-inventory-register-icon-template><ClipboardList size={16} /></template>
+    <template data-registration-icon><RegistrationIcon size={20} aria-hidden="true" /></template>
+    <template data-inventory-detail-icon><ClipboardList size={16} /></template>
     <template data-inventory-more-icon-template><MoreVertical size={18} /></template>
     <template data-inventory-in-icon-template><ArrowDownToLine size={16} /></template>
     <template data-inventory-qr-icon-template><QrCode size={18} /></template>

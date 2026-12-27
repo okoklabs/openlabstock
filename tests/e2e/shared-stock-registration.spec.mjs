@@ -421,14 +421,20 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
   const repeat = page.locator('[data-repeat-material]');
   await expect(repeat).toHaveCount(2);
   await page.screenshot({ path: testInfo.outputPath('repeat.png'), animations: 'disabled' });
-  await repeat.filter({ hasText: '再领用' }).click();
+  const glyph = locator => locator.locator('svg').evaluate(node => node.innerHTML);
+  const registerIcon = await glyph(page.locator('.mobile-register'));
+  for (const action of await repeat.all()) {
+    expect(await glyph(action)).toBe(registerIcon);
+    expect((await action.boundingBox()).width).toBeGreaterThanOrEqual(44);
+  }
+  await page.getByRole('button', { name: '再领用 无菌移液管' }).click();
   await expect(page.locator('#material-name')).toHaveValue(existingMaterial.name);
   await expect(page.locator('#material-quantity')).toHaveValue('1');
   await expect(page.locator('#material-person')).toHaveValue('');
   await expect(page.locator('#material-note')).toHaveValue('');
   await expect(page.locator('#material-date')).not.toHaveValue(/2026-10-06/);
   await page.keyboard.press('Escape');
-  await repeat.filter({ hasText: '登记使用' }).click();
+  await page.getByRole('button', { name: '登记使用 探针' }).click();
   await expect(page.locator('[data-modal=inventory-detail] #inventory-detail-title')).toHaveText('探针');
   await page.keyboard.press('Escape');
   await page.locator('[data-record-scope=all]').click();

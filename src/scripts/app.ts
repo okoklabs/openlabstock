@@ -186,6 +186,7 @@ function finishWorkspaceLoading() {
 }
 
 const views = $$<HTMLElement>('[data-view]');
+const registrationIcon = document.querySelector('[data-registration-icon]')!.innerHTML;
 const navItems = $$<HTMLButtonElement>('[data-view-target]');
 const transactionModal = $('[data-modal="transaction"]');
 const importModal = $('[data-modal="import"]');
@@ -1008,7 +1009,7 @@ function renderInventoryUnits() {
       ? `<span class="tracking-restricted-action">已过期，先处置</span>`
       : balance.usable
       ? canRegisterUse
-        ? `<button class="button tonal tracking-use-button" type="button" data-unit-balance-use data-unit-id="${escapeHtml(unit.id)}" data-balance-key="${balanceKey}">${document.querySelector('[data-inventory-register-icon-template]')?.innerHTML ?? ''}<span>登记使用</span></button>`
+        ? `<button class="button tonal tracking-use-button" type="button" data-unit-balance-use data-unit-id="${escapeHtml(unit.id)}" data-balance-key="${balanceKey}">${registrationIcon}<span>登记使用</span></button>`
         : ''
       : `<button class="button tonal tracking-use-button" type="button" data-unit-balance-manage data-unit-id="${escapeHtml(unit.id)}" data-balance-key="${balanceKey}"><span>处理</span></button>`;
     const manageAction = balance.usable
@@ -1969,7 +1970,7 @@ function repeatRegistration(record: Transaction | InventoryEvent) {
   const ordinary = item.trackingMode === 'quantity';
   if (ordinary && item.availableQuantity <= 0 && !state.warehouseSelection) return '';
   const label = !ordinary ? '登记使用' : 'type' in record && record.type === 'in' ? '领用' : '再领用';
-  return `<button class="record-repeat" type="button" data-repeat-material="${escapeHtml(item.id)}" aria-haspopup="dialog" aria-label="${label} ${escapeHtml(item.name)}">${label}</button>`;
+  return `<button class="record-repeat" type="button" data-repeat-material="${escapeHtml(item.id)}" aria-haspopup="dialog" title="${label} ${escapeHtml(item.name)}" aria-label="${label} ${escapeHtml(item.name)}">${registrationIcon}</button>`;
 }
 
 function recordActionCell(actions: string[], record: Transaction | InventoryEvent) {
@@ -2005,7 +2006,7 @@ function transactionRows(records: Transaction[], recent = false) {
       ? `<button class="icon-button record-action-button" type="button" title="更正此登记" aria-label="更正此登记" data-correct-transaction="${escapeHtml(record.id)}">${correctionIcon}</button>`
       : corrected ? `<span class="record-action-state" title="此登记已冲销，不能再次更正">已冲销 ${formatNumber(correctedQuantity)} ${escapeHtml(record.unit)}</span>` : '';
     const detailAction = record.inventoryUnitId
-      ? `<button class="icon-button record-action-button" type="button" title="查看库存单元明细" aria-label="查看库存单元明细" data-open-record-unit="${escapeHtml(record.inventoryUnitId)}">${document.querySelector('[data-inventory-register-icon-template]')?.innerHTML ?? ''}</button>`
+      ? `<button class="icon-button record-action-button" type="button" title="查看库存单元明细" aria-label="查看库存单元明细" data-open-record-unit="${escapeHtml(record.inventoryUnitId)}">${document.querySelector('[data-inventory-detail-icon]')?.innerHTML ?? ''}</button>`
       : '';
     return `<tr class="record-row" ${attributes}><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-context"><span class="record-context-label">${record.type === 'out' ? '去向' : '来源'}：</span>${escapeHtml(record.counterparty || '-')}</td><td class="record-note"><span class="record-note-copy">${escapeHtml(record.note || '-')}</span></td>${recordActionCell([action, detailAction], record)}</tr>`;
   }).join('');
@@ -2031,7 +2032,7 @@ function inventoryEventRows(events: InventoryEvent[]) {
       ? `<button class="icon-button record-action-button" type="button" title="更正此使用登记" aria-label="更正此使用登记" data-correct-inventory-event="${escapeHtml(event.id)}">${correctionIcon}</button>`
       : event.corrected ? '<span class="record-action-state" title="此使用登记已更正，不能再次更正">已更正</span>' : '';
     const detailAction = event.inventoryUnitId
-      ? `<button class="icon-button record-action-button" type="button" title="查看库存单元明细" aria-label="查看库存单元明细" data-open-record-unit="${escapeHtml(event.inventoryUnitId)}">${document.querySelector('[data-inventory-register-icon-template]')?.innerHTML ?? ''}</button>`
+      ? `<button class="icon-button record-action-button" type="button" title="查看库存单元明细" aria-label="查看库存单元明细" data-open-record-unit="${escapeHtml(event.inventoryUnitId)}">${document.querySelector('[data-inventory-detail-icon]')?.innerHTML ?? ''}</button>`
       : '';
     const chipLabel = event.eventType === 'use' ? '使用' : event.eventType === 'use_correction' ? '更正' : '变更';
     const contextLabel = useEvent ? '使用位置 / 项目：' : '变更内容：';
@@ -2530,7 +2531,7 @@ function renderStocktakeDetail() {
   });
   const itemList = $('[data-stocktake-item-list]');
   const countIcon = document.querySelector('[data-stocktake-count-icon-template]')?.innerHTML ?? document.querySelector('[data-inventory-save-icon-template]')?.innerHTML ?? '';
-  const inventoryIcon = document.querySelector('[data-inventory-register-icon-template]')?.innerHTML ?? '';
+  const inventoryIcon = document.querySelector('[data-inventory-detail-icon]')?.innerHTML ?? '';
   if (itemList) itemList.innerHTML = items.length ? items.map((item) => {
     const counted = item.countedQuantity;
     const difference = counted !== null && !stocktakeQuantitiesEqual(item.scopeType, counted, item.expectedQuantity);
