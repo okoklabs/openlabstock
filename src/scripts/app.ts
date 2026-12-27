@@ -1973,11 +1973,9 @@ function repeatRegistration(record: Transaction | InventoryEvent) {
   return `<button class="record-repeat" type="button" data-repeat-material="${escapeHtml(item.id)}" aria-haspopup="dialog" title="${label} ${escapeHtml(item.name)}" aria-label="登记：${label} ${escapeHtml(item.name)}">${registrationIcon}登记</button>`;
 }
 
-function recordActionCell(actions: string[], record: Transaction | InventoryEvent) {
-  const visibleActions = [...actions, repeatRegistration(record)].filter(Boolean).join('');
-  const actionClass = visibleActions.includes('record-action-button') ? ' has-action-buttons' : '';
-  const stateClass = visibleActions.includes('record-action-state') ? ' has-action-state' : '';
-  return `<td class="record-actions${visibleActions ? ' has-actions' : ''}${actionClass}${stateClass}">${visibleActions
+function recordActionCell(correction: string, record: Transaction | InventoryEvent) {
+  const visibleActions = correction + repeatRegistration(record);
+  return `<td class="record-actions${visibleActions ? ' has-actions' : ''}">${visibleActions
     ? `<span class="record-action-list">${visibleActions}</span>`
     : '<span class="record-actions-empty" title="此记录没有可直接执行的操作" aria-label="此记录没有可直接执行的操作">—</span>'}</td>`;
 }
@@ -1992,7 +1990,7 @@ function transactionRows(records: Transaction[], recent = false) {
     const userName = escapeHtml(record.userName);
     const user = `<div class="user-cell"><span class="mini-avatar" aria-hidden="true">${escapeHtml(initial(record.userName))}</span><span class="record-user-name" title="${userName}">${userName}</span></div>`;
     const scope = record.accessScope === 'user' ? `自用 · ${record.ownerName || '历史成员'}` : record.accessScope === 'shared' ? '开放使用' : '';
-    const inventoryDetail = [record.correctionOfId ? '更正记录' : record.operation === 'dispose' ? '处置' : '', record.inventoryUnitLabel, record.statusName, scope].filter(Boolean).join(' · ');
+    const inventoryDetail = [record.correctionOfId ? '更正记录' : record.operation === 'dispose' ? '处置' : '', record.inventoryUnitLabel, record.positionCode, scope].filter(Boolean).join(' · ');
     const warehouse = state?.warehouseSelection ? recordWarehouseName(record.warehouseId) : '';
     const material = recordMaterialMarkup(record.materialName, record.type, [warehouse, inventoryDetail].filter(Boolean).join(' · '));
     if (recent) return `<tr class="record-row"><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-note">${escapeHtml(record.note || '-')}</td></tr>`;
@@ -2004,10 +2002,7 @@ function transactionRows(records: Transaction[], recent = false) {
     const action = canCorrect
       ? `<button class="icon-button record-action-button" type="button" title="更正此登记" aria-label="更正此登记" data-correct-transaction="${escapeHtml(record.id)}">${correctionIcon}</button>`
       : corrected ? `<span class="record-action-state" title="此登记已冲销，不能再次更正">已冲销 ${formatNumber(correctedQuantity)} ${escapeHtml(record.unit)}</span>` : '';
-    const detailAction = record.inventoryUnitId
-      ? `<button class="icon-button record-action-button" type="button" title="查看库存单元明细" aria-label="查看库存单元明细" data-open-record-unit="${escapeHtml(record.inventoryUnitId)}">${document.querySelector('[data-inventory-detail-icon]')?.innerHTML ?? ''}</button>`
-      : '';
-    return `<tr class="record-row" ${attributes}><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-context"${record.counterparty ? '' : ' data-empty'}><span class="record-context-label">${record.type === 'out' ? '去向' : '来源'}：</span>${escapeHtml(record.counterparty || '-')}</td><td class="record-note"${record.note ? '' : ' data-empty'}><span class="record-note-copy">${escapeHtml(record.note || '-')}</span></td>${recordActionCell([detailAction, action], record)}</tr>`;
+    return `<tr class="record-row" ${attributes}><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-context"${record.counterparty ? '' : ' data-empty'}><span class="record-context-label">${record.type === 'out' ? '去向' : '来源'}：</span>${escapeHtml(record.counterparty || '-')}</td><td class="record-note"${record.note ? '' : ' data-empty'}><span class="record-note-copy">${escapeHtml(record.note || '-')}</span></td>${recordActionCell(action, record)}</tr>`;
   }).join('');
 }
 
@@ -2019,8 +2014,8 @@ function recordMaterialMarkup(materialName: string, kind: 'in' | 'out' | 'use' |
 function inventoryEventRows(events: InventoryEvent[]) {
   return events.map((event) => {
     const unit = state?.materials.find((material) => material.id === event.materialId)?.unit ?? '';
-    const detail = [event.inventoryUnitLabel || '库存单元', event.fromStatusName].filter(Boolean).join(' · ');
     const useEvent = event.eventType === 'use' || event.eventType === 'use_correction';
+    const detail = [event.inventoryUnitLabel || '库存单元', useEvent && event.fromPositionCode].filter(Boolean).join(' · ');
     const material = recordMaterialMarkup(event.materialName, useEvent ? 'use' : 'adjustment', detail);
     const change = eventChangeLabel(event);
     const userName = escapeHtml(event.userName);
@@ -2030,13 +2025,10 @@ function inventoryEventRows(events: InventoryEvent[]) {
     const correctionAction = canCorrect
       ? `<button class="icon-button record-action-button" type="button" title="更正此使用登记" aria-label="更正此使用登记" data-correct-inventory-event="${escapeHtml(event.id)}">${correctionIcon}</button>`
       : event.corrected ? '<span class="record-action-state" title="此使用登记已更正，不能再次更正">已更正</span>' : '';
-    const detailAction = event.inventoryUnitId
-      ? `<button class="icon-button record-action-button" type="button" title="查看库存单元明细" aria-label="查看库存单元明细" data-open-record-unit="${escapeHtml(event.inventoryUnitId)}">${document.querySelector('[data-inventory-detail-icon]')?.innerHTML ?? ''}</button>`
-      : '';
     const chipLabel = event.eventType === 'use' ? '使用' : event.eventType === 'use_correction' ? '更正' : '变更';
     const contextLabel = useEvent ? '使用位置 / 项目：' : '变更内容：';
     const context = useEvent ? event.counterparty || '-' : change;
-    return `<tr class="record-row" data-record-type="${useEvent ? 'use' : 'inventory_event'}" data-occurred-at="${escapeHtml(event.occurredAt)}"><td class="record-time">${formatTime(event.occurredAt)}</td><td class="record-type"><span class="type-chip adjustment">${chipLabel}</span></td><td class="record-material">${material}</td><td class="record-quantity">${formatNumber(event.quantity)}${unit ? ` ${escapeHtml(unit)}` : ''}</td><td class="record-user">${user}</td><td class="record-context"${context && context !== '-' ? '' : ' data-empty'}><span class="record-context-label">${contextLabel}</span>${escapeHtml(context)}</td><td class="record-note"${event.note ? '' : ' data-empty'}><span class="record-note-copy">${escapeHtml(event.note || '-')}</span></td>${recordActionCell([detailAction, correctionAction], event)}</tr>`;
+    return `<tr class="record-row" data-record-type="${useEvent ? 'use' : 'inventory_event'}" data-occurred-at="${escapeHtml(event.occurredAt)}"><td class="record-time">${formatTime(event.occurredAt)}</td><td class="record-type"><span class="type-chip adjustment">${chipLabel}</span></td><td class="record-material">${material}</td><td class="record-quantity">${formatNumber(event.quantity)}${unit ? ` ${escapeHtml(unit)}` : ''}</td><td class="record-user">${user}</td><td class="record-context"${context && context !== '-' ? '' : ' data-empty'}><span class="record-context-label">${contextLabel}</span>${escapeHtml(context)}</td><td class="record-note"${event.note ? '' : ' data-empty'}><span class="record-note-copy">${escapeHtml(event.note || '-')}</span></td>${recordActionCell(correctionAction, event)}</tr>`;
   }).join('');
 }
 
@@ -2086,7 +2078,7 @@ function openTransactionCorrection(record: Transaction) {
   const positioned = Boolean(record.positionCode);
   const actual = actualMode();
   const scope = record.accessScope === 'user' ? `成员自用 · ${record.ownerName || '历史成员'}` : record.accessScope === 'shared' ? '开放使用' : '';
-  const details = [record.inventoryUnitLabel, record.statusName, scope, record.positionCode ? `位置 ${record.positionCode}` : ''].filter(Boolean).join(' · ');
+  const details = [record.inventoryUnitLabel, record.positionCode, scope, record.positionCode ? `位置 ${record.positionCode}` : ''].filter(Boolean).join(' · ');
   const summary = $('[data-correction-summary]');
   if (summary) summary.innerHTML = `<strong>${escapeHtml(record.type === 'in' ? '原入库' : '原领用 / 使用')} · ${escapeHtml(record.materialName)}</strong><span>${formatTime(record.occurredAt)} · ${escapeHtml(record.userName)} · ${formatNumber(record.quantity)} ${escapeHtml(record.unit)}${details ? `<br>${escapeHtml(details)}` : ''}</span>`;
   const quantity = $<HTMLInputElement>('#correction-quantity')!;
@@ -4823,10 +4815,7 @@ $<HTMLElement>('[data-records-body]')?.addEventListener('click', (event) => {
   if (inventoryEventCorrectionButton?.dataset.correctInventoryEvent) {
     const inventoryEvent = (recordPager.items as RecordPageItem[]).find((candidate): candidate is Extract<RecordPageItem, { kind: 'event' }> => candidate.kind === 'event' && candidate.event.id === inventoryEventCorrectionButton.dataset.correctInventoryEvent)?.event;
     if (inventoryEvent) openInventoryEventCorrection(inventoryEvent);
-    return;
   }
-  const unitButton = target.closest<HTMLButtonElement>('[data-open-record-unit]');
-  if (unitButton?.dataset.openRecordUnit) void openInventoryDetail('', unitButton.dataset.openRecordUnit);
 });
 
 onFormSubmit($<HTMLFormElement>('[data-correction-form]'), async (form) => {

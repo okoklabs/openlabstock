@@ -433,8 +433,10 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
   const items = [
     { kind: 'transaction', occurredAt, record },
     { kind: 'event', occurredAt, event: { ...record, id: 'test-use', eventType: 'use', materialId: probe.id,
-      materialName: probe.name, inventoryUnitId: 'old-unit', inventoryUnitLabel: '探针盒 A · 第 3 排第 6 格',
+      materialName: probe.name, inventoryUnitId: 'old-unit', inventoryUnitLabel: '探针盒 A', fromPositionCode: '第 3 排第 6 格', fromStatusName: '已开封',
       counterparty: '低温实验室 · 样品表面形貌测量', note: '样品编号 SAMPLE-2026-10-06-TEST-0402' } },
+    { kind: 'event', occurredAt, event: { ...record, id: 'test-status', eventType: 'state_change', materialId: probe.id,
+      materialName: probe.name, inventoryUnitId: 'old-unit', inventoryUnitLabel: '探针盒 A', fromStatusName: '未开封', toStatusName: '已开封' } },
     { kind: 'transaction', occurredAt, record: { ...record, id: 'test-missing', materialId: 'removed' } },
     { kind: 'transaction', occurredAt, record: { ...record, id: 'test-empty', materialId: empty.id } },
     { kind: 'transaction', occurredAt, record: { ...record, id: 'test-corrected', correctedQuantity: 0 } },
@@ -447,8 +449,12 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
   await page.locator('[data-record-scope=mine]').click();
   const repeat = page.locator('[data-repeat-material]');
   await expect(repeat).toHaveCount(2);
+  const row = page.locator('.record-row').filter({ has: page.locator('[data-repeat-material="' + probe.id + '"]') });
+  await expect(row.locator('.record-material-detail')).toHaveText('探针盒 A · 第 3 排第 6 格');
+  await expect(page.locator('[data-records-body] [data-open-record-unit]')).toHaveCount(0);
+  await expect(page.locator('[data-record-type="inventory_event"] .record-context')).toContainText('未开封 → 已开封');
   if (testInfo.project.name.startsWith('mobile')) {
-    const row = page.locator('.record-row').filter({ has: page.locator('[data-repeat-material="' + probe.id + '"]') });
+    await expect(row.locator('[data-correct-inventory-event]')).toBeVisible();
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const { actions, textWidth, cardWidth, time } = await row.evaluate(node => ({
@@ -456,7 +462,7 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
         textWidth: node.querySelector('.record-context').clientWidth, cardWidth: node.clientWidth,
         time: node.querySelector('.record-time').getBoundingClientRect().toJSON(),
       }));
-      expect(actions).toHaveLength(3);
+      expect(actions).toHaveLength(2);
       expect(textWidth).toBeGreaterThanOrEqual(cardWidth - 28);
       for (const [i, action] of actions.entries()) {
         expect(Math.min(action.width, action.height)).toBeGreaterThanOrEqual(44);
