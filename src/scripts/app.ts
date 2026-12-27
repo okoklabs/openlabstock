@@ -1960,13 +1960,26 @@ function consumeInventoryLink() {
   openTransactionForMaterial(material, 'out');
 }
 
-function recordActionCell(actions: string[]) {
+function repeatRegistration(record: Transaction | InventoryEvent) {
+  if (recordPager.scope !== 'mine' || !state || state.user.role === 'viewer' || record.userId !== state.user.id) return '';
+  if ('eventType' in record ? record.eventType !== 'use' || record.corrected
+    : record.sourceType !== 'manual' || record.correctedQuantity != null || record.operation === 'dispose' || record.correctionOfId) return '';
+  const item = state.materials.find(material => material.id === record.materialId);
+  if (!item?.active) return '';
+  const ordinary = item.trackingMode === 'quantity';
+  if (ordinary && item.availableQuantity <= 0 && !state.warehouseSelection) return '';
+  const label = !ordinary ? '登记使用' : 'type' in record && record.type === 'in' ? '领用' : '再领用';
+  return `<button class="record-repeat" type="button" data-repeat-material="${escapeHtml(item.id)}" aria-haspopup="dialog" aria-label="${label} ${escapeHtml(item.name)}">${label}</button>`;
+}
+
+function recordActionCell(actions: string[], record: Transaction | InventoryEvent) {
+  const repeat = repeatRegistration(record);
   const visibleActions = actions.filter(Boolean).join('');
   const actionClass = visibleActions.includes('record-action-button') ? ' has-action-buttons' : '';
   const stateClass = visibleActions.includes('record-action-state') ? ' has-action-state' : '';
-  return `<td class="record-actions${visibleActions ? ' has-actions' : ''}${actionClass}${stateClass}">${visibleActions
+  return `<td class="record-actions${visibleActions || repeat ? ' has-actions' : ''}${actionClass}${stateClass}">${repeat}${visibleActions
     ? `<span class="record-action-list">${visibleActions}</span>`
-    : '<span class="record-actions-empty" title="此记录没有可直接执行的操作" aria-label="此记录没有可直接执行的操作">—</span>'}</td>`;
+    : repeat ? '' : '<span class="record-actions-empty" title="此记录没有可直接执行的操作" aria-label="此记录没有可直接执行的操作">—</span>'}</td>`;
 }
 
 function transactionRows(records: Transaction[], recent = false) {
@@ -1994,7 +2007,7 @@ function transactionRows(records: Transaction[], recent = false) {
     const detailAction = record.inventoryUnitId
       ? `<button class="icon-button record-action-button" type="button" title="查看库存单元明细" aria-label="查看库存单元明细" data-open-record-unit="${escapeHtml(record.inventoryUnitId)}">${document.querySelector('[data-inventory-register-icon-template]')?.innerHTML ?? ''}</button>`
       : '';
-    return `<tr class="record-row" ${attributes}><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-context"><span class="record-context-label">来源 / 去向：</span>${escapeHtml(record.counterparty || '-')}</td><td class="record-note"><span class="record-note-copy">${escapeHtml(record.note || '-')}</span></td>${recordActionCell([action, detailAction])}</tr>`;
+    return `<tr class="record-row" ${attributes}><td class="record-time">${formatTime(record.occurredAt)}</td><td class="record-type">${chip}</td><td class="record-material">${material}</td><td class="record-quantity ${record.type}">${sign}${formatNumber(record.quantity)} ${escapeHtml(record.unit)}</td><td class="record-user">${user}</td><td class="record-context"><span class="record-context-label">${record.type === 'out' ? '去向' : '来源'}：</span>${escapeHtml(record.counterparty || '-')}</td><td class="record-note"><span class="record-note-copy">${escapeHtml(record.note || '-')}</span></td>${recordActionCell([action, detailAction], record)}</tr>`;
   }).join('');
 }
 
@@ -2023,7 +2036,7 @@ function inventoryEventRows(events: InventoryEvent[]) {
     const chipLabel = event.eventType === 'use' ? '使用' : event.eventType === 'use_correction' ? '更正' : '变更';
     const contextLabel = useEvent ? '使用位置 / 项目：' : '变更内容：';
     const context = useEvent ? event.counterparty || '-' : change;
-    return `<tr class="record-row" data-record-type="${useEvent ? 'use' : 'inventory_event'}" data-occurred-at="${escapeHtml(event.occurredAt)}"><td class="record-time">${formatTime(event.occurredAt)}</td><td class="record-type"><span class="type-chip adjustment">${chipLabel}</span></td><td class="record-material">${material}</td><td class="record-quantity">${formatNumber(event.quantity)}${unit ? ` ${escapeHtml(unit)}` : ''}</td><td class="record-user">${user}</td><td class="record-context"><span class="record-context-label">${contextLabel}</span>${escapeHtml(context)}</td><td class="record-note"><span class="record-note-copy">${escapeHtml(event.note || '-')}</span></td>${recordActionCell([correctionAction, detailAction])}</tr>`;
+    return `<tr class="record-row" data-record-type="${useEvent ? 'use' : 'inventory_event'}" data-occurred-at="${escapeHtml(event.occurredAt)}"><td class="record-time">${formatTime(event.occurredAt)}</td><td class="record-type"><span class="type-chip adjustment">${chipLabel}</span></td><td class="record-material">${material}</td><td class="record-quantity">${formatNumber(event.quantity)}${unit ? ` ${escapeHtml(unit)}` : ''}</td><td class="record-user">${user}</td><td class="record-context"><span class="record-context-label">${contextLabel}</span>${escapeHtml(context)}</td><td class="record-note"><span class="record-note-copy">${escapeHtml(event.note || '-')}</span></td>${recordActionCell([correctionAction, detailAction], event)}</tr>`;
   }).join('');
 }
 
@@ -4792,6 +4805,14 @@ onFormSubmit($<HTMLFormElement>('[data-inventory-operation-form]'), async (form)
 
 $<HTMLElement>('[data-records-body]')?.addEventListener('click', (event) => {
   const target = event.target as Element;
+  const repeat = target.closest<HTMLButtonElement>('[data-repeat-material]');
+  if (repeat) {
+    const item = state?.materials.find(candidate => candidate.id === repeat.dataset.repeatMaterial);
+    if (recordPager.scope !== 'mine' || !item?.active || state?.user.role === 'viewer' || pendingRegistration()) return;
+    if (item.trackingMode !== 'quantity') return void openInventoryDetail(item.id);
+    if (item.availableQuantity <= 0 && !state?.warehouseSelection) return void openMaterialInfo(item.id);
+    return openQuickRegistration(item, 'out');
+  }
   const correctionButton = target.closest<HTMLButtonElement>('[data-correct-transaction]');
   if (correctionButton?.dataset.correctTransaction) {
     const record = (recordPager.items as RecordPageItem[]).find((candidate): candidate is Extract<RecordPageItem, { kind: 'transaction' }> => candidate.kind === 'transaction' && candidate.record.id === correctionButton.dataset.correctTransaction)?.record;

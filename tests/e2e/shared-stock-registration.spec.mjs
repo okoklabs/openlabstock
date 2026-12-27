@@ -395,6 +395,47 @@ test('库存搜索按名称和规格找同一项，名称和信息按钮打开�
   expect(errors).toEqual([]);
 });
 
+test('我的记录按当前耗材重新登记，不复用数量、去向或探针格位', async ({ page }, testInfo) => {
+  const userId = '6af51843-e527-4dee-9e03-11aa91f54b33';
+  const probe = { ...existingMaterial, id: '6980b71a-3877-49c4-9f75-448c9f432328', name: '探针', trackingMode: 'tracked', availableQuantity: 0 };
+  const empty = { ...existingMaterial, id: '228e80ff-3375-4873-9209-54b23ab4ad95', name: '空盒', availableQuantity: 0 };
+  const writes = await serveWorkspace(page, { materials: [existingMaterial, probe, empty], userId,
+    build: testInfo.project.name === 'desktop' ? local : hosted });
+  const occurredAt = '2026-10-06T08:00:00.000Z';
+  const record = { id: 'test-history', userId, userName: '甲', type: 'out', materialId: existingMaterial.id,
+    materialName: '旧名称', sourceType: 'manual', quantity: 9, unit: '盒', counterparty: '旧去向', note: '旧备注', occurredAt };
+  const items = [
+    { kind: 'transaction', occurredAt, record },
+    { kind: 'event', occurredAt, event: { ...record, id: 'test-use', eventType: 'use', materialId: probe.id,
+      materialName: probe.name, inventoryUnitId: 'old-unit', inventoryUnitLabel: '已用探针盒' } },
+    { kind: 'transaction', occurredAt, record: { ...record, id: 'test-missing', materialId: 'removed' } },
+    { kind: 'transaction', occurredAt, record: { ...record, id: 'test-empty', materialId: empty.id } },
+    { kind: 'transaction', occurredAt, record: { ...record, id: 'test-corrected', correctedQuantity: 0 } },
+  ];
+  await page.route('**/api/transactions?*', route => route.fulfill({ json: { items, total: items.length, hasMore: false, nextCursor: '' } }));
+  await page.route('**/api/inventory-units?*', route => route.fulfill({ json: {
+    material: probe, summary: { sharedUsable: 0, reservedUsable: 5, unavailable: 0, total: 5 }, statuses: [], units: [],
+  } }));
+  await page.locator('[data-view-target=transactions]:visible').first().click();
+  await page.locator('[data-record-scope=mine]').click();
+  const repeat = page.locator('[data-repeat-material]');
+  await expect(repeat).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath('repeat.png'), animations: 'disabled' });
+  await repeat.filter({ hasText: '再领用' }).click();
+  await expect(page.locator('#material-name')).toHaveValue(existingMaterial.name);
+  await expect(page.locator('#material-quantity')).toHaveValue('1');
+  await expect(page.locator('#material-person')).toHaveValue('');
+  await expect(page.locator('#material-note')).toHaveValue('');
+  await expect(page.locator('#material-date')).not.toHaveValue(/2026-10-06/);
+  await page.keyboard.press('Escape');
+  await repeat.filter({ hasText: '登记使用' }).click();
+  await expect(page.locator('[data-modal=inventory-detail] #inventory-detail-title')).toHaveText('探针');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-record-scope=all]').click();
+  await expect(repeat).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+});
+
 test('最近领用中的探针打开库存单元明细，不走普通扣库存表单', async ({ page }, testInfo) => {
   const material = { ...existingMaterial, name: '探针', trackingMode: 'tracked', availableQuantity: 0 };
   const writes = await serveWorkspace(page, {
