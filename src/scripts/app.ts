@@ -30,6 +30,7 @@ import {
 
 import { resolveWorkspaceProfile } from '../../packages/contracts/src/workspace-profile.mjs';
 import { announceLogout, onOtherTabLogout } from './workbench-session';
+import { setupTerminalCode } from './terminal-code';
 
 let workspaceProfile: ReturnType<typeof resolveWorkspaceProfile> | undefined;
 let isTeamWorkspace = false;
@@ -293,9 +294,8 @@ function setInventoryMoreOpen(open: boolean, restoreFocus = false, focusFirst = 
 
 function updateNavSelection(name: string) {
   for (const item of navItems) {
-    const current = item.dataset.viewTarget === name;
+    const current = item.dataset.viewTarget === name && (!item.hasAttribute('data-mine-shortcut') || recordPager.scope === 'mine');
     item.classList.toggle('active', current);
-    if (!isTeamWorkspace) continue;
     if (current) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
@@ -315,7 +315,14 @@ const switchView = (name = 'dashboard') => {
   if (name === 'audit') void loadAuditPage();
 };
 
+const terminalCode = setupTerminalCode((memberId, signal) =>
+  api('/api/warehouse/personal-code', { method: 'POST', body: JSON.stringify({ memberId }), signal, cache: 'no-store' }));
+$$('[data-terminal-code]').forEach(button => button.addEventListener('click', () => {
+  if (state?.pairedTerminal && !state.localMaintenance) void terminalCode.show(state.user);
+}));
+
 const closeModals = () => {
+  terminalCode.close();
   if (transactionModal?.matches('.open.prefilled') && !pendingStockRequest?.uncertain
       && !transactionForm?.querySelector('button[type=submit]:disabled')) {
     transactionForm?.reset();
@@ -395,6 +402,15 @@ function updateMobileViewportMetrics() {
     offsetTop,
   });
   document.documentElement.classList.toggle('mobile-keyboard-open', keyboardOpen);
+  // The keyboard can shrink the sheet after focus has already moved.
+  if (keyboardOpen && activeElement?.matches('#material-person, #material-quantity')) {
+    const panel = activeElement.closest<HTMLElement>('.modal-body');
+    if (!panel) return;
+    const field = activeElement.getBoundingClientRect();
+    const bounds = panel.getBoundingClientRect();
+    if (field.bottom > bounds.bottom - 8) panel.scrollTop += field.bottom - bounds.bottom + 8;
+    else if (field.top < bounds.top + 8) panel.scrollTop += field.top - bounds.top - 8;
+  }
 }
 
 function scheduleMobileViewportUpdates() {
@@ -1530,6 +1546,10 @@ function suggestRegistrationAmount(material?: Material) {
     entryQuantity.value = '1';
     entryQuantity.dataset.suggested = 'true';
   }
+  // The autocomplete reads this only when the user commits a selection.
+  // Typing a matching name, scanning and asynchronous balance refreshes never move focus.
+  entryName.dataset.nextField = entryQuantity.dataset.suggested && available !== undefined && available >= 1
+    ? 'material-person' : 'material-quantity';
   updateQuantityPreview(material);
 }
 
@@ -1581,6 +1601,7 @@ function updateMaterialSelection() {
   const newFields = $<HTMLElement>('[data-new-material-fields]');
   const type = currentTransactionType();
   const unavailableMaterial = materialName ? state?.materials.find((candidate) => !candidate.active && candidate.name.trim().toLowerCase() === materialName.toLowerCase()) : undefined;
+  updateEntryChoices();
   const hasMatchingMaterial = Boolean(materialName && !material && state?.materials.some((candidate) => candidate.name.toLowerCase().includes(materialName.toLowerCase())));
   const canCreateMaterial = canCreateInventoryMaterial(state?.user);
   const isNewInbound = Boolean(canCreateMaterial && materialName && !material && !unavailableMaterial && !hasMatchingMaterial && type === 'in');
@@ -1619,7 +1640,7 @@ function updateMaterialSelection() {
     else if (hasMatchingMaterial) hint.textContent = type === 'out' || !canCreateMaterial
       ? '匹配到已有耗材，请从候选菜单中选择'
       : '匹配到已有耗材，请选择；如需新名称请继续输入';
-    else if (materialName && type === 'out') hint.textContent = '领用 / 使用只能选择已有耗材';
+    else if (type === 'out') hint.textContent = materialName ? '领用 / 使用只能选择已有耗材' : '从库存中选择要领用或使用的耗材';
     else if (isNewInbound) hint.textContent = '保存后将创建新耗材并登记首次入库';
     else hint.textContent = canCreateMaterial
       ? '选择已有耗材，或直接填写新耗材名称入库'
@@ -1859,7 +1880,8 @@ function openScanner(returnToTransaction = false) {
   }
   const scannerSubtitle = $('#scanner-title')?.nextElementSibling;
   if (scannerSubtitle) scannerSubtitle.textContent = state.user.role === 'viewer'
-    ? '识别后查看耗材信息或库存明细' : '识别后核对信息，再确认登记。';
+    ? '识别后查看耗材信息或库存明细'
+    : isTeamWorkspace ? '扫耗材码登记入库或领用，扫盒码或单件码查看明细。' : '识别后核对信息，再确认登记。';
   const keyboardFirst = !mobileDrawerMedia.matches;
   $('.scanner-modal', scannerModal ?? document)?.toggleAttribute('data-keyboard-first', keyboardFirst);
   $<HTMLFormElement>('[data-scanner-code-form]')?.reset();
@@ -2117,6 +2139,7 @@ function renderTransactions() {
 }
 
 function syncRecordScopeButtons() {
+  if ($('[data-view="transactions"].active')) updateNavSelection('transactions');
   $$<HTMLButtonElement>('[data-record-scope]').forEach((button) => {
     const active = button.dataset.recordScope === recordPager.scope;
     button.classList.toggle('active', active);
@@ -2794,10 +2817,30 @@ $('[data-correct-last]')?.addEventListener('click', () => {
   if (lastSaved && lastSaved.userId === state?.user.id) openTransactionCorrection(lastSaved);
 });
 
+const entryChoices = $('[data-entry-choices]')!;
+function updateEntryChoices() {
+  $('[data-entry-recent]')!.hidden = !entryChoices.childElementCount || currentTransactionType() !== 'out'
+    || Boolean(entryName.value || entryQuantity.value || pendingStockRequest);
+}
+entryChoices.addEventListener('click', event => {
+  const id = (event.target as Element).closest<HTMLButtonElement>('[data-entry-item]')?.dataset.entryItem;
+  const item = state?.materials.find(material => material.id === id);
+  if (!item?.active || state?.user.role === 'viewer' || pendingRegistration()) return;
+  closeM3Menus();
+  if (!$<HTMLTextAreaElement>('#material-note')?.value && !$<HTMLInputElement>('#material-person')?.value) {
+    transactionModal?.classList.add('prefilled');
+  }
+  entryName.value = item.name;
+  updateMaterialSelection();
+  if (!mobileDrawerMedia.matches && !entryQuantity.disabled) entryQuantity.select();
+});
+
 function renderRecentChoices(current: Bootstrap) {
   const recent = $('[data-daily-recent]')!;
   const choices = $('[data-recent-choices]')!;
   choices.replaceChildren();
+  entryChoices.replaceChildren();
+  $('[data-entry-recent]')!.hidden = true;
   recent.hidden = true;
   if (current.user.role === 'viewer') return;
   const byId = new Map(current.materials.map(item => [item.id, item]));
@@ -2813,9 +2856,14 @@ function renderRecentChoices(current: Bootstrap) {
       : `${item.name} · ${current.pairedTerminal ? '本机记录' : '可用'} ${formatNumber(item.availableQuantity)} ${item.unit}，确认后才扣库存`;
     button.textContent = item.name;
     choices.append(button);
+    const prefill = button.cloneNode(true) as HTMLButtonElement;
+    delete prefill.dataset.recentItem;
+    prefill.dataset.entryItem = id;
+    entryChoices.append(prefill);
     if (choices.childElementCount === 3) break;
   }
   recent.hidden = !choices.childElementCount;
+  updateEntryChoices();
 }
 $('[data-recent-choices]')?.addEventListener('click', event => {
   const id = (event.target as Element).closest<HTMLButtonElement>('[data-recent-item]')?.dataset.recentItem;
@@ -2868,6 +2916,7 @@ function updateQuantityPreview(item?: Material) {
 }
 $('#registration-warehouse')?.addEventListener('change', () => suggestRegistrationAmount(materialFromInput()));
 $('#material-quantity')?.addEventListener('input', () => {
+  updateEntryChoices();
   delete entryQuantity.dataset.suggested;
   updateQuantityPreview(materialFromInput());
 });
@@ -2942,7 +2991,11 @@ function renderDashboard() {
   $('[data-stat-in]')!.textContent = formatNumber(state.stats.monthInRecords);
   $('[data-stat-out]')!.textContent = formatNumber(state.stats.monthOutRecords);
   $('[data-stat-items-meta]')!.textContent = `${formatNumber(state.stats.categories)} 个分类`;
-  $('[data-stat-low-meta]')!.textContent = `缺货 ${formatNumber(dashboard.outOfStock)} · 低库存 ${formatNumber(dashboard.lowStock)} · 有效期 ${formatNumber(dashboard.expiry)}`;
+  $('[data-stat-low-meta]')!.textContent = [
+    dashboard.outOfStock && `缺货 ${formatNumber(dashboard.outOfStock)}`,
+    dashboard.lowStock && `低库存 ${formatNumber(dashboard.lowStock)}`,
+    dashboard.expiry && `有效期 ${formatNumber(dashboard.expiry)}`,
+  ].filter(Boolean).join(' · ') || '暂无预警';
   $('[data-stat-in-meta]')!.textContent = `涉及 ${formatNumber(state.stats.monthInMaterials)} 种耗材`;
   $('[data-stat-out-meta]')!.textContent = `涉及 ${formatNumber(state.stats.monthOutMaterials)} 种耗材`;
   const greeting = $('[data-dashboard-greeting]');
@@ -3090,7 +3143,7 @@ function renderDirectory() {
     const adminMeta = account ? `<div class="directory-person-admin-meta"><span>账号 ${escapeHtml(account.username)}</span><span>最近登录 ${escapeHtml(formatTime(account.lastLoginAt))}</span></div>` : '';
     const tags = memberTags.length ? `<div class="directory-tags" aria-label="成员标签">${memberTags.map((tag) => `<span class="member-tag">${escapeHtml(tag.name)}</span>`).join('')}</div>` : '';
     const search = `${member.name} ${account?.username ?? ''} ${member.note} ${groupName} ${memberTags.map((tag) => tag.name).join(' ')} ${roleLabel(member)}`.toLowerCase();
-    return `<article class="directory-person${account && !account.active ? ' disabled' : ''}" data-directory-row data-role="${escapeHtml(member.role)}" data-group-id="${escapeHtml(member.groupId)}" data-tag-ids="${escapeHtml(member.tagIds.join(' '))}" data-search="${escapeHtml(search)}"><div class="directory-person-top"><span class="avatar">${escapeHtml(initial(member.name))}</span><div class="directory-person-name"><strong>${escapeHtml(member.name)}</strong><span>${escapeHtml(groupName)}</span></div><div class="directory-person-actions"><span class="status-chip role-chip ${roleClass}">${roleLabel(member)}</span>${status}${action}</div></div>${adminMeta}${tags}<p>${member.note ? escapeHtml(member.note) : '暂未填写负责范围或联系方式'}</p></article>`;
+    return `<article class="directory-person${account && !account.active ? ' disabled' : ''}" data-directory-row data-role="${escapeHtml(member.role)}" data-group-id="${escapeHtml(member.groupId)}" data-tag-ids="${escapeHtml(member.tagIds.join(' '))}" data-search="${escapeHtml(search)}"><div class="directory-person-top"><span class="avatar">${escapeHtml(initial(member.name))}</span><div class="directory-person-name"><strong>${escapeHtml(member.name)}</strong><span>${escapeHtml(groupName)}</span></div><div class="directory-person-actions"><span class="status-chip role-chip ${roleClass}">${roleLabel(member)}</span>${status}${action}</div></div>${adminMeta}${tags}${member.note ? `<p>${escapeHtml(member.note)}</p>` : ''}</article>`;
   }).join('') : '';
   applyMemberFilters();
 }
@@ -3380,7 +3433,6 @@ function renderApp() {
   }
   $('[data-add-member]')?.classList.toggle('is-hidden', !canManageMembers(state!.user));
   $$('[data-system-admin-only]').forEach((node) => node.classList.toggle('is-hidden', !canManageMembers(state!.user)));
-  $('.mobile-nav')?.classList.remove('without-members');
   renderBranding(state.settings);
   renderVersion(state.version);
   const membersPageTitle = $('[data-members-page-title]');
@@ -3643,8 +3695,15 @@ function initializeTeamDrawer() {
   drawerScrim?.setAttribute('aria-hidden', 'true');
   drawerClose?.addEventListener('click', () => setMobileDrawer(false));
 }
-navItems.forEach((item) => item.addEventListener('click', () => switchView(item.dataset.viewTarget)));
-navItems.forEach((item) => item.addEventListener('click', () => setMobileDrawer(false)));
+navItems.forEach((item) => item.addEventListener('click', () => {
+  setMobileDrawer(false);
+  if (item.dataset.viewTarget === 'transactions') {
+    recordPager.reset({ scope: item.hasAttribute('data-mine-shortcut') ? 'mine' : 'all',
+      from: recordPager.from, to: recordPager.to });
+    syncRecordScopeButtons();
+  }
+  switchView(item.dataset.viewTarget);
+}));
 menuToggle?.addEventListener('click', () => setMobileDrawer(!sidebar?.classList.contains('mobile-open')));
 drawerScrim?.addEventListener('click', () => setMobileDrawer(false));
 inventoryMoreButton?.addEventListener('click', (event) => {
@@ -5961,14 +6020,17 @@ function syncSettingsPanels() {
   const manager = $('[data-manage-warehouse-badges]')!;
   manager.hidden = !state?.warehouseCredentials || !canManageMembers(state.user);
   $('span', manager)!.textContent = state?.pairedTerminal || state?.memberBadge ? '管理卡片' : '个人码与卡片';
-  $('[data-open-personal-code]')!.hidden = !state?.memberBadge;
+  const direct = $<HTMLAnchorElement>('[data-open-personal-code]')!;
   const personal = $('[data-my-warehouse-credentials]')!;
   personal.hidden = Boolean(state?.localMaintenance) || (!state?.warehouseCredentials && !state?.memberBadge);
   const personalLink = $<HTMLAnchorElement>('a', personal)!;
-  personalLink.hidden = Boolean(state?.pairedTerminal);
+  personalLink.parentElement!.hidden = Boolean(state?.pairedTerminal);
   personalLink.href = state?.memberBadge ? '/warehouse/?mine=lab' : '/warehouse/?mine=1';
+  direct.hidden = personal.hidden || Boolean(state?.pairedTerminal);
+  direct.href = personalLink.href;
+  $$('[data-terminal-code]').forEach(button => { button.hidden = personal.hidden || !state?.pairedTerminal; });
   $('p', personal)!.textContent = state?.pairedTerminal
-    ? '请用自己的手机登录实验室网页，点顶部「个人码」即可查看、导出或换发。'
+    ? '联网查看本人的实验室个人码。导出或换发请使用个人设备。'
     : state?.memberBadge
     ? '在登记机上出示个人码即可登记。你可以自行导出或换发个人码。'
     : '此码只用于这台电脑的共享登记。你可以自行导出或换发个人码。';

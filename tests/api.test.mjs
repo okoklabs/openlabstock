@@ -1088,9 +1088,23 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const webMember = await login(newMember.username, 'central-password-only', centerOrigin);
     const badge = await send(centerOrigin, webMember, '/api/member-badge', { action: 'view' });
     assert.equal(badge.response.status, 200);
+    const personal = (session, memberId = newMember.id) =>
+      send(terminalOrigin, session, '/api/warehouse/personal-code', { memberId });
+    assert.equal((await personal(terminalOwner)).response.status, 403);
+    const personalSession = await login(mirrored.username, 'central-password-only', terminalOrigin);
+    assert.equal((await personal(personalSession, 'other')).response.status, 403);
+    const display = await personal(personalSession);
+    assert.equal(display.response.status, 200, display.payload.error);
+    assert.equal(display.response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(display.payload, { code: badge.payload.code });
+    const replacement = await send(centerOrigin, webMember, '/api/member-badge',
+      { action: 'replace', revision: badge.payload.revision, currentPassword: 'central-password-only' });
+    assert.equal(replacement.response.status, 200);
+    assert.notEqual(replacement.payload.code, badge.payload.code);
+    assert.deepEqual((await personal(personalSession)).payload, { code: replacement.payload.code });
     let identity;
     for (let retry = 0; retry < 70; retry++) {
-      identity = await identify({ code: badge.payload.code });
+      identity = await identify({ code: replacement.payload.code });
       if (identity.response.status === 200) break;
       await new Promise(resolve => setTimeout(resolve, 200));
     }
@@ -1103,6 +1117,10 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     await stopServer(center);
     assert.equal((await identify(changed)).response.status, 503);
     const lateSession = await login(mirrored.username, 'central-password-only', terminalOrigin);
+    assert.equal((await personal(personalSession)).response.status, 503);
+    assert.equal((await personal(lateSession)).response.status, 403);
+    await send(terminalOrigin, personalSession, '/api/logout', {});
+    assert.equal((await personal(personalSession)).response.status, 401);
     const lateMove = await send(terminalOrigin, lateSession, '/api/transactions', {
       type: 'out', materialId: material.id, quantity: 1, counterparty: '新成员离线登记',
     }, { 'X-Request-Id': randomUUID() });

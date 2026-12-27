@@ -17,15 +17,15 @@
 [data-import-review] td:nth-child(2) { width: 31%; }
 [data-import-review] tr:nth-child(odd) { background: var(--surface-soft); }
 [data-import-review] .import-reduction td:last-child { font-weight: 650; }
-.daily-recent, .daily-saved, [data-recent-choices], [data-out-tools], .daily-reasons {
+.daily-recent, .daily-saved, [data-recent-choices], [data-entry-choices], [data-out-tools], .daily-reasons {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; font-size: 14px;
 }
 .daily-recent, .daily-saved { margin: 0 0 16px; gap: 8px 14px; }
 .daily-saved { background: var(--surface-tint); padding: 6px 12px; border-radius: var(--radius); }
 .daily-saved strong { flex: 1 1 220px; overflow-wrap: anywhere; }
 .daily-recent strong { color: var(--muted); }
-[data-recent-choices] { flex: 0 1 auto; max-width: 100%; }
-[data-recent-choices] .button {
+:is([data-recent-choices], [data-entry-choices]) { flex: 0 1 auto; max-width: 100%; }
+:is([data-recent-choices], [data-entry-choices]) .button {
   width: fit-content; min-width: 44px; max-width: 100%; min-height: 44px; height: auto;
   padding: 6px 14px; white-space: normal; overflow-wrap: anywhere;
 }
@@ -50,8 +50,8 @@
 [data-reverse-all] { justify-self: start; }
 .daily-reasons { gap: 6px; padding: 2px 0; }
 @media (max-width: 600px) {
-  .daily-recent, [data-recent-choices] { gap: 6px; }
-  [data-recent-choices] .button { padding-inline: 10px; }
+  .daily-recent, [data-recent-choices], [data-entry-choices] { gap: 6px; }
+  :is([data-recent-choices], [data-entry-choices]) .button { padding-inline: 10px; }
   .daily-saved { display: grid; grid-template-columns: minmax(0,1fr) auto; }
   .daily-saved .icon-button { grid-area: 1 / 2; }
   .daily-saved .text-button { grid-column: 1 / -1; justify-self: start; }

@@ -554,6 +554,11 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
   await page.locator('[data-open-modal="out"]:visible').first().click();
   await page.locator('#material-name').fill(existingMaterial.name);
   await page.locator('.m3-autocomplete-option:visible').first().click();
+  await expect(page.locator('#material-person')).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 410 });
+  await expect(page.locator('#material-person')).toBeInViewport({ ratio: 0.99 });
+  await expect(save).toBeInViewport({ ratio: 0.99 });
+  await page.setViewportSize({ width: 390, height: 844 });
   await expect(quantity).toHaveValue('1');
   await expect(save).toBeInViewport({ ratio: 0.99 });
   await expect(page.locator('#material-note')).toBeHidden();
@@ -567,7 +572,7 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
 test('托管扫码枪支持入库，库存搜索框可识别标签，库存不足时不预填', async ({ page }, testInfo) => {
   const item = { ...existingMaterial, quantity: 0, availableQuantity: 0 };
   const writes = await serveWorkspace(page, { materials: [item] });
-  await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+  await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
   const code = page.locator('#scanner-code');
   await expect(code).toBeVisible();
   if (testInfo.project.name === 'desktop') await expect(code).toBeFocused();
@@ -599,7 +604,7 @@ test('工作台前后摄像头按方向预览，翻转不改变识别和写入',
   const writes = await serveWorkspace(page, { materials: [existingMaterial] });
   for (const facing of ['user', 'environment']) {
     await camera.setSize(960, 540, facing);
-    await page.locator('[data-view="dashboard"] [data-open-scanner]').click();
+    await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
     await page.locator('[data-start-scanner]').click();
     const mirror = page.locator('[data-scan-mirror]');
     const phone = page.viewportSize().width <= 760;

@@ -451,8 +451,18 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
   .identify-options { grid-template-columns: 1fr; }
   #manual-login summary { grid-row: auto; }
   #receipt { padding-inline: .4rem; gap: .5rem; }
-  .warehouse-header { gap: .4rem; }
-  .header-actions { gap: .45rem; }
+  .warehouse-header { padding: .7rem 1rem; gap: .3rem; }
+  .header-actions { width: 100%; gap: .3rem .75rem; justify-content: space-between; }
+  .header-actions a { display: inline-flex; min-height: 44px; align-items: center; }
+  .header-actions [hidden] { display: none; }
+  .warehouse-header:has(#exit-workbench:not([hidden])) .sync-indicator {
+    order: -1; flex-basis: 100%;
+  }
+  main:has(#identify:not([hidden])) { padding-top: 1.5rem; }
+  .reader-mark { margin-bottom: .75rem; }
+  main:has(#setup.personal) { padding-top: .75rem; }
+  #setup.personal .credentials-heading { justify-content: space-between; }
+  #setup.personal .credentials-heading h2 { font-size: 1.1rem; }
   .member-label { display: none; }
   #confirm, .member-bar button { min-block-size: 2.85rem; }
 }
