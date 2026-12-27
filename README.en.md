@@ -3,13 +3,13 @@
   <h1>OpenLabStock</h1>
   <p><strong>Open-source inventory software for labs</strong></p>
   <p>Receive supplies, record checkouts, print QR labels and see what needs restocking.</p>
-  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r5/OpenLabStock-Portable-windows-x64-20261227-r5.exe"><img src="./docs/assets/openlabstock-download-en.svg" width="272" alt="Download the Windows x64 portable EXE" /></a></p>
-  <p><a href="#quick-start"><strong>Three-minute guide</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r5/OpenLabStock-Setup-windows-x64-20261227-r5.exe">Windows installer</a> · <a href="https://github.com/okoklabs/openlabstock/releases">All releases</a> · <a href="./README.md">简体中文</a></p>
+  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Portable-windows-x64-20261227-r6.exe"><img src="./docs/assets/openlabstock-download-en.svg" width="272" alt="Download the Windows x64 portable EXE" /></a></p>
+  <p><a href="#quick-start"><strong>Three-minute guide</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Setup-windows-x64-20261227-r6.exe">Windows installer</a> · <a href="https://github.com/okoklabs/openlabstock/releases">All releases</a> · <a href="./README.md">简体中文</a></p>
 </div>
 
-**Start with the [portable Windows EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r5/OpenLabStock-Portable-windows-x64-20261227-r5.exe).** Double-click it to open the app in your browser. It works offline on this PC without a server, a cloud account or developer tools. Choose the installer instead if you want a Start menu shortcut. **The interface is in Chinese.** This guide includes the exact button labels.
+**Start with the [portable Windows EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Portable-windows-x64-20261227-r6.exe).** Double-click it to open the app in your browser. It works offline on this PC without a server, a cloud account or developer tools. Choose the installer instead if you want a Start menu shortcut. **The interface is in Chinese.** This guide includes the exact button labels.
 
-[Public preview 20261227-r5](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r5) · Windows x64 · Both programs are unsigned, so Windows may flag an unknown publisher. Download from this repository and check the SHA-256 file for the [portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r5/OpenLabStock-Portable-windows-x64-20261227-r5.exe.sha256) or [installer](https://github.com/okoklabs/openlabstock/releases/download/20261227-r5/OpenLabStock-Setup-windows-x64-20261227-r5.exe.sha256) before opening it.
+[Public preview 20261227-r6](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r6) · Windows x64 · Both programs are unsigned, so Windows may flag an unknown publisher. Download from this repository and check the SHA-256 file for the [portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Portable-windows-x64-20261227-r6.exe.sha256) or [installer](https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Setup-windows-x64-20261227-r6.exe.sha256) before opening it.
 
 ## Quick start
 
@@ -61,9 +61,13 @@ If the confirmation is missing, check **库存活动** before saving again to av
 
 ## Choose how your lab works
 
+**No server is required for a standalone ledger.** Active local members sign in with their assigned roles. Personal codes, card readers, labels, imports, stock movements, counts, corrections, reports, backups and restores work locally. Syncing different computers requires a server. A paired terminal uses lab accounts and retains a separate local maintenance account.
+
+Before handing over a shared PC, finish the current registration and choose **退出管理员账号** or **退出工作台账号** on the scanning page. To keep working after managing cards, choose **返回工作台**.
+
 | Your lab | Where to start |
 | --- | --- |
-| One person or a shared stockroom PC | [Windows portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r5/OpenLabStock-Portable-windows-x64-20261227-r5.exe). Add members and open **仓库登记** for shared checkouts. |
+| One person or a shared stockroom PC | [Windows portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r6/OpenLabStock-Portable-windows-x64-20261227-r6.exe). Add members and open **仓库登记** for shared checkouts. |
 | Team members on their own phones or computers | [Request OKK Lab hosting](https://okklab.com/) for a shared inventory managed by OKK Lab. |
 | Your own server and IT support | [Self-hosting guide](./DEPLOYMENT.md) · [Docker](./deploy/docker/README.md#首次安装) · [systemd](./deploy/systemd/README.md) |
 

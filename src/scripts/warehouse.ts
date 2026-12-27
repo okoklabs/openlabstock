@@ -12,6 +12,7 @@ type Line = { item: Item; quantity: number; choice: string; counterparty?: strin
 type Identity = { sessionId: string; receiptScope: string; name: string; group: string; expiresInMs: number; canExtend: boolean };
 type Member = { id: string; name: string; username: string; groupName?: string; cardBound: boolean };
 type BadgeStatus = 'ready' | 'active' | 'legacy' | 'revoked';
+type TerminalStatus = { sync: SyncStatus; labCodes?: boolean; workbench: 'admin' | 'signed-in' | null };
 type BadgeResult = { badgeStatus: BadgeStatus; code?: string; revision?: string };
 type Credentials = { name: string; badgeStatus: BadgeStatus; cardBound: boolean; revision?: string };
 type SyncStatus = WarehouseSyncProgress & { enabled: boolean; mixedBatchSync?: boolean; applied?: number; voided?: number; lastSyncAt?: string | null };
@@ -49,6 +50,7 @@ const viewBadge = button('view-badge');
 const replaceBadge = button('replace-badge');
 const revokeBadge = button('revoke-badge');
 const handoffTerminal = button('handoff-terminal');
+const workbenchExit = button('exit-workbench');
 const credentialDialog = element<HTMLDialogElement>('credential-dialog');
 const notice = element('notice');
 const rows = new Map<string, Line>();
@@ -471,6 +473,7 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement, repor
   busy = true;
   if (trigger) trigger.disabled = true;
   handoffTerminal.disabled = true;
+  workbenchExit.disabled = true;
   try {
     await work();
   } catch (error) {
@@ -481,6 +484,7 @@ async function run(work: () => Promise<void>, trigger?: HTMLButtonElement, repor
     busy = false;
     if (trigger) trigger.disabled = false;
     handoffTerminal.disabled = false;
+    workbenchExit.disabled = false;
     confirm.disabled = !rows.size || readingLabels;
     updateBadgeControls();
     if (restoreTrigger && trigger && !trigger.disabled && document.activeElement === document.body) trigger.focus();
@@ -1271,6 +1275,32 @@ async function exitWorkbench() {
   }
 }
 
+function displayWorkbench(session: TerminalStatus['workbench']) {
+  const admin = session === 'admin';
+  element('badge-settings').hidden = !admin;
+  element('sync-review-link').hidden = !admin || !syncStatus.enabled;
+  workbenchExit.hidden = !session;
+  element('exit-workbench-label').textContent = admin ? '退出管理员账号' : '退出工作台账号';
+}
+
+workbenchExit.addEventListener('click', () => {
+  void run(async () => {
+    await exitWorkbench();
+    // Ignore an overview read that began before logout was confirmed.
+    refreshRequest++;
+    loadingOverview = false;
+    displayWorkbench(null);
+    if (identity) message('工作台账号已退出。当前成员可继续登记。');
+    else waitForMember('工作台账号已退出，可以刷卡或扫码登记。');
+  }, workbenchExit);
+});
+
+function showCredentialActions() {
+  // Keep the normal way back next to the page title. Handoff ends the session.
+  element('setup-title').parentElement!.append(element('return-workbench'));
+  element('handoff-area').hidden = false;
+}
+
 handoffTerminal.addEventListener('click', () => {
   void run(async () => {
     hideBadge();
@@ -1278,14 +1308,18 @@ handoffTerminal.addEventListener('click', () => {
     updateCardControls();
     message();
     const label = element('handoff-terminal-label');
-    label.textContent = '正在退出…';
+    const idleLabel = label.textContent;
+    label.textContent = '正在退出工作台…';
     try {
       await exitWorkbench();
     } finally {
-      label.textContent = '退出并进入登记待机';
+      label.textContent = idleLabel;
     }
     location.replace('/warehouse/');
-  }, handoffTerminal);
+  }, handoffTerminal, text => {
+    message(text, true);
+    notice.scrollIntoView({ block: 'nearest' });
+  });
 });
 
 function updateBadgeControls() {
@@ -1509,8 +1543,11 @@ async function refreshSync() {
   const request = ++refreshRequest;
   loadingOverview = true;
   try {
-    const status = await api<{ sync: SyncStatus }>('status');
-    if (request === refreshRequest) displaySync(status.sync);
+    const status = await api<TerminalStatus>('status');
+    if (request === refreshRequest) {
+      displaySync(status.sync);
+      displayWorkbench(status.workbench);
+    }
   } catch {
     if (request !== refreshRequest) return;
     const indicator = element('sync-indicator');
@@ -1698,7 +1735,7 @@ async function initialStatus() {
   let delay = 1500;
   for (;;) {
     try {
-      const result = await api<{ sync: SyncStatus; labCodes?: boolean }>('status');
+      const result = await api<TerminalStatus>('status');
       message();
       return result;
     } catch (error) {
@@ -1748,8 +1785,8 @@ void run(async () => {
   if (labCodes) {
     element('badge-help').textContent = '在实验室网页点「个人码」，对准扫码枪或摄像头。也可以直接刷卡。';
     element('code-section').hidden = true;
-    element('badge-settings').textContent = '管理校园卡';
-    element('setup-title').textContent = '管理校园卡';
+    element('badge-settings').textContent = '管理卡片';
+    element('setup-title').textContent = '管理卡片';
   }
   displaySync(status.sync);
   if (status.sync.enabled) {
@@ -1773,6 +1810,7 @@ void run(async () => {
     const credentials = await api<Credentials>('credentials');
     badgeStatus = credentials.badgeStatus;
     element('setup-title').textContent = '我的仓库个人码';
+    showCredentialActions();
     element('badge-heading').textContent = credentials.name;
     element('member-picker').hidden = true;
     button('test-devices').hidden = true;
@@ -1790,6 +1828,7 @@ void run(async () => {
       ? '使用实验室账号登记。找不到成员时，请联网更新名单，或请管理员查看账号是否已启用。'
       : '需添加或启用账号？';
     renderMemberMatches();
+    showCredentialActions();
     element('setup').hidden = false;
     const preselected = membersById.get(query.get('member') ?? '');
     if (preselected) {
@@ -1799,9 +1838,13 @@ void run(async () => {
     return;
   }
   waitForMember();
+  displayWorkbench(status.workbench);
+  // Login or logout may have happened in another workbench tab.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshSync();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) void refreshSync();
+  });
   if (syncStatus.enabled) window.setInterval(() => { if (!document.hidden && !loadingOverview) void refreshSync(); }, 5_000);
-  void api('members').then(() => {
-    element('badge-settings').hidden = false;
-    element('sync-review-link').hidden = !syncStatus.enabled;
-  }).catch(() => undefined);
 });

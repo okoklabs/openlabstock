@@ -6,7 +6,7 @@ export const offlineWindow = 24 * 60 * 60 * 1000;
 const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 const ownerHelp = '请连接网络，用实验室账号登录一次。也可以刷卡或扫个人码。';
 const unavailable = () => failure(503, '暂时无法核对实验室账号。请稍后重试，或刷卡、扫个人码。');
-const upgradeRequired = () => failure(503, '请联系管理员更新库存服务器，再用实验室账号登记。现在可以用已绑定的校园卡登记。');
+const upgradeRequired = () => failure(503, '当前库存服务器尚不支持实验室账号登录，请联系管理员更新库存服务器。需要领用时，可在仓库登记页使用已绑定的卡片。');
 
 // A password change rotates the account's random salt. The device sees only
 // an opaque change marker, never the salt, password verifier or login cookie.

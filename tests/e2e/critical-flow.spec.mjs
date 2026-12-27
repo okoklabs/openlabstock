@@ -448,6 +448,10 @@ test('空账本首次入库后可添加成员、打印标签，成员扫码确�
     await page.locator('#member-name').fill('测试成员');
     await page.locator('#member-username').fill('first-member');
     await page.locator('#member-password').fill(password);
+    await page.locator('#member-password-confirm').fill(password + 'x');
+    await page.locator('[data-member-form] button[type=submit]').click();
+    await expect(page.locator('#member-password-confirm-error')).toBeVisible();
+    await page.locator('#member-password-confirm').fill(password);
     await page.locator('[data-member-form] button[type=submit]').click();
     await expect(page.locator('[data-modal="member"]')).toBeHidden();
     await expect(page.locator('[data-first-member]')).toBeHidden();
@@ -2549,8 +2553,15 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     const { show } = await installTestCamera(page);
     await page.goto(`${terminal.url}/warehouse/?mine=1`);
     await expect(page.locator('#lab-code-help')).toBeVisible();
+    await expect(page.locator('#handoff-area')).toBeHidden();
     await expect(page.locator('#view-badge')).toBeHidden();
     await page.goto(`${terminal.url}/warehouse/`);
+    await expect(page.getByRole('button', { name: '退出管理员账号' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '管理卡片' })).toBeVisible();
+    await expect(page.locator('#sync-review-link')).toBeVisible();
+    if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+      await page.screenshot({ path: testInfo.outputPath('paired-sign-out.png') });
+    }
     await page.locator('#badge').fill('OLS1' + 'A'.repeat(32));
     await page.locator('#badge').press('Enter');
     await expect(page.locator('#notice')).toContainText('这张旧码已停用');
@@ -2563,7 +2574,13 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     await expect(page.locator('#manual-login')).toBeVisible();
     await page.goto(`${terminal.url}/warehouse/?setup=1`);
     await selectWarehouseMember(page, user.username);
-    await expect(page.locator('#setup-title')).toHaveText('管理校园卡');
+    await expect(page.locator('#setup-title')).toHaveText('管理卡片');
+    await expect(page.locator('#card-help')).toContainText('读卡器需能输入卡号');
+    await expect(page.locator('.credentials-heading').getByRole('link', { name: '返回工作台' })).toBeVisible();
+    await expect(page.locator('#handoff-area')).toContainText('共用电脑交接');
+    if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+      await page.screenshot({ path: testInfo.outputPath('card-settings.png'), fullPage: true });
+    }
     await expect(page.locator('#code-section')).toBeHidden();
     const card = '00007326';
     await page.getByLabel('读取卡号').fill(card);
@@ -3349,6 +3366,67 @@ test('普通成员打开系统设置时只显示个人账号面板', { tag: '@fl
 });
 
 
+test('扫码页可直接退出工作台，注销失败能重试，退出不结束成员登记', { tag: '@flow-handoff' }, async ({ page }, testInfo) => {
+  const url = baseUrl + '/warehouse/';
+  const login = (username, password) => page.request.post(baseUrl + '/api/login', { data: { username, password } });
+  const admin = await login('admin', 'admin123');
+  expect(admin.ok()).toBe(true);
+  const stock = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
+  const item = stock.materials.find(m => m.trackingMode === 'quantity' && m.active && m.quantity >= 2);
+  const session = admin.headers()['set-cookie'].split(';')[0];
+  const memberLists = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/warehouse/members') memberLists.push(request.url());
+  });
+  await page.goto(url);
+  const exit = page.getByRole('button', { name: '退出管理员账号' });
+  await expect(exit).toBeVisible();
+  await expect(page.locator('#badge-settings')).toBeVisible();
+  if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
+    await page.screenshot({ path: testInfo.outputPath('idle-sign-out.png') });
+  }
+  await page.route('**/api/logout', route => route.fulfill({ json: { ok: true, revocationComplete: false } }), { times: 1 });
+  await exit.click();
+  await expect(page.locator('#notice')).toContainText('未能确认工作台已退出');
+  await expect(exit).toBeEnabled();
+  expect((await page.request.get(baseUrl + '/api/bootstrap')).ok()).toBe(true);
+  await exit.click();
+  await expect(page.locator('#notice')).toContainText('工作台账号已退出');
+  await expect(page).toHaveURL(url);
+  await expect(page.locator('#identify')).toBeVisible();
+  await expect(page.locator('#exit-workbench')).toBeHidden();
+  await expect(page.locator('#badge-settings')).toBeHidden();
+  await expect(page.locator('#sync-review-link')).toBeHidden();
+  expect((await fetch(baseUrl + '/api/bootstrap', { headers: { Cookie: session } })).status).toBe(401);
+  await page.reload();
+  await expect(page.locator('#identify')).toBeVisible();
+  await expect(page.locator('#exit-workbench')).toBeHidden();
+  expect((await login('student', 'demo123')).ok()).toBe(true);
+  await page.reload();
+  const signOut = page.getByRole('button', { name: '退出工作台账号' });
+  await expect(signOut).toBeVisible();
+  await expect(page.locator('#badge-settings')).toBeHidden();
+  await page.locator('#manual-login summary').click();
+  await page.locator('#login-form [name=username]').fill('student');
+  await page.locator('#login-form [name=password]').fill('demo123');
+  await page.getByRole('button', { name: '开始登记' }).click();
+  await expect(page.locator('#register')).toBeVisible();
+  const scan = page.getByLabel('扫码或查找物品');
+  await scan.fill(`https://previous.example.test/?material=${item.id}`);
+  await scan.press('Enter');
+  const quantity = page.locator('#cart input[type=number]');
+  await quantity.fill('2');
+  await signOut.click();
+  await expect(page.locator('#notice')).toContainText('当前成员可继续登记');
+  await expect(page.locator('#register')).toBeVisible();
+  await expect(quantity).toHaveValue('2');
+  expect((await page.request.get(baseUrl + '/api/bootstrap')).status()).toBe(401);
+  await page.locator('#end-session').click();
+  await page.getByRole('button', { name: '放弃并换人' }).click();
+  await expect(page.locator('#identify')).toBeVisible();
+  expect(memberLists).toEqual([]);
+});
+
 test('退出工作台后进入共享登记，浏览器后退也需要重新登录', { tag: '@flow-handoff' }, async ({ page }, testInfo) => {
   const login = await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
   expect(login.ok()).toBeTruthy();
@@ -3357,13 +3435,23 @@ test('退出工作台后进入共享登记，浏览器后退也需要重新登�
   const members = page.locator('[data-view="members"]');
   await expect(members.getByRole('heading', { name: '成员管理' })).toBeVisible();
   await members.getByRole('link', { name: '个人码与卡片' }).click();
+  const back = page.getByRole('link', { name: '返回工作台' });
+  await expect(page.locator('.credentials-heading #return-workbench')).toBeVisible();
+  await expect(back).toHaveCount(1);
+  await back.click();
+  await expect(page).toHaveURL(baseUrl + '/');
+  await expect(page.locator('body')).toHaveClass(/auth-ready/);
+  expect((await page.request.get(baseUrl + '/api/bootstrap')).status()).toBe(200);
+  await page.goto(baseUrl + '/?view=members');
+  await members.getByRole('link', { name: '个人码与卡片' }).click();
   await selectWarehouseMember(page, 'student');
   await page.getByRole('button', { name: '查看个人码' }).click();
   const qr = page.getByRole('img', { name: '成员个人二维码' });
   await expect(qr).toBeVisible();
-  const handoff = page.getByRole('button', { name: '退出并进入登记待机' });
+  const handoff = page.getByRole('button', { name: '退出账号并打开登记页' });
+  await expect(handoff).toHaveAccessibleDescription(/退出你的工作台账号/);
   if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
-    await page.screenshot({ path: testInfo.outputPath('warehouse-handoff.png') });
+    await page.screenshot({ path: testInfo.outputPath('warehouse-handoff.png'), fullPage: true });
   }
   await page.route('**/api/logout', (route) => route.fulfill({ status: 503, json: { error: 'test: unavailable' } }), { times: 1 });
   await handoff.click();
@@ -3488,6 +3576,63 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   await expect(members.getByRole('button', { name: '添加成员' })).toBeVisible();
 });
 
+test('独立账本离线修改与重置密码，确认一致才会提交，成员按角色登录', { tag: '@flow-password' }, async ({ page }, testInfo) => {
+  const initial = 'standalone-owner';
+  const updated = 'standalone-updated';
+  const memberPassword = 'standalone-member';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: initial });
+  try {
+    await page.route('**/*', route => new URL(route.request().url()).origin === app.url ? route.continue() : route.abort());
+    const post = (path, data) => page.request.post(app.url + path, { data, headers: { Origin: app.url } });
+    const login = (username, password) => post('/api/login', { username, password });
+    const calls = [];
+    page.on('request', r => {
+      if (r.method() === 'POST' && /\/(reset-)?password$/.test(r.url())) calls.push(Object.keys(r.postDataJSON()).sort());
+    });
+    await page.goto(app.url);
+    await expect(page.locator('[data-login-scope]')).toContainText('本机已启用的成员账号');
+    await expect(page.locator('.login-brand [data-default-brand-icon]')).toBeVisible();
+    await expect(page.locator('.login-brand [data-default-brand-icon]')).toHaveAttribute('src', '/icons/openlabstock-512-v2.png');
+    expect((await login('warehouse-admin', initial)).ok()).toBe(true);
+    expect((await post('/api/users', { name: '普通成员', username: 'local-member', password: initial, role: 'member' })).ok()).toBe(true);
+    const member = (await readBootstrap(page)).members.find(m => m.username === 'local-member');
+    await page.goto(app.url + '/?view=members');
+    await page.locator(`[data-member-action="${member.id}"]`).click();
+    await page.locator('#member-reset-password').fill(memberPassword);
+    const reset = page.locator('#member-reset-password-confirm');
+    await reset.fill(memberPassword + 'x');
+    const save = page.locator('[data-reset-member-password] button[type=submit]');
+    await save.click();
+    await expect(reset).toBeFocused();
+    await expect(page.locator('#member-reset-password-confirm-error')).toBeVisible();
+    expect(calls).toHaveLength(0);
+    await reset.fill(memberPassword);
+    await save.click();
+    await expect(reset).toBeHidden();
+    const settings = await openSystemSettings(page, testInfo);
+    const account = settings.locator('[data-password-form]');
+    if (!await account.isVisible()) await selectSettingsCategory(settings, 'account');
+    await account.locator('#current-password').fill(initial);
+    await account.locator('#new-password').fill(updated);
+    await account.locator('#new-password-confirm').fill(initial);
+    await account.locator('button[type=submit]').click();
+    await expect(account.locator('#new-password-confirm-error')).toBeVisible();
+    expect(calls).toEqual([['newPassword']]);
+    await account.locator('#new-password-confirm').fill(updated);
+    await account.locator('button[type=submit]').click();
+    await expect(account).toBeHidden();
+    expect(calls).toEqual([['newPassword'], ['currentPassword', 'newPassword']]);
+    await post('/api/logout', {});
+    expect((await login('warehouse-admin', initial)).status()).toBe(401);
+    expect((await login('warehouse-admin', updated)).ok()).toBe(true);
+    await post('/api/logout', {});
+    expect((await login('local-member', initial)).status()).toBe(401);
+    expect((await login('local-member', memberPassword)).ok()).toBe(true);
+    expect((await readBootstrap(page)).user.role).toBe('member');
+    expect((await page.request.get(app.url + '/api/warehouse/members')).status()).toBe(403);
+  } finally { await app.stop(); }
+});
+
 test('密码更新后清空旧会话并引导成员重新登录', { tag: '@flow-password' }, async ({ page }, testInfo) => {
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
@@ -3504,6 +3649,7 @@ test('密码更新后清空旧会话并引导成员重新登录', { tag: '@flow-
   }));
   await dialog.locator('#current-password').fill('demo123');
   await dialog.locator('#new-password').fill('replacement-pass-123');
+  await dialog.locator('#new-password-confirm').fill('replacement-pass-123');
   await dialog.locator('[data-password-form] button[type="submit"]').click();
 
   await expect(page.locator('body')).toHaveClass(/auth-login/);

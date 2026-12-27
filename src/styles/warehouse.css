@@ -159,6 +159,8 @@ kbd { display: inline-block; padding: 0 .3rem; border: 1px solid var(--line); bo
 .terminal-brand span { font-weight: 500; color: var(--muted); padding-left: .8rem; border-left: 1px solid var(--line); }
 .warehouse-header, .header-actions { flex-wrap: wrap; }
 .warehouse-header { padding-block: .875rem; }
+.warehouse-header:has(#exit-workbench:not([hidden])) { padding-block: .3rem; }
+#exit-workbench { min-block-size: 2.65rem; color: var(--accent); }
 #personal-brand { min-width: 0; font-size: .95rem; overflow-wrap: anywhere; }
 #personal-brand svg { flex: none; }
 .header-actions { font-size: .9rem; }
@@ -370,6 +372,36 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
 #view-badge { display: inline-flex; align-items: center; gap: .55rem; }
 .credentials-heading { flex-wrap: wrap; }
 .credentials-heading h2 { margin-right: auto; }
+@media (max-width: 32rem) {
+  .credentials-heading h2 { flex-basis: 100%; }
+  #setup.personal .credentials-heading h2 { text-align: center; }
+}
+.credentials-heading #return-workbench {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: .5rem 1.15rem;
+  border-radius: 2rem;
+  background: var(--accent);
+  color: white;
+  font-weight: 650;
+  text-decoration: none;
+}
+.credentials-heading #return-workbench:hover { background: var(--accent-hover); }
+#handoff-area {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem 1.5rem;
+  padding-top: 1rem;
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--line);
+}
+#handoff-area > div { flex: 1 1 18rem; }
+#handoff-area h3 { font-size: 1rem; }
+#handoff-area .hint { margin-top: .25rem; }
+@media print { #handoff-area { display: none; } }
 #badge-heading { overflow-wrap: anywhere; }
 #issued { margin-top: .85rem; }
 #badge-qr { display: block; width: 192px; max-width: 100%; height: auto; margin-block-end: .6rem; }
