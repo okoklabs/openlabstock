@@ -695,6 +695,10 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     assert.match(issued.payload.code, /^OLS1[A-F0-9]{32}$/);
     assert.deepEqual(concurrent.payload, issued.payload);
     assert.equal(issued.response.headers.get('cache-control'), 'no-store');
+    for (const action of ['replace', 'revoke']) {
+      assert.equal((await manage({ action }, member)).response.status, 400);
+      assert.equal((await manage({ action, currentPassword: 'wrong-password' }, member)).response.status, 400);
+    }
     assert.deepEqual((await manage({ action: 'view' }, member)).payload, issued.payload);
     assert.equal((await request('/api/warehouse/credentials', { session: member, origin, requestHeaders: { Forwarded: 'host=example.test' } })).response.status, 404);
     assert.equal((await request(`/api/warehouse/credentials?userId=${ownerId}`, { session: member, origin })).response.status, 403);

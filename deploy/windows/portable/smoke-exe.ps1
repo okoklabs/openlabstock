@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-param([Parameter(Mandatory)][string]$Executable)
+param([Parameter(Mandatory)][string]$Executable, [string]$PreviousExecutable)
 $ErrorActionPreference = 'Stop'
 $exe = Get-Item -LiteralPath $Executable
 if (!$IsWindows -or $exe.Name -cnotmatch '^OpenLabStock-Portable-windows-x64-(\d{8}-r\d+(?:-pilot)?)\.exe$') {
@@ -17,6 +17,48 @@ try {
     if ($reader.ReadUInt16() -ne 2) { throw 'Expected GUI subsystem.' }
 } finally { $reader.Dispose() }
 
+if ($PreviousExecutable) {
+    $previous = Get-Item -LiteralPath $PreviousExecutable
+    $previousHash = (Get-FileHash -LiteralPath $previous.FullName).Hash.ToLowerInvariant()
+    if ($previous.Name -cnotmatch '^OpenLabStock-Portable-windows-x64-\d{8}-r\d+(-pilot)?\.exe$' -or
+        [IO.File]::ReadAllText("$($previous.FullName).sha256").Trim() -cne "$previousHash  $($previous.Name)" -or
+        $previous.VersionInfo.FileVersionRaw -ge $exe.VersionInfo.FileVersionRaw) { throw 'Expected a verified older portable EXE.' }
+    # Only address buttons on the candidate child process within the isolated test profile.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PortableTestDialog {
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, int msg, IntPtr size, System.Text.StringBuilder text, uint flags, uint timeout, out IntPtr result);
+    public static bool Click(System.Diagnostics.Process child, int button, string expected) {
+        IntPtr dialog = child.MainWindowHandle;
+        int pid;
+        if (dialog == IntPtr.Zero || GetWindowThreadProcessId(dialog, out pid) == 0 || pid != child.Id) return false;
+        IntPtr control = GetDlgItem(dialog, button);
+        if (control == IntPtr.Zero) return false;
+        var buffer = new System.Text.StringBuilder(512);
+        IntPtr result, label = GetDlgItem(dialog, 65535);
+        if (label == IntPtr.Zero || SendMessageTimeout(label, 13, (IntPtr)512, buffer, 2, 1000, out result) == IntPtr.Zero) return false;
+        if (!buffer.ToString().Contains(expected)) throw new Exception("Unexpected prompt: " + buffer);
+        return PostMessage(control, 0x00f5, IntPtr.Zero, IntPtr.Zero);
+    }
+}
+'@
+}
+function Invoke-TestDialog($Child, [int]$Button) {
+    $expected = if ($Button -eq 2) { '备份没有完成，未退出旧版' } else { '请先保存所有窗口中的登记' }
+    $limit = [DateTime]::UtcNow.AddSeconds(25)
+    do {
+        $Child.Refresh()
+        if ($Child.HasExited) { throw "Candidate exited before dialog $Button with code $($Child.ExitCode)." }
+        if ([PortableTestDialog]::Click($Child, $Button, $expected)) { return }
+        Start-Sleep -Milliseconds 120
+    } while ([DateTime]::UtcNow -lt $limit)
+    throw "Missing button $Button on $($Child.MainWindowTitle)."
+}
+
 $temp = [IO.Path]::GetTempPath()
 $root = Join-Path $temp "ols-$([guid]::NewGuid().ToString('N').Substring(0,12))"
 $folder = New-Item -ItemType Directory -Path (Join-Path $root '便携 测试')
@@ -30,7 +72,7 @@ $port = $listener.LocalEndpoint.Port
 $base = "http://127.0.0.1:$port"
 $listener.Stop()
 $process = $null
-function Start-PortableExe([switch]$Initialize) {
+function Start-PortableExe([switch]$Initialize, [switch]$Upgrade, [switch]$FailBackup) {
     $info = [Diagnostics.ProcessStartInfo]::new($single)
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $folder.FullName
@@ -39,6 +81,11 @@ function Start-PortableExe([switch]$Initialize) {
     $info.Environment['OPENLABSTOCK_PORTABLE_PORT'] = "$port"
     $info.Environment['OPENLABSTOCK_NO_BROWSER'] = '1'
     $info.Environment['OPENLABSTOCK_NO_ERROR_DIALOG'] = '1'
+    if ($Upgrade) {
+        $info.FileName = $exe.FullName
+        $info.Environment.Remove('OPENLABSTOCK_NO_ERROR_DIALOG') | Out-Null
+        if ($FailBackup) { $info.Environment['BACKUP_RETENTION_DAYS'] = 'invalid' }
+    }
     $info.Environment.Remove('OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD') | Out-Null
     if ($Initialize) { $info.Environment['OPENLABSTOCK_PORTABLE_INITIAL_PASSWORD'] = $password }
     return [Diagnostics.Process]::Start($info)
@@ -88,7 +135,8 @@ function Invoke-CommandPost([string]$Route, [hashtable]$Body) {
     Invoke-RestMethod @argsPost -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 15
 }
 try {
-    Copy-Item -LiteralPath $exe.FullName -Destination $single
+    $initial = if ($PreviousExecutable) { $previous } else { $exe }
+    Copy-Item -LiteralPath $initial.FullName -Destination $single
     Write-Output '[EXE] First-use setup and cancellation'
     $process = Start-PortableExe
     Wait-Page 'setup'
@@ -106,6 +154,43 @@ try {
     Invoke-CommandPost 'login' @{ username = 'warehouse-admin'; password = $password } | Out-Null
     $material = (Invoke-CommandPost 'materials' @{ name = 'EXE test'; unit = 'box'; category = 'Test'; trackingMode = 'quantity' }).material
     Invoke-CommandPost 'transactions' @{ type = 'in'; materialId = $material.id; quantity = 9; counterparty = 'Test' } | Out-Null
+    if ($PreviousExecutable) {
+        foreach ($step in 'cancel', 'backup-failure', 'upgrade') {
+            Write-Output "[EXE] Running version handover: $step"
+            $incoming = Start-PortableExe -Upgrade -FailBackup:($step -eq 'backup-failure')
+            try {
+                if ($step -eq 'cancel') { Invoke-TestDialog $incoming 7 }
+                else { Invoke-TestDialog $incoming 6 }
+                if ($step -eq 'backup-failure') { Invoke-TestDialog $incoming 2 }
+                if ($step -ne 'upgrade') {
+                    if (!$incoming.WaitForExit(15000) -or ($incoming.ExitCode -eq 0) -ne ($step -eq 'cancel') -or
+                        $process.HasExited -or [IO.File]::ReadAllText("$warehouse/launcher.pid") -ne $owner) {
+                        throw "Previous service interrupted by $step."
+                    }
+                    Wait-Page 'api/health'
+                    continue
+                }
+                if (!$process.WaitForExit(30000)) { throw "Previous service did not exit: $($incoming.MainWindowTitle)." }
+                $process.Dispose()
+                $process = $incoming
+                $incoming = $null
+                Wait-Page 'api/health'
+                if ([IO.File]::ReadAllText("$warehouse/launcher.pid") -eq $owner) { throw 'Launcher not replaced.' }
+                $manifest = Get-ChildItem -LiteralPath "$warehouse/backups" -Filter '*.sqlite.json' |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                $data = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+                $backup = Join-Path "$warehouse/backups" $data.database
+                if (!$data.foreignKeys -or $data.integrity -ne 'ok' -or (Get-FileHash -LiteralPath $backup).Hash -ne $data.sha256) {
+                    throw 'Missing verified upgrade backup.'
+                }
+            } finally {
+                if ($incoming) {
+                    if (!$incoming.HasExited) { $incoming.Kill($true); $incoming.WaitForExit() }
+                    $incoming.Dispose()
+                }
+            }
+        }
+    }
     Stop-PortableExe
     Write-Output '[EXE] Replace standalone file, check stock and saved credentials'
     Copy-Item -LiteralPath $exe.FullName -Destination $single -Force

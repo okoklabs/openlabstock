@@ -53,6 +53,7 @@ const revokeBadge = button('revoke-badge');
 const handoffTerminal = button('handoff-terminal');
 const workbenchExit = button('exit-workbench');
 const credentialDialog = element<HTMLDialogElement>('credential-dialog');
+const replacementDialog = element<HTMLDialogElement>('replacement-dialog');
 const notice = element('notice');
 const rows = new Map<string, Line>();
 const directionDialog = element<HTMLDialogElement>('direction-dialog');
@@ -75,7 +76,7 @@ let busy = false;
 type Batch = { requestId: string; type: Direction; counterparty: string | null; note: string; lines: object[] };
 let pending: Batch | null = null;
 const video = element<HTMLVideoElement>('camera-video');
-const previewControls = cameraPreview(video, button('camera-mirror'));
+const previewControls = cameraPreview(video, button('camera-mirror'), () => true);
 let cameraControls: { stop: () => void } | null = null;
 let cameraStream: MediaStream | null = null;
 let cameraGeneration = 0;
@@ -1247,6 +1248,8 @@ button('stay-active').addEventListener('click', touchSession);
 
 function hideBadge() {
   badgeVisibilityVersion += 1;
+  button('save-badge').hidden = true;
+  element('save-badge-help').hidden = true;
   const canvas = element<HTMLCanvasElement>('badge-qr');
   canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
   element('issued').hidden = true;
@@ -1254,6 +1257,7 @@ function hideBadge() {
   element('view-badge-label').textContent = '查看个人码';
 }
 window.addEventListener('pagehide', (event) => {
+  if (replacementDialog.open) replacementDialog.close();
   hideBadge();
   if (event.persisted && identity) waitForMember();
   if (event.persisted && !element('setup').hidden) element('setup').hidden = true;
@@ -1264,16 +1268,16 @@ window.addEventListener('pageshow', (event) => {
   if (event.persisted && (query.has('mine') || query.has('setup') || query.has('sync'))) location.reload();
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) hideBadge();
+  if (document.hidden) {
+    if (replacementDialog.open) replacementDialog.close();
+    hideBadge();
+  }
   else if (ownCredentials && !labCodes && !element('setup').hidden) {
     // Recheck the signed-in account instead of reusing a previous member's pixels.
     location.reload();
   }
 });
 
-button('print-badge').addEventListener('click', () => {
-  if (!busy && !document.hidden && !element('issued').hidden) window.print();
-});
 button('save-badge').addEventListener('click', () => {
   if (busy || document.hidden || element('issued').hidden) return;
   const canvas = element<HTMLCanvasElement>('badge-qr');
@@ -1371,8 +1375,7 @@ function updateBadgeControls() {
   replaceBadge.hidden = !badgeStatus || badgeStatus === 'ready';
   replaceBadge.disabled = busy;
   replaceBadge.textContent = ownCredentials ? '换发个人码' : badgeStatus === 'revoked' ? '重新启用个人码' : '更换个人码';
-  revokeBadge.textContent = ownCredentials ? '作废个人码' : '停用个人码';
-  revokeBadge.hidden = badgeStatus !== 'active' && badgeStatus !== 'legacy';
+  revokeBadge.hidden = ownCredentials || (badgeStatus !== 'active' && badgeStatus !== 'legacy');
   revokeBadge.disabled = busy;
 }
 
@@ -1528,32 +1531,62 @@ async function displayOwnBadge() {
   await updateBadge('view');
 }
 
-async function updateBadge(action: string) {
+button('cancel-replacement').addEventListener('click', () => replacementDialog.close());
+replacementDialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+replacementDialog.addEventListener('close', () => {
+  form('replacement-form').reset();
+  element('replacement-error').textContent = '';
+});
+form('replacement-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (busy || !ownCredentials || !replacementDialog.open) return;
+  const password = input('replacement-password');
+  const currentPassword = password.value;
+  password.value = '';
+  element('replacement-error').textContent = '';
+  const cancel = button('cancel-replacement');
+  cancel.disabled = true;
+  void run(async () => {
+    await updateBadge('replace', currentPassword);
+    replacementDialog.close();
+  }, event.submitter as HTMLButtonElement, text => {
+    element('replacement-error').textContent = text;
+    password.focus();
+  }).finally(() => { cancel.disabled = false; });
+});
+
+async function updateBadge(action: string, currentPassword?: string) {
   const member = membersById.get(selectedMemberId);
   if ((!ownCredentials && !member) || !badgeStatus) return;
   const selection = memberSelectionVersion;
   const hiding = action === 'view' && !element('issued').hidden;
   if (hiding) return hideBadge();
-  if (ownCredentials && action !== 'view') {
-    const title = action === 'revoke' ? '作废个人码' : '换发个人码';
-    const note = labBadge ? '登记机同步后才会拒绝旧码。若已丢失，请提醒实验室让离线的登记机联网。' : '已保存或打印的旧码将立即失效。';
-    if (!await confirmWarehouseAction(title + '？', note + '账号密码和已绑定的卡不受影响。', title)) return;
-  } else if (action !== 'view') {
+  if (ownCredentials && action !== 'view' && !currentPassword) {
+    element('replacement-note').textContent = labBadge
+      ? '换发后请重新导出个人码。离线登记机联网同步后，旧码才会失效。'
+      : '换发后旧码立即失效，请重新导出个人码。已绑定的卡仍可使用。';
+    replacementDialog.showModal();
+    return;
+  } else if (!ownCredentials && action !== 'view') {
     const title = action === 'revoke' ? '停用个人码' : badgeStatus === 'revoked' ? '重新启用个人码' : '更换个人码';
     const description = action === 'revoke' ? `${member?.name} 的旧码将立即失效。仍可使用已绑定的卡或账号密码登记。`
       : `将为 ${member?.name} 生成新码。此前保存的二维码不能再用。`;
     if (!await confirmWarehouseAction(title + '？', description, title)) return;
   }
   if (selection !== memberSelectionVersion || document.hidden) return;
-  hideBadge();
+  if (!currentPassword) hideBadge();
   const visible = badgeVisibilityVersion;
-  const result = labBadge ? await api<BadgeResult>('member-badge', { action, revision: badgeRevision })
-    : await api<BadgeResult>('badge', { action, ...(member ? { userId: member.id } : {}) });
+  const result = labBadge ? await api<BadgeResult>('member-badge', { action, revision: badgeRevision, currentPassword })
+    : await api<BadgeResult>('badge', { action, currentPassword, ...(member ? { userId: member.id } : {}) });
   if (selection !== memberSelectionVersion) return;
   badgeRevision = result.revision;
   badgeStatus = result.badgeStatus;
   if (labBadge && action !== 'view') message('登记机联网同步后，旧码将失效。');
   if (!result.code || visible !== badgeVisibilityVersion) return;
+  if (currentPassword) {
+    element('issued').hidden = true;
+    button('save-badge').hidden = true;
+  }
   const qr = await import('qrcode');
   const drawing = await qr.toCanvas(document.createElement('canvas'), result.code, { scale: 12 });
   if (selection !== memberSelectionVersion || visible !== badgeVisibilityVersion || document.hidden) return;
@@ -1562,6 +1595,8 @@ async function updateBadge(action: string) {
   canvas.height = drawing.height;
   canvas.getContext('2d')?.drawImage(drawing, 0, 0);
   element('issued').hidden = false;
+  button('save-badge').hidden = false;
+  element('save-badge-help').hidden = false;
   viewBadge.setAttribute('aria-expanded', 'true');
   element('view-badge-label').textContent = '隐藏个人码';
 }
@@ -1824,7 +1859,7 @@ void run(async () => {
     badgeRevision = credentials.revision;
     element('setup-title').textContent = '我的个人码';
     element('badge-heading').textContent = credentials.name;
-    element('save-badge-help').textContent = '可长期保存或打印。登记机联网同步后即可扫码，断网也能用。请勿转发，丢失后请立即作废或换发。';
+    element('save-badge-help').textContent = '可长期使用。请勿转发，丢失后请立即换发。新码在登记机联网同步后可用。';
     for (const id of ['member-picker', 'test-devices', 'handoff-terminal', 'card-section']) element(id).hidden = true;
     element('setup').hidden = false;
     element('member-credentials').hidden = false;

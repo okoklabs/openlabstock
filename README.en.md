@@ -3,13 +3,13 @@
   <h1>OpenLabStock</h1>
   <p><strong>Open-source inventory software for labs</strong></p>
   <p>Receive supplies, record checkouts, print QR labels and see what needs restocking.</p>
-  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Portable-windows-x64-20261227-r7.exe"><img src="./docs/assets/openlabstock-download-en.svg" width="272" alt="Download the Windows x64 portable EXE" /></a></p>
-  <p><a href="#quick-start"><strong>Three-minute guide</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Setup-windows-x64-20261227-r7.exe">Windows installer</a> · <a href="https://github.com/okoklabs/openlabstock/releases">All releases</a> · <a href="./README.md">简体中文</a></p>
+  <p><a href="https://github.com/okoklabs/openlabstock/releases/download/20261228-r1/OpenLabStock-Portable-windows-x64-20261228-r1.exe"><img src="./docs/assets/openlabstock-download-en.svg" width="272" alt="Download the Windows x64 portable EXE" /></a></p>
+  <p><a href="#quick-start"><strong>Three-minute guide</strong></a> · <a href="https://github.com/okoklabs/openlabstock/releases/download/20261228-r1/OpenLabStock-Setup-windows-x64-20261228-r1.exe">Windows installer</a> · <a href="https://github.com/okoklabs/openlabstock/releases">All releases</a> · <a href="./README.md">简体中文</a></p>
 </div>
 
-**Start with the [portable Windows EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Portable-windows-x64-20261227-r7.exe).** Double-click it to open the app in your browser. It works offline on this PC without a server, a cloud account or developer tools. Choose the installer instead if you want a Start menu shortcut. **The interface is in Chinese.** This guide includes the exact button labels.
+**Start with the [portable Windows EXE](https://github.com/okoklabs/openlabstock/releases/download/20261228-r1/OpenLabStock-Portable-windows-x64-20261228-r1.exe).** Double-click it to open the app in your browser. It works offline on this PC without a server, a cloud account or developer tools. Choose the installer instead if you want a Start menu shortcut. **The interface is in Chinese.** This guide includes the exact button labels.
 
-[Public preview 20261227-r7](https://github.com/okoklabs/openlabstock/releases/tag/20261227-r7) · Windows x64 · Both programs are unsigned, so Windows may flag an unknown publisher. Download from this repository and check the SHA-256 file for the [portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Portable-windows-x64-20261227-r7.exe.sha256) or [installer](https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Setup-windows-x64-20261227-r7.exe.sha256) before opening it.
+[Public preview 20261228-r1](https://github.com/okoklabs/openlabstock/releases/tag/20261228-r1) · Windows x64 · Both programs are unsigned, so Windows may flag an unknown publisher. Download from this repository and check the SHA-256 file for the [portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261228-r1/OpenLabStock-Portable-windows-x64-20261228-r1.exe.sha256) or [installer](https://github.com/okoklabs/openlabstock/releases/download/20261228-r1/OpenLabStock-Setup-windows-x64-20261228-r1.exe.sha256) before opening it.
 
 ## Quick start
 
@@ -44,7 +44,7 @@ If the confirmation is missing, check **库存活动** before saving again to av
 
 - **Start with a spreadsheet.** As an administrator, choose **批量导入库存**. Drop a file or use **从 Excel 直接粘贴** to paste a table. Include the columns `name` and `quantity`. Enter the total on hand, including explicit zeros, with one item per row and up to 500 rows. Review the changes before confirming.
 - **Use the Excel template.** The first sheet marks the two required fields. The second sheet shows examples. Blank optional cells preserve the existing unit, specification, category and safety stock.
-- **Find and register an item.** Search by name and specification together, then choose **领用** to take stock or open the item to receive stock. You can also scan a label. If your camera moves the wrong way, switch the mirror preview. Check the quantity and choose **保存记录** to save.
+- **Find and register an item.** Search by name and specification together. Select the name or ⓘ, then choose **领用** to take stock or **入库** to receive it. You can also scan a label. Phones show the original camera view. Desktop registration stations start with a mirrored preview that you can switch off. Check the quantity and choose **保存记录** to save.
 - **Check out a familiar item.** Select its name under **最近领用**, use + and − or type a quantity, then check the remaining balance. Stock changes when you save.
 - **Correct an overstatement.** Choose **更正这笔**. If you recorded 5 boxes and took 3, enter 3 and select a reason. Saving puts 2 boxes back. If you recorded too few, register the difference separately.
 - **Reconcile a physical count.** As an administrator, open a quantity-tracked item and choose **盘点这项**. Enter the count, explain any difference and confirm completion. The adjustment stays in the history.
@@ -70,7 +70,7 @@ On a shared PC, choose **进入仓库登记** on the sign-in screen or **退出�
 
 | Your lab | Where to start |
 | --- | --- |
-| One person or a shared stockroom PC | [Windows portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261227-r7/OpenLabStock-Portable-windows-x64-20261227-r7.exe). Add members and select **进入仓库登记** on the sign-in screen. |
+| One person or a shared stockroom PC | [Windows portable EXE](https://github.com/okoklabs/openlabstock/releases/download/20261228-r1/OpenLabStock-Portable-windows-x64-20261228-r1.exe). Add members and select **进入仓库登记** on the sign-in screen. |
 | Team members on their own phones or computers | [Request OKK Lab hosting](https://okklab.com/) for a shared inventory managed by OKK Lab. |
 | Your own server and IT support | [Self-hosting guide](./DEPLOYMENT.md) · [Docker](./deploy/docker/README.md#首次安装) · [systemd](./deploy/systemd/README.md) |
 

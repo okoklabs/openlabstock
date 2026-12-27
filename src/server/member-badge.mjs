@@ -1,13 +1,21 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { verifyPassword } from '../../password.mjs';
 
 export const memberBadgePath = '/api/member-badge';
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 const digest = value => createHash('sha256').update(value).digest('hex');
 
+export function requireBadgePassword(actor, currentPassword) {
+  if (typeof currentPassword !== 'string' || !currentPassword || currentPassword.length > 128
+    || !actor.salt || !actor.passwordHash || !verifyPassword(currentPassword, actor)) {
+    throw fail(400, '当前密码不正确，请重新输入。');
+  }
+}
+
 // The caller locks the signed-in account until the new row and audit event commit.
 // An explicit revoke is a tombstone: viewing the code can never re-enable it.
 export function ownMemberBadge({ actor, scope, key, row, input }) {
-  if (!input || Object.keys(input).some(field => !['action', 'revision'].includes(field))) {
+  if (!input || Object.keys(input).some(field => !['action', 'revision', 'currentPassword'].includes(field))) {
     throw fail(400, '只能操作自己的个人码。');
   }
   const { action } = input;
@@ -15,6 +23,7 @@ export function ownMemberBadge({ actor, scope, key, row, input }) {
     badgeStatus: !row ? 'ready' : row.hash ? 'active' : 'revoked' };
   if (action === 'status' || (action === 'view' && row && !row.hash)) return { result: info };
   if (!['view', 'replace', 'revoke'].includes(action)) throw fail(400, '请选择个人码操作。');
+  if (action !== 'view') requireBadgePassword(actor, input.currentPassword);
   if (action !== 'view' && (!row || input.revision !== row.nonce)) {
     throw fail(409, '个人码已变化，请刷新后重试。');
   }

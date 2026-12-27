@@ -273,7 +273,20 @@ async function main() {
   const pidFile = path.join(base, 'launcher.pid');
   const stopFile = path.join(base, 'stop.request');
   const stopCompleteFile = path.join(base, 'stop.complete');
-  const acquired = tryLock(lock);
+  let acquired = tryLock(lock);
+  async function takeOver(pid) {
+    if (marker(pidFile) !== pid || existsSync(stopCompleteFile)) throw new Error('运行状态已变化，请重新打开程序。');
+    console.log('正在安全停止 OpenLabStock…');
+    writeFileSync(stopFile, pid, { flag: 'wx' });
+    for (let i = 0; i < 100; i++) {
+      await delay(200);
+      if (marker(stopCompleteFile) === pid && tryLock(lock)) {
+        acquired = true;
+        return;
+      }
+    }
+    throw new Error('未确认安全停止。请从通知区退出便携版，安装版从开始菜单运行 Stop OpenLabStock，再重试。');
+  }
   if (resetOwner) {
     try {
       const pid = acquired ? '' : marker(pidFile);
@@ -281,20 +294,7 @@ async function main() {
       const slot = workspace.status().active;
       if (!await initialized(select(slot))) throw new Error('当前工作区没有已初始化的 OpenLabStock。');
       if (!await confirmRecovery(!acquired)) return;
-      if (!acquired) {
-        if (marker(pidFile) !== pid || existsSync(stopCompleteFile)) throw new Error('运行状态已变化，请重新打开恢复工具。');
-        console.log('正在安全停止 OpenLabStock…');
-        writeFileSync(stopFile, pid, { flag: 'wx' });
-        let stopped = false;
-        for (let i = 0; i < 100; i++) {
-          await delay(200);
-          if (marker(stopCompleteFile) === pid && tryLock(lock)) {
-            stopped = true;
-            break;
-          }
-        }
-        if (!stopped) throw new Error('未确认安全停止，未重置密码。请从通知区退出便携版，安装版从开始菜单运行 Stop OpenLabStock，再重试。');
-      }
+      if (!acquired) await takeOver(pid);
       await checkPort();
       if (workspace.status().active !== slot || !await initialized(workspace.paths(slot).databasePath)) throw new Error('工作区已变化，请重新打开恢复工具。');
       await import(new URL('scripts/reset-owner-password.mjs', app));
@@ -303,6 +303,53 @@ async function main() {
       lock.close();
     }
     return;
+  }
+  const appVersion = JSON.parse(await readFile(new URL('package.json', app), 'utf8')).version;
+  const upgrade = process.argv.find(arg => arg.startsWith('--upgrade-from='));
+  async function upgradeRunningVersion(upgrade) {
+    const { compareReleaseVersions, releaseTuple } = await import(new URL('scripts/release-version.mjs', app));
+    const [pid, previous, target] = upgrade.slice('--upgrade-from='.length).split(':');
+    if (!tray || acquired || !process.argv.includes('--keep-existing') || !/^[1-9]\d*$/.test(pid)
+        || marker(pidFile) !== pid || !releaseTuple(previous) || !releaseTuple(target)
+        || compareReleaseVersions(appVersion, target) !== 0 || compareReleaseVersions(appVersion, previous) <= 0) {
+      throw new Error('运行版本已变化，请重新打开新版便携程序。');
+    }
+    const { active, next } = workspace.status();
+    if (next) throw new Error('已安排切换账本。请先重启旧版完成切换，再升级。');
+    const checkPrevious = async () => {
+      const health = await fetch(url + 'api/health', { redirect: 'error', signal: AbortSignal.timeout(3000) })
+        .then(response => response.ok ? response.json() : null).catch(() => null);
+      const current = workspace.status();
+      if (!health?.ok || !releaseTuple(health.version) || compareReleaseVersions(health.version, previous) !== 0
+          || current.active !== active || current.next || marker(pidFile) !== pid) {
+        throw new Error('未能确认旧版服务和当前账本，请等旧版启动完成后重试。');
+      }
+    };
+    await checkPrevious();
+    if (!await initialized(select(active))) throw new Error('请先在旧版完成首次设置。');
+    try {
+      // Verifies integrity, foreign keys and balances and publishes the manifest before returning.
+      await import(new URL('scripts/backup.mjs', app));
+    } catch {
+      throw new Error('备份没有完成，未退出旧版。请检查备份目录的可用空间和写入权限，再重试升级。');
+    }
+    await checkPrevious();
+    await takeOver(pid);
+    const current = workspace.status();
+    if (current.active !== active || current.next || !await initialized(select(active))) {
+      throw new Error('账本已变化，已暂停升级。请重新打开旧版核对账本。');
+    }
+  }
+  if (upgrade) {
+    try {
+      await upgradeRunningVersion(upgrade);
+    } catch (error) {
+      // Drain the health request on Windows before unloading the runtime.
+      lock.close();
+      console.error(error.message);
+      process.exitCode = 1;
+      return;
+    }
   }
   if (!acquired) throw new Error('OpenLabStock 已经启动或正在启动。请返回原窗口，切换版本前请先退出正在运行的程序。');
   await checkPort();
@@ -355,7 +402,6 @@ async function main() {
   });
 
   const token = randomBytes(24).toString('hex');
-  const appVersion = JSON.parse(await readFile(new URL('package.json', app), 'utf8')).version;
   const openWarehouse = process.argv.includes('--warehouse');
   const start = workspace.prepareStart();
   const databasePath = select(start.slot);

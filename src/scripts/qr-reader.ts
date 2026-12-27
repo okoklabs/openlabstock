@@ -3,8 +3,9 @@ import type { BrowserQRCodeReader } from '@zxing/browser';
 let readerModule: Promise<typeof import('@zxing/browser')> | undefined;
 
 // Only flip the preview. Both decoders always read the untouched video frames.
-export function cameraPreview(video: HTMLVideoElement, toggle: HTMLButtonElement) {
+export function cameraPreview(video: HTMLVideoElement, toggle: HTMLButtonElement, isTerminal = () => false) {
   const choices = new Map<string, boolean>();
+  const phone = window.matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 760px)');
   function fit() {
     if (!video.videoWidth || !video.videoHeight) return;
     video.parentElement?.style.setProperty('--camera-ratio', String(video.videoWidth / video.videoHeight));
@@ -15,23 +16,30 @@ export function cameraPreview(video: HTMLVideoElement, toggle: HTMLButtonElement
     toggle.setAttribute('aria-pressed', String(enabled));
     toggle.textContent = enabled ? '镜像已开' : '镜像已关';
   }
+  function configure() {
+    toggle.hidden = phone.matches;
+    toggle.onclick = null;
+    if (phone.matches) return mirror(false);
+    const stream = video.srcObject as MediaStream | null;
+    const { facingMode, deviceId } = stream?.getVideoTracks()[0]?.getSettings() ?? {};
+    const key = deviceId || facingMode || 'default';
+    let enabled = choices.get(key) ?? (isTerminal() || facingMode === 'user'
+      || (!facingMode && window.matchMedia('(pointer: fine)').matches));
+    mirror(enabled);
+    toggle.onclick = () => {
+      enabled = !enabled;
+      choices.set(key, enabled);
+      mirror(enabled);
+    };
+  }
   return {
     start() {
       fit();
-      const stream = video.srcObject as MediaStream | null;
-      const { facingMode, deviceId } = stream?.getVideoTracks()[0]?.getSettings() ?? {};
-      const key = deviceId || facingMode || 'default';
-      let enabled = choices.get(key) ?? (facingMode === 'user'
-        || (!facingMode && window.matchMedia('(pointer: fine)').matches));
-      mirror(enabled);
-      toggle.hidden = false;
-      toggle.onclick = () => {
-        enabled = !enabled;
-        choices.set(key, enabled);
-        mirror(enabled);
-      };
+      configure();
+      phone.addEventListener('change', configure);
     },
     stop() {
+      phone.removeEventListener('change', configure);
       toggle.hidden = true;
       toggle.onclick = null;
       video.style.transform = '';
