@@ -44,6 +44,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], build = h
   const bootstrap = {
     build,
     warehouseSettings,
+    warehouseEntry: warehouseSettings === 'terminal',
     version: 'test',
     user,
     settings: {
@@ -85,7 +86,10 @@ async function serveWorkspace(page, { role = 'member', materials = [], build = h
       return route.fulfill({ json: bootstrap });
     }
     if (url.pathname === '/api/public-settings') {
-      return route.fulfill({ json: { build, version: 'test', settings: { ...bootstrap.settings, loginUsername: 'local-owner' } } });
+      return route.fulfill({ json: { build, warehouseEntry: build === local, version: 'test', settings: { ...bootstrap.settings, loginUsername: 'local-owner' } } });
+    }
+    if (url.pathname === '/api/warehouse/status' && !signedIn && build === local) {
+      return route.fulfill({ json: { sync: { enabled: true, pending: 0, conflict: 0, connection: 'online', memberAccessPending: true } } });
     }
     if (request.method() === 'POST' && url.pathname === '/api/transactions') {
       writes.push({ body: request.postDataJSON(), requestId: request.headers()['x-request-id'] });
@@ -109,6 +113,8 @@ for (const build of [hosted, local]) {
     await expect(page.locator('#login-username')).toBeVisible();
     await expect(page.locator('#login-username')).toHaveValue(build === hosted ? '' : 'local-owner');
     await expect(page.locator('[data-fine-login-link]')).toBeVisible({ visible: build === hosted });
+    await expect(page.locator('[data-login-warehouse]')).toBeVisible({ visible: build === local });
+    if (build === local) await expect(page.locator('[data-login-sync]')).toContainText('尚未收到成员登录信息');
   });
 }
 

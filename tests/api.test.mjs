@@ -665,7 +665,12 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
   });
   try {
     assert.equal((await request('/api/warehouse/status')).response.status, 404);
+    assert.equal((await request('/api/public-settings')).payload.warehouseEntry, undefined);
     process = await startServer(origin, warehouseDataDir, { WAREHOUSE_TERMINAL: '1' });
+    assert.equal((await request('/api/public-settings', { origin })).payload.warehouseEntry, true);
+    for (const requestHeaders of [{ Forwarded: 'host=example.test' }, { 'X-Forwarded-For': '127.0.0.1' }]) {
+      assert.equal((await request('/api/public-settings', { origin, requestHeaders })).payload.warehouseEntry, undefined);
+    }
     assert.equal((await request('/api/warehouse/status', { origin, requestHeaders: { Forwarded: 'host=example.test' } })).response.status, 404);
     const owner = await login('admin', 'admin123', origin);
     const member = await login('student', 'demo123', origin);
@@ -723,6 +728,7 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     assert.equal((await call('members')).response.status, 403);
     const before = (await request('/api/bootstrap', { session: owner, origin })).payload;
     assert.equal(before.warehouseCredentials, true);
+    assert.equal(before.warehouseEntry, true);
     for (const payload of [before, peerDirectory.payload, (await request('/api/warehouse/credentials', { session: member, origin })).payload]) {
       assert.ok(!JSON.stringify(payload).includes(issued.payload.code));
     }
@@ -889,6 +895,32 @@ test('旧版仓库个人码迁移仍可扫描，换机丢失显示密钥不自�
   }
 });
 
+test('等待配对或切换受阻时，登录页和 Windows 启动入口都不引导进入登记', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ols-entry-'));
+  const { portableWorkspace } = await import('../src/server/portable-workspace.mjs');
+  const workspace = portableWorkspace(root);
+  const origin = 'http://127.0.0.1:' + await freePort();
+  try {
+    for (const slot of ['local', 'connected']) {
+      const app = await startServer(origin, workspace.paths(slot).dataDir, {
+        NODE_ENV: 'production', INITIAL_ADMIN_PASSWORD: 'test-warehouse-entry', OPENLABSTOCK_PORTABLE: '1',
+        OPENLABSTOCK_WORKSPACE: slot, WAREHOUSE_TERMINAL: '1', OPENLABSTOCK_SWITCH_BLOCKED: slot === 'local' ? '1' : '0',
+      });
+      try {
+        const settings = await request('/api/public-settings', { origin });
+        assert.equal(settings.response.status, 200);
+        assert.equal(settings.payload.warehouseEntry, undefined);
+        const session = await login('warehouse-admin', 'test-warehouse-entry', origin);
+        const data = await request('/api/bootstrap', { origin, session });
+        assert.equal(data.response.status, 200);
+        assert.equal(data.payload.warehouseEntry, undefined);
+        const launch = await fetch(origin + '/launch?warehouse=1', { redirect: 'manual' });
+        assert.equal(launch.headers.get('location'), '/');
+      } finally { await stopServer(app); }
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('所有者在界面配对并初始化空白登记机，断线登记后自动补传', async () => {
   const centerOrigin = `http://127.0.0.1:${await freePort()}`;
   const terminalOrigin = `http://127.0.0.1:${await freePort()}`;
@@ -932,6 +964,8 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal((await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code, confirmation: 'stale' })).response.status, 409);
     const paired = await send(terminalOrigin, terminalOwner, settings, { action: 'pair', code, confirmation: preview.confirmation });
     assert.equal(paired.response.status, 200, JSON.stringify(paired.payload));
+    assert.equal((await send(terminalOrigin, null, '/api/public-settings')).payload.warehouseEntry, true);
+    assert.equal((await send(centerOrigin, null, '/api/public-settings')).payload.warehouseEntry, undefined);
     const centerData = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
     const terminalData = (await send(terminalOrigin, terminalOwner, '/api/bootstrap')).payload;
     assert.equal(terminalData.warehouseSettings, 'terminal');

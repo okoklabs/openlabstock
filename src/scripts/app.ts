@@ -16,7 +16,7 @@ import { terminalStateConfirmation } from './inventory-operation.mjs';
 import { effectiveManualOutboundTransactions, groupConsumptionRows, transactionLabels } from './inventory-export.mjs';
 import { inventoryAnomalyEntryLabel, inventoryAnomalyResolutionBody } from './inventory-anomaly.mjs';
 import { serializeJsonRequestBody } from './api-request.mjs';
-import { warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
+import { memberLoginAdvice, warehouseInventoryScope, warehouseQueuedReceipt, warehouseStatusUnavailable, warehouseSyncAdvice, warehouseSyncSummary, type WarehouseSyncProgress } from './warehouse-sync-copy';
 import { loadZxing, readQrImage } from './qr-reader';
 import {
   inventoryTargetFromQrText,
@@ -25,15 +25,21 @@ import {
 } from './material-qr.mjs';
 
 import { resolveWorkspaceProfile } from '../../packages/contracts/src/workspace-profile.mjs';
+import { announceLogout, onOtherTabLogout } from './workbench-session';
 
 let workspaceProfile: ReturnType<typeof resolveWorkspaceProfile> | undefined;
 let isTeamWorkspace = false;
-function applyWorkspaceProfile(build: unknown) {
+type WorkspaceInfo = { build: unknown; warehouseEntry?: boolean };
+function applyWorkspaceProfile({ build, warehouseEntry }: WorkspaceInfo) {
   const profile = resolveWorkspaceProfile(build);
   if (workspaceProfile && profile.hosted !== workspaceProfile.hosted) {
     throw new Error('工作台的登录方式已变更，请重新加载。');
   }
   workspaceProfile = profile;
+  $('[data-login-warehouse]')!.hidden = !profile.warehouseTerminal || warehouseEntry !== true;
+  $('[data-login-recovery]')!.textContent = profile.hosted
+    ? '组内账号忘记密码，请联系实验室管理员重置。'
+    : '忘记成员密码，请联系实验室管理员重置。';
   if (!profile.hosted || isTeamWorkspace) return;
   isTeamWorkspace = true;
   initializeTeamDrawer();
@@ -85,7 +91,7 @@ type AlertPreferences = { showOutOfStock: boolean; showLowStock: boolean; showEx
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; pairedTerminal?: boolean; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = { memberBadge?: boolean; pairedTerminal?: boolean; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; build: unknown; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = WorkspaceInfo & { memberBadge?: boolean; pairedTerminal?: boolean; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => root.querySelector<T>(selector);
@@ -3568,6 +3574,14 @@ function openNewMaterialAction() {
 function renderBranding(settings: Pick<LabSettings, 'appName' | 'labName' | 'brandIcon' | 'workspaceLabel' | 'pairedTerminal'>) {
   if (!isTeamWorkspace) {
     $('.login-form-title')!.textContent = settings.pairedTerminal ? '实验室账号登录' : '成员账号登录';
+    const terminal = !$('[data-login-warehouse]')!.hidden;
+    $('[data-login-mode]')!.textContent = settings.workspaceLabel || '库存工作台';
+    $('[data-login-heading]')!.textContent = terminal ? '只需要领用或入库？' : '用自己的账号登录';
+    $('[data-login-advice]')!.textContent = terminal
+      ? '点「进入仓库登记」，看到等待读卡的提示再刷卡或扫个人码。' + (settings.pairedTerminal
+        ? '这里显示本机账本中的流水，实验室全部记录请到网页工作台查看。'
+        : '这份账本保存在这台电脑上，无需连接服务器。')
+      : '登录后可以查看库存和流水。可用的操作取决于你的成员权限。';
     $('[data-login-scope]')!.textContent = settings.pairedTerminal
       ? '这台电脑已配对。成员使用实验室账号登录，维护设备可用本机管理员账号。'
       : '使用本机已启用的成员账号登录，操作权限由角色决定。';
@@ -3683,6 +3697,26 @@ function expireWorkspaceSession() {
   else $<HTMLInputElement>('#login-username')?.focus({ preventScroll: true });
 }
 
+let loginStatusTimer = 0;
+let loginStatusVersion = 0;
+async function updateLoginStatus() {
+  window.clearTimeout(loginStatusTimer);
+  const version = ++loginStatusVersion;
+  const label = $('[data-login-sync]')!;
+  if (state || $('[data-login-warehouse]')!.hidden) return;
+  let text = '暂时无法读取登记机状态，请确认本机程序已启动。';
+  try {
+    const result = await api<{ sync: WarehouseSyncProgress & { enabled: boolean } }>('/api/warehouse/status', { signal: AbortSignal.timeout(5000) });
+    if (version !== loginStatusVersion || state) return;
+    if (!result.sync.enabled) { label.hidden = true; return; }
+    text = [warehouseSyncSummary(result.sync), memberLoginAdvice(result.sync)].filter(Boolean).join(' · ');
+  } catch { /* Keep a local error separate from a disconnected inventory server. */ }
+  if (version !== loginStatusVersion || state) return;
+  label.textContent = text;
+  label.hidden = false;
+  loginStatusTimer = window.setTimeout(updateLoginStatus, 15000);
+}
+
 function showLogin(message = '', { notice = '', username = '' } = {}) {
   resetProtection();
   bootstrapGeneration++;
@@ -3712,6 +3746,7 @@ function showLogin(message = '', { notice = '', username = '' } = {}) {
   });
   finishWorkspaceLoading();
   document.body.className = 'auth-login';
+  void updateLoginStatus();
   const fineLogin = $('[data-fine-login]');
   // The team owner may use Fine directly. Lab admins and group members keep
   // using team-local accounts and never need a second Fine account.
@@ -3774,7 +3809,7 @@ async function loadBootstrap() {
   const requestedNotice = readOwnerSessionNotice();
   const nextState = await api<Bootstrap>('/api/bootstrap');
   if (generation !== bootstrapGeneration) return;
-  applyWorkspaceProfile(nextState.build);
+  applyWorkspaceProfile(nextState);
   $('[data-local-password-recovery]')?.toggleAttribute('hidden', isTeamWorkspace || !nextState.settings.loginUsername);
   if (isTeamWorkspace && nextState.user.accountManagedBy === 'fine') {
     ownerSessionNotice = requestedNotice;
@@ -3820,8 +3855,8 @@ async function initialize() {
     } catch (error) {
       if ((error as { status?: number }).status !== 401) throw error;
     }
-    const result = await api<{ build: unknown; settings: LabSettings; version: string }>('/api/public-settings');
-    applyWorkspaceProfile(result.build);
+    const result = await api<WorkspaceInfo & { settings: LabSettings; version: string }>('/api/public-settings');
+    applyWorkspaceProfile(result);
     $('[data-local-password-recovery]')?.toggleAttribute('hidden', isTeamWorkspace || !result.settings.loginUsername);
     if (!isTeamWorkspace) {
       renderBranding(result.settings);
@@ -4236,6 +4271,7 @@ async function logoutCurrentSession(button?: HTMLButtonElement) {
   try {
     const result = await api<{ revocationComplete?: boolean }>('/api/logout', { method: 'POST' });
     revocationComplete = result.revocationComplete !== false;
+    announceLogout();
   } catch {
     toast('暂时无法退出，请重试。');
     if (button) {
@@ -4247,6 +4283,7 @@ async function logoutCurrentSession(button?: HTMLButtonElement) {
   closeModals();
   switchView('dashboard');
   setMobileDrawer(false);
+  $<HTMLFormElement>('[data-login-form]')?.reset();
   showLogin('', { notice: revocationComplete ? '' : '此浏览器已退出，暂时无法确认服务器会话已撤销。' });
   if (button) {
     button.disabled = false;
@@ -6214,7 +6251,12 @@ function syncSettingsPanels() {
   ensureDatabaseBackupPanel();
   ensureMaintenanceStatusPanel();
   const mode = warehouseSettingsMode();
-  $('[data-open-warehouse]')!.hidden = mode !== 'terminal' || !workspaceProfile?.warehouseTerminal;
+  $('[data-open-warehouse]')!.hidden = !state?.warehouseEntry || !workspaceProfile?.warehouseTerminal;
+  const moveHelp = $('[data-backup-move]')!;
+  moveHelp.hidden = isTeamWorkspace || !state?.user.isOwner;
+  moveHelp.textContent = state?.pairedTerminal
+    ? '换机前请先核对待上传和冲突记录。恢复检查不会向服务器补传登记，请勿同时使用新旧两台登记机。'
+    : '换机后已保存的个人码仍可扫描。要再次显示原码，须另行安全保管数据目录中的 warehouse-badge.key 文件，否则可换发新码。';
   const manager = $('[data-manage-warehouse-badges]')!;
   manager.hidden = !state?.warehouseCredentials || !canManageMembers(state.user);
   $('span', manager)!.textContent = state?.pairedTerminal || state?.memberBadge ? '管理卡片' : '个人码与卡片';
@@ -7295,6 +7337,9 @@ function monitorOwnerSession() {
   });
 }
 // A shared-terminal handoff may have revoked the session while this page was in history.
+onOtherTabLogout(() => {
+  if (state) clearStaleOwnerWorkspace();
+});
 window.addEventListener('pagehide', (event) => {
   if (event.persisted && state?.warehouseCredentials) document.documentElement.style.visibility = 'hidden';
 });

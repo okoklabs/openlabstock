@@ -973,6 +973,10 @@ import '../styles/team-workspace.css';
       .login-error { min-height: 18px; margin: 0; color: var(--danger); font-size: 11px; }
       .login-notice { margin: 0; color: var(--primary); font-size: 13px; }
       .login-notice:empty { position: absolute; }
+      .login-main:has(.login-warehouse:not([hidden])) .login-error:empty { position: absolute; }
+      .login-warehouse { display: grid; gap: 8px; margin-top: 14px; text-align: center; }
+      .login-warehouse .button { min-height: 44px; text-decoration: none; }
+      .login-warehouse p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
       .login-recovery { margin-top: -10px; font-size: 14px; }
       .login-recovery summary { margin-left: auto; font-weight: 600; }
       .login-recovery summary { width: fit-content; padding: 8px 0; color: var(--primary); cursor: pointer; }
@@ -987,10 +991,6 @@ import '../styles/team-workspace.css';
       .login-visual-kicker { color: var(--primary); font-size: 11px; font-weight: 760; letter-spacing: .08em; }
       .login-visual h2 { max-width: 480px; margin: 14px 0 12px; font-size: 32px; line-height: 1.25; letter-spacing: 0; }
       .login-visual > p { max-width: 480px; color: var(--muted); font-size: 13px; line-height: 1.8; }
-      .login-preview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 34px; }
-      .login-preview-item { min-height: 105px; padding: 15px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow-1); }
-      .login-preview-item span { color: var(--muted); font-size: 10px; }
-      .login-preview-item strong { display: block; margin-top: 20px; color: var(--ink); font-size: 22px; }
       @media (max-width: 760px) {
         .login-screen { grid-template-columns: 1fr; background: var(--surface); }
         .login-main { min-height: 100vh; padding: 34px 24px; border: 0; }
@@ -1392,7 +1392,7 @@ import '../styles/team-workspace.css';
       .settings-subheading p, .tag-row small, .tag-picker-empty, .tag-choice span,
       .group-row small, .current-stock-note, .material-lifecycle p, .settings-account small,
       .import-drop span, .import-warning, .notification-item small, .login-error,
-      .login-visual-kicker, .login-preview-item span { font-size: 12px; }
+      .login-visual-kicker { font-size: 12px; }
       .button, .search input, .field input, .field select, .field textarea,
       .field-select .m3-select-trigger, .stock-table td, .transaction-table td, .data-table td { font-size: 14px; }
       .stock-table th, .transaction-table th, .data-table th { font-size: 12px; }
@@ -1471,7 +1471,7 @@ import '../styles/team-workspace.css';
           <div class="field"><label for="login-password">密码</label><input id="login-password" name="password" type="password" autocomplete="current-password" required /></div>
           <details class="login-recovery">
           <summary>忘记密码？</summary>
-          <p>组内账号忘记密码，请联系实验室管理员重置。</p>
+          <p data-login-recovery>组内账号忘记密码，请联系实验室管理员重置。</p>
           <div data-local-password-recovery hidden>
             <p><strong>忘记本机系统所有者密码？</strong> 请由维护这台电脑的人操作：</p>
             <ol>
@@ -1486,12 +1486,23 @@ import '../styles/team-workspace.css';
           <p class="login-error" aria-live="polite" data-login-error></p>
           <button class="button primary" type="submit">登录</button>
         </form>
+        <div class="login-warehouse" data-login-warehouse hidden>
+          <a class="button tonal" href="/warehouse/?handoff=1" aria-describedby="warehouse-entry-note"><ScanLine size={17} aria-hidden="true" />进入仓库登记</a>
+          <p id="warehouse-entry-note">无需登录工作台。刷卡、扫码或用个人账号登记。</p>
+          <p role="status" data-login-sync hidden></p>
+        </div>
         <div class="fine-login" data-fine-login hidden>
           <p>团队所有者可使用 OKK 账号。</p>
           <a class="button secondary" data-fine-login-link href="/auth/fine/start">使用 OKK 账号登录</a>
         </div>
       </div>
-      <aside class="login-aside" data-standalone-only><div class="login-visual"><span class="login-visual-kicker">MATERIAL INVENTORY</span><h2>让每一次入库与领用都有清楚记录</h2><p>库存、流水和成员权限在同一个安静的工作台里，适合实验室日常反复使用。</p><div class="login-preview"><div class="login-preview-item"><span>登录方式</span><strong>组内账号</strong></div><div class="login-preview-item"><span>库存更新</span><strong>实时保存</strong></div><div class="login-preview-item"><span>记录范围</span><strong>完整流水</strong></div></div></div></aside>
+      <aside class="login-aside" data-standalone-only>
+        <div class="login-visual">
+          <span class="login-visual-kicker" data-login-mode>库存工作台</span>
+          <h2 data-login-heading>用自己的账号登录</h2>
+          <p data-login-advice>登录后可以查看库存和流水。可用的操作取决于你的成员权限。</p>
+        </div>
+      </aside>
       <aside class="login-aside team-login-aside" data-team-only aria-label="使用微信扫描标签">
         <div class="team-login-guide">
           <div class="team-login-scan-mark" aria-hidden="true"><ScanLine size={68} strokeWidth={1.2} /></div>
@@ -1519,7 +1530,7 @@ import '../styles/team-workspace.css';
           <button class="nav-item active" type="button" data-view-target="dashboard"><LayoutDashboard size={17} />总览</button>
           <button class="nav-item" type="button" data-view-target="inventory"><Package size={17} />库存管理<span class="nav-badge" data-low-stock-count>0</span></button>
           <button class="nav-item" type="button" data-view-target="transactions"><ClipboardList size={17} />库存活动</button>
-          <a class="nav-item" href="/warehouse/" data-open-warehouse title="供成员在仓库共用电脑上轮流登记出入库" hidden><ScanLine size={17} />仓库登记</a>
+          <a class="nav-item" href="/warehouse/?handoff=1" data-open-warehouse title="退出工作台账号，供成员在仓库共用电脑上轮流登记" hidden><ScanLine size={17} />退出并进入仓库登记</a>
             <button class="nav-item" type="button" data-view-target="members"><Users size={17} />成员管理</button>
         </nav>
         <div class="nav-label" style="margin-top:24px">系统</div>
@@ -1862,6 +1873,7 @@ import '../styles/team-workspace.css';
                 </dl>
                 <p class="field-hint" data-protection-loss></p>
                 <p class="field-hint" data-automatic-backup hidden></p>
+                <p class="field-hint" data-backup-move hidden></p>
               </details>
               <div class="protection-actions">
                 <button class="button primary" type="button" data-protection-run hidden>立即备份</button>

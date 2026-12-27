@@ -1681,6 +1681,12 @@ function warehouseLocalRequest(request) {
     && !Object.keys(request.headers).some((name) => name === 'forwarded' || name.startsWith('x-forwarded-'));
 }
 
+function canEnterWarehouse(request) {
+  return warehouseEnabled && warehouseLocalRequest(request)
+    && !(workspaceSlot === 'connected' && !warehouseSyncConfig)
+    && process.env.OPENLABSTOCK_SWITCH_BLOCKED !== '1';
+}
+
 function warehouseSettingsMode(request, user) {
   if (!user?.isOwner || sharedPostgresRuntime || fineOAuthEnabled) return null;
   if (portableMode || warehouseEnabled || warehouseSyncConfig?.mode === 'terminal') {
@@ -2106,6 +2112,7 @@ async function handleApi(request, response, url) {
     const view = requestStorage.getStore() ?? storage.readView;
     return sendJson(response, 200, {
       settings: publicSettings(view.readSettings() ?? defaultSettings),
+      ...(canEnterWarehouse(request) ? { warehouseEntry: true } : {}),
       version: appVersion,
       build: currentBuildInfo(),
     });
@@ -2413,6 +2420,7 @@ async function handleApi(request, response, url) {
     const firstLedger = selection && !selection.next && selection.active === workspaceSlot
       && !(workspaceSlot === 'local' && selection.hasSecondary) ? workspaceSlot : null;
     return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs, bootstrapHistory), warehouseSettings,
+      ...(canEnterWarehouse(request) ? { warehouseEntry: true } : {}),
       ...(warehouseSyncConfig?.mode === 'terminal' ? { pairedTerminal: true, localMaintenance: view.warehouseSync.isLocalSetupOwner(user.id) } : {}),
       ...(scopedReceiver || warehouseSyncConfig?.mode === 'receiver' ? { memberBadge: true } : {}),
       ...(scopedReceiver ? { warehouseSelection: true, warehouseNames: view.warehouseNames() } : {}),
@@ -3598,9 +3606,7 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 402, { error: '该库存实例已到期，请联系管理员续期' }, { 'Cache-Control': 'no-store' });
     }
     if (url.pathname === '/launch' && request.method === 'GET' && workspace && warehouseLocalRequest(request)) {
-      const setupRequired = (workspaceSlot === 'connected' && !warehouseSyncConfig)
-        || process.env.OPENLABSTOCK_SWITCH_BLOCKED === '1';
-      const register = warehouseEnabled && !setupRequired
+      const register = canEnterWarehouse(request)
         && (url.searchParams.get('warehouse') === '1' || workspace.startupPage() === 'warehouse');
       response.writeHead(303, { ...securityHeaders, 'Cache-Control': 'no-store',
         Location: register ? '/warehouse/?handoff=1' : '/' });
