@@ -35,8 +35,9 @@ VIAddVersionKey /LANG=2052 "ProductVersion" "${ReleaseTag}"
 VIAddVersionKey /LANG=2052 "FileVersion" "${ReleaseTag}"
 VIAddVersionKey /LANG=2052 "FileDescription" "OpenLabStock Windows Installer"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "OpenLabStock contributors"
-Icon "${PayloadDir}\OpenLabStock-v2.ico"
-UninstallIcon "${PayloadDir}\OpenLabStock-v2.ico"
+; MUI sets the resource icons when it inserts its first page.
+!define MUI_ICON "${PayloadDir}\OpenLabStock-v2.ico"
+!define MUI_UNICON "${PayloadDir}\OpenLabStock-v2.ico"
 LicenseData "${PayloadDir}\app\LICENSE"
 
 !define MUI_ABORTWARNING
