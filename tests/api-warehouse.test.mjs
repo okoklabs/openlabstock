@@ -214,7 +214,8 @@ async function allocatedLab(t) {
   return {
     a: 'a', b: 'b', item, site, member: seed.users[1], memberPassword: password,
     async myBadge(action, revision) {
-      const result = await request('/api/member-badge', { origin, session: member, method: 'POST', body: { action, revision } });
+      const result = await request('/api/member-badge', { origin, session: member, method: 'POST',
+        body: { action, revision, currentPassword: action === 'view' ? undefined : password } });
       assert.equal(result.response.status, 200);
       return result.payload;
     },

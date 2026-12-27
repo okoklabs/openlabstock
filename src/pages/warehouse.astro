@@ -180,6 +180,20 @@ import '../styles/warehouse.css';
         </form>
       </dialog>
 
+      <dialog id="replacement-dialog" aria-labelledby="replacement-title">
+        <form id="replacement-form">
+          <h2 id="replacement-title">换发个人码</h2>
+          <p class="hint" id="replacement-note"></p>
+          <label for="replacement-password">当前账号密码</label>
+          <input id="replacement-password" type="password" required maxlength="128" autocomplete="current-password" aria-describedby="replacement-error" autofocus />
+          <p id="replacement-error" role="alert"></p>
+          <div class="actions">
+            <button type="button" id="cancel-replacement">取消</button>
+            <button type="submit" class="primary">确认换发</button>
+          </div>
+        </form>
+      </dialog>
+
       <dialog id="credential-dialog" aria-labelledby="credential-dialog-title">
         <h2 id="credential-dialog-title"></h2>
         <p id="credential-dialog-description" class="hint"></p>
@@ -223,7 +237,7 @@ import '../styles/warehouse.css';
           <h2 id="setup-title">个人码与卡片</h2>
           <button type="button" id="test-devices" aria-haspopup="dialog"><ScanBarcode size={20} aria-hidden="true" />设备自检</button>
         </div>
-        <p class="hint" id="lab-code-help" hidden>请用自己的手机登录实验室网页，点顶部「个人码」即可查看、保存、作废或换发。原来在登记机上生成的旧码已停用。</p>
+        <p class="hint" id="lab-code-help" hidden>请用自己的手机登录实验室网页，点顶部「个人码」即可查看、导出或换发。原来在登记机上生成的旧码已停用。</p>
         <div class="member-picker" id="member-picker">
           <div class="input-label">
             <label for="member-search">查找成员</label>
@@ -261,16 +275,13 @@ import '../styles/warehouse.css';
             </form>
             <div id="issued" hidden>
               <canvas id="badge-qr" role="img" aria-label="成员个人二维码"></canvas>
-              <div class="actions">
-                <button id="save-badge" type="button" aria-describedby="save-badge-help"><ArrowDownToLine size={16} aria-hidden="true" />保存 PNG</button>
-                <button id="print-badge" type="button">打印个人码</button>
-              </div>
-              <p class="hint" id="save-badge-help">可存到自己的设备或打印。此码只用于这台电脑的仓库登记，请勿转发。使用共用电脑时，请勿把图片留在下载目录。</p>
             </div>
             <div id="badge-management" class="actions">
+              <button id="save-badge" type="button" class="primary" aria-describedby="save-badge-help" hidden><ArrowDownToLine size={16} aria-hidden="true" />导出个人码</button>
               <button id="replace-badge" form="personal-code-form" type="submit" value="replace" hidden>更换个人码</button>
               <button id="revoke-badge" form="personal-code-form" type="submit" value="revoke" hidden>停用个人码</button>
             </div>
+            <p class="hint" id="save-badge-help" hidden>仅用于这台电脑的仓库登记。请勿转发或将图片留在共用电脑上，丢失后请立即换发。</p>
           </div>
           <div class="credential-section" id="card-section">
             <h3><Nfc size={22} aria-hidden="true" />刷卡登记</h3>

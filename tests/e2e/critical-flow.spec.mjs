@@ -2412,10 +2412,15 @@ test('断外网刷卡后用摄像头连续扫旧标签，确认前不写库存',
   await page.locator('#test-camera').click();
   await expect(page.locator('#camera-preview')).toBeVisible();
   const mirror = page.locator('#camera-mirror');
-  const previous = await mirror.getAttribute('aria-pressed');
-  await mirror.click();
-  await expect(mirror).toHaveAttribute('aria-pressed', previous === 'true' ? 'false' : 'true');
-  await expect(page.locator('#camera-video')).toHaveCSS('transform', previous === 'true' ? 'none' : 'matrix(-1, 0, 0, 1, 0, 0)');
+  if (page.viewportSize().width <= 760) {
+    await expect(mirror).toBeHidden();
+  } else {
+    await expect(mirror).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#camera-video')).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)');
+    await mirror.click();
+    await expect(mirror).toHaveAttribute('aria-pressed', 'false');
+  }
+  await expect(page.locator('#camera-video')).toHaveCSS('transform', 'none');
   await show(`https://old.example.test/?material=${material.id}`);
   await expect(page.locator('#camera-status')).toContainText('已成功读取二维码');
   await page.locator('#device-done').click();
@@ -3392,7 +3397,7 @@ test('系统设置在保存实验室信息和切换标签后只显示当前面�
   expect(hasHorizontalOverflow, `${testInfo.project.name} 的系统设置不应产生页面级横向滚动`).toBe(false);
 });
 
-test('网页成员自己查看、保存、打印、作废和换发固定个人码', { tag: '@flow-profile' }, async ({ page, request }, testInfo) => {
+test('网页成员导出固定个人码，换发须验证本人当前密码', { tag: '@flow-profile' }, async ({ page, request }, testInfo) => {
   const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
   try {
     const url = center.url;
@@ -3429,28 +3434,33 @@ test('网页成员自己查看、保存、打印、作废和换发固定个人�
     };
     const original = await show();
     await page.screenshot({ path: testInfo.outputPath('my-code.png'), animations: 'disabled' });
-    await page.locator('#revoke-badge').click();
+    await expect(page.locator('#revoke-badge')).toBeHidden();
+    await page.locator('#replace-badge').click();
+    const password = page.locator('#replacement-password');
+    await password.fill('cancelled');
     await page.keyboard.press('Escape');
+    await expect(password).toHaveValue('');
     expect(await show()).toBe(original);
     await page.reload();
     expect(await show()).toBe(original);
     const download = page.waitForEvent('download');
     await page.locator('#save-badge').click();
     expect((await readFile(await (await download).path())).toString('base64')).toBe(original.split(',')[1]);
-    await page.emulateMedia({ media: 'print' });
-    await expect(canvas).toBeVisible();
-    await expect(page.locator('#print-badge')).toBeHidden();
-    await page.emulateMedia({ media: 'screen' });
-    await page.locator('#revoke-badge').click();
-    await page.locator('#confirm-credential').click();
-    await expect(page.locator('#badge-status')).toContainText('已作废');
-    await page.reload();
-    await expect(page.locator('#badge-status')).toContainText('已作废');
-    await expect(canvas).toBeHidden();
+    await expect(page.locator('#print-badge')).toHaveCount(0);
     await page.locator('#replace-badge').click();
-    await page.locator('#confirm-credential').click();
-    await expect(canvas).toBeVisible();
-    expect(await canvas.evaluate(node => node.toDataURL())).not.toBe(original);
+    await password.fill('wrong-password');
+    await password.press('Enter');
+    await expect(page.locator('#replacement-error')).toContainText('当前密码不正确');
+    await expect(password).toHaveValue('');
+    expect(await show()).toBe(original);
+    await page.screenshot({ path: testInfo.outputPath('password.png'), animations: 'disabled' });
+    await password.fill('demo123');
+    await page.getByRole('button', { name: '确认换发' }).click();
+    await expect(password).toBeHidden();
+    const replaced = await show();
+    expect(replaced).not.toBe(original);
+    await page.reload();
+    expect(await show()).toBe(replaced);
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   } finally { await center.stop(); }
 });
@@ -3477,7 +3487,7 @@ test('普通成员打开系统设置时只显示个人账号面板', { tag: '@fl
   await expect(qr).toBeVisible();
   const firstCode = (await (await firstBadge).json()).code;
   expect(firstCode).toMatch(/^OLS1[A-F0-9]{32}$/);
-  const png = page.getByRole('button', { name: '保存 PNG' });
+  const png = page.getByRole('button', { name: '导出个人码' });
   await expect(page.locator('#view-badge')).toBeHidden();
   await expect(png).toBeVisible();
   const again = page.waitForResponse('**/api/warehouse/badge');
@@ -3493,8 +3503,12 @@ test('普通成员打开系统设置时只显示个人账号面板', { tag: '@fl
   expect(image.equals(Buffer.from(expectedImage, 'base64'))).toBe(true);
   expect(image.readUInt32BE(16)).toBeGreaterThanOrEqual(384);
   await expect(page.getByRole('button', { name: '换发个人码' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '作废个人码' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '打印个人码' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /作废个人码|打印个人码/ })).toHaveCount(0);
+  await page.locator('#replace-badge').click();
+  await page.locator('#replacement-password').fill('demo123');
+  await page.getByRole('button', { name: '确认换发' }).click();
+  await expect(page.locator('#replacement-dialog')).toBeHidden();
+  expect(await qr.evaluate(canvas => canvas.toDataURL('image/png').split(',')[1])).not.toBe(expectedImage);
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   if (process.env.WAREHOUSE_QA_SCREENSHOTS) await page.screenshot({ path: testInfo.outputPath('own-warehouse-code.png') });
   const maintenance = await page.request.get(`${baseUrl}/api/admin/maintenance-status`);
@@ -3682,7 +3696,7 @@ test('退出工作台后进入共享登记，浏览器后退也需要重新登�
   await expect(members.getByRole('heading', { name: '成员管理' })).toBeHidden();
   await page.goto(baseUrl + '/warehouse/?mine=1');
   await expect(page.locator('#notice')).toContainText('请先登录本机工作台');
-  await expect(page.getByRole('button', { name: '保存 PNG' })).toBeHidden();
+  await expect(page.getByRole('button', { name: '导出个人码' })).toBeHidden();
 });
 
 test('个人码与卡片可找同名成员，换人后不会显示上一位的二维码或卡号', { tag: '@flow-badge' }, async ({ page }, testInfo) => {

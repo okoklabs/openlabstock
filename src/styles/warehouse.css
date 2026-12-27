@@ -296,9 +296,12 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
 #party-list p { margin: .3rem 0; }
 #party-dialog .actions { justify-content: end; margin-bottom: 0; }
 .confirmation { padding-top: .8rem; border-top: 1px solid var(--line); }
-:is(#direction-dialog, #credential-dialog) { max-width: min(29rem, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: 1.5rem; padding: 1.35rem; color: inherit; }
-:is(#direction-dialog, #credential-dialog)::backdrop { background: rgb(23 36 47 / .48); }
-:is(#direction-dialog, #credential-dialog) .actions { justify-content: end; margin-bottom: 0; }
+:is(#direction-dialog, #credential-dialog, #replacement-dialog) { max-width: min(29rem, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: 1.5rem; padding: 1.35rem; color: inherit; }
+:is(#direction-dialog, #credential-dialog, #replacement-dialog)::backdrop { background: rgb(23 36 47 / .48); }
+:is(#direction-dialog, #credential-dialog, #replacement-dialog) .actions { justify-content: end; margin-bottom: 0; }
+#replacement-form label { display: block; margin: 1rem 0 .4rem; }
+#replacement-error { color: #ad2828; margin-top: .5rem; }
+#save-badge { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; }
 #sync-conflict > p { margin-top: .55rem; overflow-wrap: anywhere; }
 #sync-conflict-details { display: grid; grid-template-columns: fit-content(33%) minmax(0, 1fr); gap: .4rem 1rem; overflow-wrap: anywhere; }
 #sync-conflict-details .review-material { color: inherit; font-weight: 600; }
@@ -419,11 +422,11 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
 @media screen {
   #setup.personal #badge-qr { width: min(100%, 360px); image-rendering: pixelated; }
 }
-#setup.personal #issued p { text-align: left; margin-top: .8rem; }
-#setup.personal #badge-management { border-top: 1px solid var(--line); padding-top: 1rem; }
+#save-badge-help { text-align: left; margin-top: .8rem; }
+#setup.personal #badge-management { margin-top: .5rem; }
 @media print {
   body:has(#issued:not([hidden])) :is(header, #notice, .credentials-heading, #member-picker,
-      #card-section, #personal-code-form, #badge-management, #badge-status, #issued .actions, #issued p, #warehouse-intro) { display: none !important; }
+      #card-section, #personal-code-form, #badge-management, #badge-status, #save-badge-help, #warehouse-intro) { display: none !important; }
   body:has(#issued:not([hidden])) :is(main, #setup, #member-credentials, .credential-section) {
     color: #000; background: #fff; padding: 0; border: 0; box-shadow: none; margin: 0;
   }

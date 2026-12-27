@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -26,6 +27,8 @@ internal sealed class Portable : ApplicationContext
     readonly ToolStripItem backup, reset, quit;
     readonly string root;
     readonly EventWaitHandle activate;
+    EventWaitHandle upgrading;
+    static readonly Version ThisVersion = Assembly.GetExecutingAssembly().GetName().Version;
     Process service;
     volatile bool ready, browserError;
     bool busy, stopping;
@@ -45,11 +48,22 @@ internal sealed class Portable : ApplicationContext
                 key += BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(profile).ToUpperInvariant())));
             bool first;
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OpenLabStock-" + key, out first)) {
-                if (!first) { signal.Set(); return 0; }
-                using (var payload = new Payload(profile)) {
-                    payload.Extract();
-                    using (var context = new Portable(payload.Root, signal)) Application.Run(context);
-                }
+                EventWaitHandle switching = null;
+                try {
+                    string upgrade = null;
+                    if (!first) {
+                        bool exclusive;
+                        switching = new EventWaitHandle(false, EventResetMode.ManualReset,
+                            @"Local\OpenLabStock-Upgrade-" + key, out exclusive);
+                        if (!exclusive) { Error("正在准备升级。请完成已打开的升级提示。"); return 1; }
+                        upgrade = ConfirmUpgrade(profile, signal);
+                        if (upgrade == null) return 0;
+                    }
+                    using (var payload = new Payload(profile)) {
+                        payload.Extract();
+                        using (var context = new Portable(payload.Root, signal, switching, upgrade)) Application.Run(context);
+                    }
+                } finally { if (switching != null) switching.Dispose(); }
             }
             return Environment.ExitCode;
         } catch (Exception e) {
@@ -64,12 +78,59 @@ internal sealed class Portable : ApplicationContext
         else MessageBox.Show(text, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
-    Portable(string path, EventWaitHandle signal)
+    static string DisplayVersion(Version v)
+    {
+        return String.Format("{0}.{1}.{2}-r{3}", v.Major, v.Minor, v.Build, v.Revision);
+    }
+
+    // r8 and earlier also hold the activation event. Identify their actual
+    // runtime, even if the user moved or renamed the downloaded executable.
+    static string ConfirmUpgrade(string profile, EventWaitHandle signal)
+    {
+        string home = Path.Combine(profile, "OpenLabStock");
+        string marker = Path.Combine(home, "Warehouse", "launcher.pid");
+        int pid;
+        Version current;
+        try {
+            if (!Int32.TryParse(File.ReadAllText(marker), out pid) || pid <= 0) throw new InvalidDataException();
+            using (var service = Process.GetProcessById(pid)) {
+                string node = service.MainModule.FileName;
+                string run = Directory.GetParent(node).Parent.FullName;
+                Guid id;
+                if (!Guid.TryParseExact(Path.GetFileName(run), "N", out id) ||
+                    !String.Equals(node, Path.GetFullPath(Path.Combine(home, "Run", id.ToString("N"), "runtime", "node.exe")),
+                        StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+                using (var reader = new StreamReader(Path.Combine(run, "BUILD.txt"))) {
+                    var stamp = Regex.Match(reader.ReadLine() ?? "", @"^OpenLabStock: (\d{4})(\d{2})(\d{2})-r([1-9]\d*)$");
+                    if (!stamp.Success) throw new InvalidDataException();
+                    current = new Version(Int32.Parse(stamp.Groups[1].Value), Int32.Parse(stamp.Groups[2].Value),
+                        Int32.Parse(stamp.Groups[3].Value), Int32.Parse(stamp.Groups[4].Value));
+                }
+            }
+        } catch (Exception) {
+            Error("无法确认已运行的版本。请等程序启动完成后重试，或保存登记并从通知区退出旧版后再打开。");
+            return null;
+        }
+        if (current >= ThisVersion) {
+            if (current > ThisVersion) Error("正在使用更新的 " + DisplayVersion(current) + "。将打开当前版本，保留现有数据。");
+            signal.Set();
+            return null;
+        }
+        string message = "正在使用 " + DisplayVersion(current) + "，要升级到 " + DisplayVersion(ThisVersion) + " 吗？\n\n"
+            + "请先保存所有窗口中的登记。确认后会备份本机库存，退出旧版并打开新版。备份失败时旧版会继续运行。\n\n"
+            + "选择“否”可继续使用旧版。";
+        if (quiet || MessageBox.Show(message, "升级 OpenLabStock", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2) != DialogResult.Yes) return null;
+        return " --keep-existing --upgrade-from=" + pid + ":" + DisplayVersion(current) + ":" + DisplayVersion(ThisVersion);
+    }
+
+    Portable(string path, EventWaitHandle signal, EventWaitHandle switching, string upgrade)
     {
         root = path;
         activate = signal;
+        upgrading = switching;
         tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        tray.Text = Title + " · 正在启动";
+        tray.Text = Title + (upgrade == null ? " · 正在启动" : " · 正在备份并切换版本");
         tray.DoubleClick += delegate { Send("open"); };
         menu.Items.Add("打开 OpenLabStock", null, delegate { Send("open"); });
         menu.Items.Add(new ToolStripSeparator());
@@ -83,7 +144,7 @@ internal sealed class Portable : ApplicationContext
         });
         backup.Enabled = reset.Enabled = false;
         tray.ContextMenuStrip = menu;
-        StartServer();
+        StartServer(upgrade);
         tray.Visible = true;
         timer.Interval = 200;
         timer.Tick += CheckService;
@@ -102,11 +163,11 @@ internal sealed class Portable : ApplicationContext
         return start;
     }
 
-    void StartServer()
+    void StartServer(string upgrade = null)
     {
         ready = browserError = false;
         lastError = null;
-        service = new Process { StartInfo = Command("--portable-ui") };
+        service = new Process { StartInfo = Command("--portable-ui" + upgrade) };
         service.OutputDataReceived += delegate(object sender, DataReceivedEventArgs line) {
             if (line.Data == "OPENLABSTOCK_READY") ready = true;
             if (line.Data == "OPENLABSTOCK_BROWSER_ERROR") browserError = true;
@@ -145,7 +206,14 @@ internal sealed class Portable : ApplicationContext
         }
         backup.Enabled = reset.Enabled = ready && !stopping;
         quit.Enabled = !stopping;
-        if (ready && !stopping) tray.Text = Title + " · 双击打开，右键管理";
+        if (ready && !stopping) {
+            tray.Text = Title + " " + DisplayVersion(ThisVersion) + " · 双击打开，右键管理";
+            if (upgrading != null) {
+                upgrading.Dispose();
+                upgrading = null;
+                tray.ShowBalloonTip(5000, "已升级到 " + DisplayVersion(ThisVersion), "库存已备份。请使用新打开的页面，或刷新旧页面。", ToolTipIcon.Info);
+            }
+        }
     }
 
     async void RunTool(bool recover)

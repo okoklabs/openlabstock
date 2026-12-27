@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { parseCookies } from './http-input.mjs';
+import { requireBadgePassword } from './member-badge.mjs';
 import { activeGrant, offlineWindow } from './warehouse-identity.mjs';
 import { inventoryTargetFromQrText, materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 
@@ -128,11 +129,12 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
       }
       case 'POST /api/warehouse/badge': {
         const actor = requireWorkBenchUser(view, request);
-        if (labCodes()) throw failure(409, '请本人登录实验室网页，在「我的个人码」查看、换发或作废。');
+        if (labCodes()) throw failure(409, '请本人登录实验室网页，在「我的个人码」查看或换发。');
         const input = await readJsonBody(request);
         const action = input?.action;
         if (!['view', 'replace', 'revoke'].includes(action)) throw failure(400, '请选择查看、更换或停用个人码。');
         const target = input.userId === undefined ? actor : managedMember(view, actor, input.userId);
+        if (action !== 'view' && target.id === actor.id) requireBadgePassword(actor, input.currentPassword);
         const row = view.readWarehouseBadge(target.id);
         if (action === 'revoke') {
           if (!row) throw failure(409, '此成员还未查看过个人码。');

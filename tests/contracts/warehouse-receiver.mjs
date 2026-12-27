@@ -31,7 +31,8 @@ export function warehouseReceiverContract(test, openFixture) {
   test('warehouse receiver contract: members own their fixed code and can revoke or replace it after printing', { timeout: 60000 }, async t => {
     const warehouse = await openFixture(t);
     const self = async (action, revision, status = 200) => {
-      const response = await warehouse.myBadge({ action, revision });
+      const currentPassword = ['replace', 'revoke'].includes(action) ? warehouse.memberPassword : undefined;
+      const response = await warehouse.myBadge({ action, revision, currentPassword });
       assert.equal(response.status, status);
       return response.body;
     };
@@ -40,6 +41,13 @@ export function warehouseReceiverContract(test, openFixture) {
     const [a, b] = await Promise.all([self('view'), self('view')]);
     assert.match(a.code, /^OLS2[A-F0-9]{32}$/);
     assert.deepEqual(a, b);
+    for (const action of ['replace', 'revoke']) {
+      for (const currentPassword of [undefined, 'wrong-password']) {
+        const denied = await warehouse.myBadge({ action, revision: a.revision, currentPassword });
+        assert.equal(denied.status, 400);
+        assert.deepEqual(await self('view'), a);
+      }
+    }
     const projection = await baseline(warehouse, '', undefined, { memberBadges: '1' });
     assert.ok(!JSON.stringify(projection).includes(a.code));
     assert.ok(!JSON.stringify(projection).includes(a.revision));
