@@ -1970,7 +1970,7 @@ function repeatRegistration(record: Transaction | InventoryEvent) {
   const ordinary = item.trackingMode === 'quantity';
   if (ordinary && item.availableQuantity <= 0 && !state.warehouseSelection) return '';
   const label = !ordinary ? '登记使用' : 'type' in record && record.type === 'in' ? '领用' : '再领用';
-  return `<button class="record-repeat" type="button" data-repeat-material="${escapeHtml(item.id)}" aria-haspopup="dialog" title="${label} ${escapeHtml(item.name)}" aria-label="${label} ${escapeHtml(item.name)}">${registrationIcon}</button>`;
+  return `<button class="record-repeat" type="button" data-repeat-material="${escapeHtml(item.id)}" aria-haspopup="dialog" title="${label} ${escapeHtml(item.name)}" aria-label="登记：${label} ${escapeHtml(item.name)}">${registrationIcon}登记</button>`;
 }
 
 function recordActionCell(actions: string[], record: Transaction | InventoryEvent) {

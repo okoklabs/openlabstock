@@ -81,14 +81,23 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await demoApp?.stop(); });
 
-test('手机常用操作一键查库存、扫码、登记及查看本人记录', { tag: '@flow-login' }, async ({ page }, testInfo) => {
-  test.skip(!testInfo.project.name.startsWith('mobile'));
+test('工作台常用操作、独立个人码与手机底栏', { tag: '@flow-login' }, async ({ page }, testInfo) => {
   await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
   await page.goto(baseUrl);
   const bar = page.locator('.mobile-nav');
-  await expect(bar).toBeVisible();
   await expect(page.locator('[data-open-personal-code]')).toHaveAttribute('href', baseUrl + '/warehouse/?mine=1');
   await expect(page.locator('[data-open-personal-code]')).toBeVisible();
+  if (!testInfo.project.name.startsWith('mobile')) {
+    await expect(bar).toBeHidden();
+    await expect(page.locator('.dashboard-heading [data-open-scanner]')).toBeVisible();
+    await page.locator('.dashboard-heading [data-open-modal="out"]').click();
+    await expect(page.locator('[data-modal=transaction]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.locator('.sidebar [data-view-target=transactions]').click();
+    await expect(page.locator('[data-record-scope=all]')).toHaveAttribute('aria-pressed', 'true');
+    return;
+  }
+  await expect(bar).toBeVisible();
   for (const width of [320, 390, 412]) {
     await page.setViewportSize({ width, height: 660 });
     expect(await page.locator('.low-stock-panel .stock-table td').evaluateAll(cells =>
@@ -102,6 +111,7 @@ test('手机常用操作一键查库存、扫码、登记及查看本人记录',
     for (const [i, box] of rects.entries()) {
       expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
       expect(box.bottom).toBeLessThanOrEqual(660);
+      expect(box.y + box.height / 2).toBeCloseTo(rects[0].y + rects[0].height / 2, 0);
       expect(box.left).toBeGreaterThanOrEqual(rects[i - 1]?.right ?? 0);
     }
     await bar.getByText('我的记录').click();
@@ -116,7 +126,6 @@ test('手机常用操作一键查库存、扫码、登记及查看本人记录',
 });
 
 test('配对工作台联网登录后可从个人码和我的账号短时查看本人码', { tag: '@flow-sync' }, async ({ page, browser }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop');
   const password = 'test-terminal-password';
   const terminal = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', INITIAL_ADMIN_PASSWORD: password });
   const center = await startApp({ WAREHOUSE_TERMINAL: '0' });
@@ -145,7 +154,12 @@ test('配对工作台联网登录后可从个人码和我的账号短时查看�
     await expect(canvas).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event('blur')));
     await expect(canvas).toHaveJSProperty('width', 0);
-    await page.locator('[data-open-account-settings]').click();
+    if (testInfo.project.name.startsWith('mobile')) {
+      const settingsPanel = await openSystemSettings(page, testInfo);
+      if (!await settingsPanel.locator('[data-terminal-code]').isVisible()) {
+        await selectSettingsCategory(settingsPanel, 'account');
+      }
+    } else await page.locator('[data-open-account-settings]').click();
     await page.locator('[data-my-warehouse-credentials] [data-terminal-code]').click();
     await expect(canvas).toBeVisible();
     await page.keyboard.press('Escape');

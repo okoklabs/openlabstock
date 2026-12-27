@@ -444,6 +444,7 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
   const glyph = locator => locator.locator('svg').evaluate(node => node.innerHTML);
   const registerIcon = await glyph(page.locator('.mobile-register'));
   for (const action of await repeat.all()) {
+    await expect(action).toHaveText('登记');
     expect(await glyph(action)).toBe(registerIcon);
     expect((await action.boundingBox()).width).toBeGreaterThanOrEqual(44);
   }

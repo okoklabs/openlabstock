@@ -291,11 +291,15 @@ import '../styles/team-workspace.css';
       .record-action-list { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
       .record-action-button { width: 36px; height: 36px; color: var(--primary-deep); }
       .record-repeat {
-        display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0;
-        border: 0; border-radius: 50%; background: var(--primary-soft); color: var(--primary-deep);
-        vertical-align: middle;
+        display: inline-flex; position: relative; isolation: isolate; align-items: center; justify-content: center;
+        gap: 4px; height: 44px; min-width: 44px; padding: 0 11px; border: 0; border-radius: 22px;
+        background: transparent; color: var(--primary); font-size: 13px; font-weight: 650; white-space: nowrap;
       }
-      .record-repeat:hover { background: color-mix(in srgb, var(--primary) 18%, var(--surface)); }
+      .record-repeat::before {
+        content: ""; position: absolute; inset: 5px 0; z-index: -1; border-radius: 18px; background: var(--primary-soft);
+      }
+      .record-repeat svg { width: 18px; height: 18px; }
+      .record-repeat:hover::before { background: color-mix(in srgb, var(--primary) 18%, var(--surface)); }
       .record-action-button svg { width: 17px; height: 17px; }
       .record-action-state { display: inline-flex; align-items: center; min-height: 32px; color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
       .record-actions-empty { color: var(--muted); font-size: 14px; }
@@ -1264,6 +1268,9 @@ import '../styles/team-workspace.css';
         .record-time { order: 6; white-space: nowrap; }
         .record-user { order: 7; flex: 1 1 0; }
         .record-user .mini-avatar { display: none; }
+        @media (max-width: 360px) {
+          .records-panel .record-row:has(.record-repeat):has(.record-action-button + .record-action-button) > .record-user { display: none; }
+        }
         .records-panel .record-actions { order: 8; margin-left: auto; width: auto; max-width: 100%; }
         .records-panel .record-action-list { flex-wrap: wrap; gap: 2px; }
         .records-panel .record-action-button { width: 44px; height: 44px; color: var(--muted); }
@@ -1474,16 +1481,20 @@ import '../styles/team-workspace.css';
         .inventory-anomaly-item { align-items: stretch; flex-direction: column; }
         .inventory-anomaly-actions { justify-content: stretch; }
         .inventory-anomaly-actions .button { width: 100%; justify-content: center; }
-        .mobile-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 7px 7px calc(7px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface); box-shadow: 0 -4px 14px rgba(23,33,29,.06); }
-        .mobile-nav .mobile-register {
-          position: relative; justify-self: center; align-content: center; gap: 1px;
-          width: 56px; height: 56px; margin: -10px 0 -2px; border-radius: 50%;
-          color: white; background: var(--primary); font-size: 12px;
-          box-shadow: 0 0 0 4px var(--surface), 0 3px 8px rgba(0,75,59,.18);
+        .mobile-nav {
+          position: fixed; inset: auto 0 0; z-index: 20; display: grid; grid-auto-flow: column;
+          grid-auto-columns: minmax(0, 1fr); column-gap: 4px; padding: 6px 8px calc(7px + env(safe-area-inset-bottom));
+          border-top: 1px solid var(--line); background: var(--surface);
         }
+        .mobile-nav button {
+          display: grid; place-items: center; align-content: center; gap: 3px; min-height: 50px; padding: 3px 0;
+          border: 0; border-radius: 12px; color: var(--muted); background: transparent; font-size: 12px; font-weight: 500;
+        }
+        .mobile-nav button svg { width: 21px; height: 21px; }
+        .mobile-nav .mobile-register { color: var(--primary-deep); background: var(--primary-soft); font-weight: 650; }
+        .mobile-nav button.active { color: var(--primary); font-weight: 700; }
+        .mobile-nav button.active svg { stroke-width: 2.5; }
         .app-shell:has([data-view="dashboard"].active [data-first-ledger]:not([hidden])) ~ .mobile-nav .mobile-register { display: none; }
-        .mobile-nav button { display: grid; justify-items: center; gap: 4px; min-height: 44px; padding: 4px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; font-size: 9px; font-weight: 650; }
-        .mobile-nav button.active { color: var(--primary); background: var(--primary-soft); }
       }
       @keyframes drawer-content-in { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: translateX(0); } }
       @media print {
@@ -1530,7 +1541,6 @@ import '../styles/team-workspace.css';
         .inventory-panel .status-chip { width: 100%; max-width: 100%; min-width: 0; padding: 4px 3px; font-size: 11px; line-height: 1.2; text-align: center; white-space: normal; overflow-wrap: anywhere; overflow: visible; }
         .record-time, .record-user, .record-context, .record-note, .members-panel tbody td { font-size: 12px !important; }
         .toolbar-actions .button { min-height: 44px; padding-inline: 8px; font-size: 12px; line-height: 1.25; white-space: normal; }
-        .mobile-nav button { font-size: 11px; }
         .records-load-state { padding-inline: 14px; }
         .record-pagination { justify-content: space-between; padding-inline: 10px; }
         .record-pagination-summary { min-width: 0; }
