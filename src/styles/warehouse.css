@@ -7,7 +7,7 @@
   --muted: #455563;
   --accent: #155a4b;
   --accent-hover: #0f483c;
-  --focus: #0674c0;
+  --focus: var(--accent);
 }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }

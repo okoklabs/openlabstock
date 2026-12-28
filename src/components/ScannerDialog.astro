@@ -1,0 +1,39 @@
+---
+import { Camera, ImageUp, QrCode, ScanLine } from 'lucide-react';
+import WorkbenchDialog from './WorkbenchDialog.astro';
+import RegistrationDirection from './RegistrationDirection.astro';
+---
+<WorkbenchDialog name="scanner" class="scanner-modal" closeAction="scanner" title="扫描耗材二维码" subtitle="识别后核对信息，再确认登记。">
+  <Fragment slot="title"><span data-standalone-only>扫描耗材二维码</span><span data-team-only>扫码</span></Fragment>
+  <div class="team-qr-instructions" data-team-only>
+    <QrCode size={20} aria-hidden="true" />
+    <div><strong>也可用微信扫打印标签</strong><p>普通耗材码可登记入库或领用。盒码或单件码可查看库存明细。</p></div>
+  </div>
+  <RegistrationDirection scanner />
+  <form class="field scanner-code-form" data-scanner-code-form>
+    <label for="scanner-code">耗材码或库存单元码</label>
+    <div class="scanner-code-row">
+      <input id="scanner-code" type="text" required maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="scanner-code-hint" />
+      <button class="button primary" type="submit">查找</button>
+    </div>
+    <span class="field-hint" id="scanner-code-hint">用扫码枪扫标签，或粘贴标签链接后按 Enter。</span>
+  </form>
+  <div class="scanner-viewport" data-scanner-viewport>
+    <video data-scanner-video muted playsinline></video>
+    <div class="scanner-placeholder">
+      <ScanLine size={42} aria-hidden="true" />
+      <p>打开摄像头扫描标签，或选择已保存的二维码图片。</p>
+    </div>
+    <span class="scanner-guide" aria-hidden="true"></span>
+  </div>
+  <div class="scanner-guidance">
+    <p class="scanner-status" role="status" data-scanner-status>准备扫描耗材二维码</p>
+    <button class="button tonal" type="button" aria-label="镜像预览" aria-pressed="false" data-scan-mirror hidden>镜像已关</button>
+  </div>
+  <div class="scanner-source-actions">
+    <button class="button primary" type="button" data-start-scanner><Camera size={16} /><span data-start-scanner-label>打开摄像头</span></button>
+    <input id="scanner-image-file" type="file" accept="image/png,image/jpeg,image/webp" data-scanner-image />
+    <label class="button tonal" for="scanner-image-file"><ImageUp size={16} />识别二维码图片</label>
+  </div>
+  <div class="modal-footer"><button class="button" type="button" data-close-scanner>取消</button></div>
+</WorkbenchDialog>

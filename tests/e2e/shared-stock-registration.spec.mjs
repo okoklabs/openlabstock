@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { createBuildInfo } from '../../src/server/build-info.mjs';
-import { installTestCamera } from './warehouse-test-camera.mjs';
+import { installTestCamera, scanTestLabel } from './warehouse-test-camera.mjs';
 
 const workspaceUrl = 'https://stock-regression.example.test';
 const hosted = createBuildInfo({ deploymentMode: 'hosted', authMode: 'fine', storageMode: 'postgres',
@@ -421,7 +421,7 @@ test('配对登记机从本机地址打印与网页完全相同的耗材二维�
   } finally { await terminal.close(); }
 });
 
-test('我的记录按当前耗材重新登记，不复用数量、去向或探针格位', async ({ page }, testInfo) => {
+test('我的记录按当前耗材重新登记，不复用数量、去向或探针格位', { tag: '@workbench' }, async ({ page }, testInfo) => {
   const userId = '6af51843-e527-4dee-9e03-11aa91f54b33';
   const probe = { ...existingMaterial, id: '6980b71a-3877-49c4-9f75-448c9f432328', name: '探针', trackingMode: 'tracked', availableQuantity: 0 };
   const empty = { ...existingMaterial, id: '228e80ff-3375-4873-9209-54b23ab4ad95', name: '空盒', availableQuantity: 0 };
@@ -475,6 +475,11 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
   await page.screenshot({ path: testInfo.outputPath('repeat.png'), animations: 'disabled' });
   const glyph = locator => locator.locator('svg').evaluate(node => node.innerHTML);
   const registerIcon = await glyph(page.locator('.mobile-register'));
+  const touchStyle = button => button.evaluate(el => getComputedStyle(el).webkitTapHighlightColor);
+  for (const control of [repeat.first(), page.locator('[data-open-personal-code]').first(),
+    page.locator('[data-open-scanner-from-transaction]'), page.locator('[data-amount-step="1"]')]) {
+    expect(await touchStyle(control)).toBe('rgba(0, 0, 0, 0)');
+  }
   for (const action of await repeat.all()) {
     await expect(action).toHaveText('登记');
     expect(await glyph(action)).toBe(registerIcon);
@@ -510,7 +515,7 @@ test('最近领用中的探针打开库存单元明细，不走普通扣库存�
   expect(writes).toHaveLength(0);
 });
 
-test('最近领用并排仅显示耗材名，选中后可修改数量再确认', async ({ page }, testInfo) => {
+test('最近领用并排仅显示耗材名，选中后可修改数量再确认', { tag: '@workbench' }, async ({ page }, testInfo) => {
   const names = ['无水乙醇', '乙醇', '口罩'];
   const materials = names.map((name, i) => ({ ...existingMaterial, name, id: existingMaterial.id.slice(0, -1) + i }));
   const writes = await serveWorkspace(page, {
@@ -615,7 +620,7 @@ test('分仓最近领用等选仓后再预填，切仓按该仓余量复核且�
   expect(writes).toHaveLength(0);
 });
 
-test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能保存', async ({ page }, testInfo) => {
+test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能保存', { tag: '@workbench' }, async ({ page }, testInfo) => {
   const writes = await serveWorkspace(page, { build: testInfo.project.name === 'desktop' ? local : hosted, materials: [existingMaterial] });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('.mobile-nav [data-view-target="inventory"]').click();
@@ -669,19 +674,23 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
   expect(writes).toHaveLength(0);
 });
 
-test('托管扫码枪支持入库，库存搜索框可识别标签，库存不足时不预填', async ({ page }, testInfo) => {
+test('托管扫码枪支持入库，库存搜索框可识别标签，库存不足时不预填', { tag: '@workbench' }, async ({ page }, testInfo) => {
   const item = { ...existingMaterial, quantity: 0, availableQuantity: 0 };
   const writes = await serveWorkspace(page, { materials: [item] });
   await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
   const code = page.locator('#scanner-code');
-  await expect(code).toBeVisible();
-  if (testInfo.project.name === 'desktop') await expect(code).toBeFocused();
+  const phone = testInfo.project.name.startsWith('mobile');
+  if (phone) {
+    await expect(code).toBeHidden();
+    await expect(page.locator('.scanner-modal .team-qr-instructions')).toBeHidden();
+    await expect(page.locator('[data-start-scanner]')).toBeInViewport();
+  } else {
+    await expect(code).toBeFocused();
+  }
   await page.locator('[data-scan-transaction-type="in"]').click();
-  await code.fill('https://other.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d');
-  await code.press('Enter');
+  await scanTestLabel(page, 'https://other.example.test/?material=17c8971b-caf2-4d27-a0a8-d9843e91477d', phone);
   await expect(page.locator('[data-scanner-status]')).toContainText('不在当前系统');
-  await code.fill(item.id);
-  await code.press('Enter');
+  await scanTestLabel(page, item.id, phone);
   const dialog = page.locator('[data-modal="transaction"]');
   await expect(dialog.locator('[data-transaction-type="in"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(dialog.locator('#material-name')).toHaveValue(item.name);
@@ -699,7 +708,7 @@ test('托管扫码枪支持入库，库存搜索框可识别标签，库存不�
   expect(writes).toEqual([]);
 });
 
-test('工作台前后摄像头按方向预览，翻转不改变识别和写入', async ({ page }, testInfo) => {
+test('工作台前后摄像头按方向预览，翻转不改变识别和写入', { tag: '@workbench' }, async ({ page }, testInfo) => {
   const camera = await installTestCamera(page);
   const writes = await serveWorkspace(page, { materials: [existingMaterial] });
   for (const facing of ['user', 'environment']) {
@@ -757,7 +766,7 @@ test('托管导入携带预览基线，匹配规格并保留已有资料', async
   await expect(dialog.locator('[data-import-refresh]')).toBeVisible();
 });
 
-test('只读成员可扫码查库存，不能进入出入库表单', async ({ page }) => {
+test('只读成员可扫码查库存，不能进入出入库表单', { tag: '@workbench' }, async ({ page }) => {
   const writes = await serveWorkspace(page, { role: 'viewer', materials: [existingMaterial] });
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   await expect(page.locator('[data-current-role]').first()).toContainText('只读成员');
@@ -825,7 +834,7 @@ test('共享库存为空时库存管理员可建档入库并提交表单发生�
   expect(writes[0].requestId).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
 });
 
-test('共享库存的普通成员只能选择已有耗材登记入库', async ({ page }) => {
+test('共享库存的普通成员只能选择已有耗材登记入库', { tag: '@workbench' }, async ({ page }) => {
   const { dialog, writes } = await openSharedRegistration(page, { role: 'member', materials: [existingMaterial] });
   const materialInput = dialog.locator('#material-name');
   const newFields = dialog.locator('[data-new-material-fields]');

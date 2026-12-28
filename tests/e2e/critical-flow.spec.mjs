@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
-import { installTestCamera } from './warehouse-test-camera.mjs';
+import { installTestCamera, scanTestLabel } from './warehouse-test-camera.mjs';
 
 const rootDir = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 let baseUrl;
@@ -81,7 +81,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await demoApp?.stop(); });
 
-test('工作台常用操作、独立个人码与手机底栏', { tag: '@flow-login' }, async ({ page }, testInfo) => {
+test('工作台常用操作、独立个人码与手机底栏', { tag: ['@flow-login', '@workbench'] }, async ({ page }, testInfo) => {
   await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
   await page.goto(baseUrl);
   const bar = page.locator('.mobile-nav');
@@ -424,7 +424,7 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
   }
 });
 
-test('日常库存：预览表格、防止旧库存覆盖、快速领用及按实际数量更正', { tag: '@flow-first-ledger' }, async ({ page }, testInfo) => {
+test('日常库存：预览表格、防止旧库存覆盖、快速领用及按实际数量更正', { tag: ['@flow-first-ledger', '@workbench'] }, async ({ page }, testInfo) => {
   const password = 'daily-stock-test';
   const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: password });
   const errors = [];
@@ -520,7 +520,16 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     await expect(quick).toContainText('丁腈手套');
     if (testInfo.project.name.startsWith('mobile')) {
       await page.locator('.mobile-register').click();
-      await page.locator('[data-entry-item]').filter({ hasText: '丁腈手套' }).click();
+      await expect(page.locator('[data-entry-recent]')).toHaveCount(0);
+      await page.locator('#material-name').click();
+      const first = page.locator('.m3-autocomplete.open .m3-autocomplete-option').first();
+      await expect(first).toContainText('丁腈手套');
+      await expect(first).toContainText('最近使用');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('[data-modal=transaction]')).toBeVisible();
+      await expect(first).toBeHidden();
+      await page.keyboard.press('ArrowDown');
+      await first.click();
       await expect(page.locator('#material-quantity')).toHaveValue('1');
       await page.keyboard.press('Escape');
       await expect(page.locator('#material-quantity')).toHaveValue('');
@@ -1594,7 +1603,7 @@ test('登录、二维码定位与确认登记只产生一次库存写入', { tag
   expect(pageErrors, `页面运行错误：${pageErrors.join('; ')}`).toEqual([]);
 });
 
-test('图片扫码换采样比例识别后仍检查耗材归属，不自动写入', { tag: '@flow-login' }, async ({ page }) => {
+test('图片扫码换采样比例识别后仍检查耗材归属，不自动写入', { tag: ['@flow-login', '@workbench'] }, async ({ page }) => {
   await page.request.post(baseUrl + '/api/login', { data: { username: 'student', password: 'demo123' } });
   await page.goto(baseUrl);
   const before = await readBootstrap(page);
@@ -1619,7 +1628,7 @@ test('图片扫码换采样比例识别后仍检查耗材归属，不自动写�
   expect((await readBootstrap(page)).transactionTotal).toBe(before.transactionTotal);
 });
 
-test('键盘扫码重试与旧域名标签只定位，不提交库存', { tag: '@flow-hid' }, async ({ page }, testInfo) => {
+test('扫码重试与旧域名标签只定位，不提交库存', { tag: ['@flow-hid', '@workbench'] }, async ({ page }, testInfo) => {
   await page.goto(baseUrl);
   await page.locator('#login-username').fill('student');
   await page.locator('#login-password').fill('demo123');
@@ -1632,24 +1641,30 @@ test('键盘扫码重试与旧域名标签只定位，不提交库存', { tag: '
   await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
   const scanner = page.getByRole('dialog', { name: '扫描耗材二维码' });
   const code = scanner.getByLabel('耗材码或库存单元码');
-  await expect(code).toBeVisible();
-  if (testInfo.project.name === 'desktop') {
+  const phone = testInfo.project.name.startsWith('mobile');
+  if (phone) {
+    await expect(code).toBeHidden();
+    await expect(scanner.getByRole('button', { name: '查找' })).toHaveCount(0);
+    await expect(scanner.locator('[data-start-scanner]')).toBeVisible();
+    await expect(scanner.locator('[for="scanner-image-file"]')).toBeVisible();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(code).toBeHidden();
+    await page.setViewportSize({ width: 390, height: 844 });
+  } else {
     await expect(code).toBeFocused();
     await expect(scanner.getByRole('button', { name: '打开摄像头' })).toBeEnabled();
+    await scanTestLabel(page, '无效标签', phone);
+    await expect(scanner.getByRole('status')).toContainText('请重新扫标签');
+    await expect(code).toBeFocused();
+    await expect.poll(() => code.evaluate(input => input.selectionEnd - input.selectionStart)).toBe('无效标签'.length);
   }
-  await code.fill('无效标签');
-  await code.press('Enter');
-  await expect(scanner.getByRole('status')).toContainText('请重新扫标签');
-  await expect(code).toBeFocused();
-  await expect.poll(() => code.evaluate((input) => input.selectionEnd - input.selectionStart)).toBe('无效标签'.length);
-  await code.fill(`https://former-inventory.example.test/?material=${material.id}`);
-  await code.press('Enter');
+  await scanTestLabel(page, 'https://former-inventory.example.test/?material=' + material.id, phone);
   await expect(scanner).not.toBeVisible();
   await expect(page.locator('#material-name')).toHaveValue(material.name);
   expect((await readBootstrap(page)).transactionTotal).toBe(before.transactionTotal);
 });
 
-test('已核对的旧编号可扫码和直达，不改变库存', { tag: '@flow-hid' }, async ({ page }) => {
+test('已核对的旧编号可扫码和直达，不改变库存', { tag: ['@flow-hid', '@workbench'] }, async ({ page }, testInfo) => {
   const oldId = '10189823-1b0f-4712-bb78-b1707215f552';
   const login = await page.request.post(`${baseUrl}/api/login`, { data: { username: 'student', password: 'demo123' } });
   expect(login.ok()).toBeTruthy();
@@ -1663,9 +1678,7 @@ test('已核对的旧编号可扫码和直达，不改变库存', { tag: '@flow-
   await expect(page.locator('#material-name')).toHaveValue(material.name);
   await modal.getByRole('button', { name: '取消' }).click();
   await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
-  const code = page.getByLabel('耗材码或库存单元码');
-  await code.fill(`https://former-inventory.example.test/?material=${oldId.toUpperCase()}`);
-  await code.press('Enter');
+  await scanTestLabel(page, 'https://former-inventory.example.test/?material=' + oldId.toUpperCase(), testInfo.project.name.startsWith('mobile'));
   await expect(modal).toHaveClass(/open/);
   await expect(page.locator('#material-name')).toHaveValue(material.name);
   const after = await (await page.request.get(`${baseUrl}/api/bootstrap`)).json();
@@ -1801,7 +1814,7 @@ test('仓库调拨：核对两仓余量、重试原单与成员只读', { tag: '
   await expect(modal.locator('[data-transfer-rows]')).toBeEmpty();
 });
 
-test('分仓领用：扫码后选择实际仓库再确认', { tag: '@flow-sync' }, async ({ page }, testInfo) => {
+test('分仓领用：扫码后选择实际仓库再确认', { tag: ['@flow-sync', '@workbench'] }, async ({ page }, testInfo) => {
   await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
   const before = await (await page.request.get(baseUrl + '/api/bootstrap')).json();
   const material = before.materials.find(m => m.active && m.trackingMode === 'quantity' && m.quantity > 0);
@@ -3209,7 +3222,7 @@ test('分仓流水：筛选与 CSV 均保留仓库名称及未分仓历史', { t
   await expect(rows).toContainText('旧试剂');
 });
 
-test('记录页自定义时间段保持紧凑并用于导出请求', { tag: '@flow-export' }, async ({ page }, testInfo) => {
+test('记录页自定义时间段保持紧凑并用于导出请求', { tag: ['@flow-export', '@workbench'] }, async ({ page }, testInfo) => {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(baseUrl);

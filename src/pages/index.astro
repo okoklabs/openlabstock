@@ -15,13 +15,10 @@ import {
   Download,
   FileSpreadsheet,
   History,
-  Camera,
   Info,
-  ImageUp,
   LayoutDashboard,
   LogOut,
   Menu,
-  Minus,
   MoreVertical,
   Package,
   Plus,
@@ -41,11 +38,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import '../styles/touch-feedback.css';
 import '../styles/daily-stock.css';
 import MemberDialogs from '../components/MemberDialogs.astro';
 import MaterialInfoDialog from '../components/MaterialInfoDialog.astro';
 import InventoryDetailDialog from '../components/InventoryDetailDialog.astro';
 import SettingsDialog from '../components/SettingsDialog.astro';
+import RegistrationDialog from '../components/RegistrationDialog.astro';
+import ScannerDialog from '../components/ScannerDialog.astro';
 import LabelDialogs from '../components/LabelDialogs.astro';
 import WorkbenchDialog from '../components/WorkbenchDialog.astro';
 import '../styles/stock-tools.css';
@@ -210,7 +210,7 @@ import '../styles/team-workspace.css';
       .button.danger-filled:hover { background: var(--danger); }
       .text-button { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 12px; border: 0; border-radius: 20px; color: var(--primary); background: transparent; font-size: 14px; font-weight: 700; white-space: nowrap; }
       .text-button:disabled { cursor: not-allowed; opacity: .42; }
-      :is(.button, .icon-button, .text-button, .material-info-trigger, .nav-item, .quick-action, .segment, .m3-select-trigger, .m3-select-option, .inventory-command-item, .stocktake-batch-row, .mobile-nav button) { position: relative; isolation: isolate; overflow: hidden; -webkit-tap-highlight-color: transparent; transition: color .18s ease, background-color .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s cubic-bezier(.2, 0, 0, 1); }
+      :is(.button, .icon-button, .text-button, .material-info-trigger, .nav-item, .quick-action, .segment, .m3-select-trigger, .m3-select-option, .inventory-command-item, .stocktake-batch-row, .mobile-nav button) { position: relative; isolation: isolate; overflow: hidden; transition: color .18s ease, background-color .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s cubic-bezier(.2, 0, 0, 1); }
       :is(.button, .icon-button, .text-button, .material-info-trigger, .nav-item, .quick-action, .segment, .m3-select-trigger, .m3-select-option, .inventory-command-item, .stocktake-batch-row, .mobile-nav button)::before { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: currentColor; content: ""; opacity: 0; transform: scale(.72); transition: opacity .18s ease, transform .24s cubic-bezier(.2, 0, 0, 1); }
       :is(.button, .icon-button, .text-button, .material-info-trigger, .nav-item, .quick-action, .segment, .m3-select-trigger, .m3-select-option, .inventory-command-item, .stocktake-batch-row, .mobile-nav button):not(:disabled):hover::before { opacity: .08; transform: scale(1); }
       :is(.button, .icon-button, .text-button, .material-info-trigger, .nav-item, .quick-action, .segment, .m3-select-trigger, .m3-select-option, .inventory-command-item, .stocktake-batch-row, .mobile-nav button):not(:disabled):focus-visible::before { opacity: .1; transform: scale(1); }
@@ -1915,91 +1915,8 @@ import '../styles/team-workspace.css';
     <template data-group-row-template><div class="group-row"><div class="group-row-main"><input data-group-name maxlength="40" aria-label="分组名称" /><span class="status-chip ok is-hidden" data-group-default-chip>默认</span><small data-group-meta>0 位成员</small></div><div class="group-row-actions"><button class="icon-button" type="button" title="保存组名" data-save-group><Check size={16} /></button><button class="icon-button" type="button" title="设为默认组" data-set-default-group><Star size={16} /></button><button class="icon-button" type="button" title="删除分组" data-delete-group><Trash2 size={16} /></button></div></div></template>
     <template data-tag-row-template><div class="tag-row"><div class="tag-row-main"><input data-tag-name maxlength="24" aria-label="标签名称" /><small data-tag-meta>0 位成员</small></div><div class="tag-row-actions"><button class="icon-button" type="button" title="保存标签名称" data-save-tag><Check size={16} /></button><button class="icon-button" type="button" title="删除标签" data-delete-tag><Trash2 size={16} /></button></div></div></template>
 
-    <div class="modal-backdrop" data-modal="transaction"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="transaction-title"><div class="modal-header"><div><h2 id="transaction-title">领用 / 使用登记</h2><p data-transaction-subtitle>普通耗材登记数量，探针等耗材进入具体盒子或位置</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div>
-            <form data-transaction-form>
-            <div class="modal-body"><div class="segmented" role="group" aria-label="登记类型"><button class="segment" type="button" data-transaction-type="in" aria-pressed="false"><ArrowDownToLine size={14} /> 入库</button><button class="segment active" type="button" data-transaction-type="out" aria-pressed="true"><ArrowUpFromLine size={14} /> 领用 / 使用</button></div>
-            <div class="daily-recent" data-entry-recent hidden>
-              <strong>最近领用</strong><div data-entry-choices></div>
-            </div>
-            <div class="form-grid">
-            <div class="field full"><div class="field-heading"><label for="material-name">搜索或填写耗材名称</label><button class="field-inline-action" type="button" data-open-scanner-from-transaction><ScanLine size={14} />扫描二维码</button></div><input id="material-name" list="material-options" data-next-field="material-quantity" placeholder="输入名称或规格选择耗材" autocomplete="off" required /><datalist id="material-options" data-material-options></datalist><span class="field-hint" data-material-hint>选择已有耗材；探针等耗材会进入具体盒子或位置</span></div>
-            <div class="field full" data-registration-scope hidden><label for="registration-warehouse">登记仓库</label><select id="registration-warehouse" disabled></select></div>
-            <div class="new-material-fields" data-new-material-fields hidden><p>这是一个新耗材，请补充基础信息</p><div class="field"><label for="material-category">分类</label><input id="material-category" placeholder="例如：化学试剂" /></div><div class="field"><label for="material-spec">规格</label><input id="material-spec" placeholder="例如：500 mL/瓶" /></div><div class="field"><label for="material-safety-stock">安全库存</label><input id="material-safety-stock" type="number" min="0" step="any" inputmode="decimal" value="0" /></div><div class="field"><label for="material-expiry-warning-days">临期提醒（天）</label><input id="material-expiry-warning-days" type="number" min="0" max="3650" step="1" value="30" /><span class="field-hint">仅填写有效期的库存单元会提醒</span></div></div>
-            <div class="field" data-transaction-direct-field>
-              <label for="material-quantity">数量</label>
-              <div class="quantity-stepper">
-                <button type="button" data-amount-step="-1" aria-label="数量减一" disabled><Minus size={18} /></button>
-                <input id="material-quantity" type="number" min="0" step="any" inputmode="decimal" placeholder="0" required />
-                <button type="button" data-amount-step="1" aria-label="数量加一"><Plus size={18} /></button>
-              </div>
-            </div>
-            <div class="field" data-transaction-direct-field><label for="material-unit">单位</label><input id="material-unit" list="material-unit-options" value="件" required /><datalist id="material-unit-options"><option value="盒"></option><option value="瓶"></option><option value="个"></option><option value="件"></option><option value="支"></option><option value="包"></option><option value="卷"></option><option value="套"></option></datalist></div>
-            <div data-out-tools hidden>
-                <output data-out-balance for="material-quantity"></output>
-              </div>
-              <div data-first-tools hidden>
-                <div class="first-choices" role="group" aria-label="常用单位">
-                  <span>常用单位</span>
-                  {['盒','瓶','支','件'].map(unit => <button class="button" type="button" data-pick-unit={unit} aria-pressed="false">{unit}</button>)}
-                </div>
-                <button type="button" class="text-button" data-first-more aria-expanded="false"><ChevronRight size={16} />分类、规格、来源等（选填）</button>
-              </div>
-            <div class="field" data-transaction-direct-field data-entry-extra><label for="material-person" data-person-label>去向（房间号 / 领用人 / 项目）</label><input id="material-person" placeholder="填写房间号、领用人或项目" /><span class="field-hint" data-person-hint>记录耗材实际流向，房间号、领用人或项目可任选其一填写。</span></div>
-            <button type="button" class="text-button" data-fast-more hidden aria-expanded="false"><ChevronRight size={16} />时间和备注（选填）</button>
-            <div class="field" data-transaction-direct-field data-entry-extra data-fast-optional><label for="material-date">发生时间</label><input id="material-date" type="datetime-local" /></div>
-            <div class="field full" data-transaction-direct-field data-entry-extra data-fast-optional><label for="material-note">备注</label><textarea id="material-note" placeholder="可填写采购单号、项目名称等信息"></textarea></div></div>
-            <output data-first-preview for="material-name material-quantity material-unit" hidden></output>
-            </div>
-            <p class="registration-feedback" role="alert" data-registration-feedback hidden></p>
-            <div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit"><span data-transaction-submit-icon><Check size={15} /></span><span data-transaction-submit-label>保存记录</span></button></div></form></section></div>
-
-    <div class="modal-backdrop" data-modal="scanner">
-      <section class="modal scanner-modal" role="dialog" aria-modal="true" aria-labelledby="scanner-title">
-        <div class="modal-header">
-          <div>
-            <h2 id="scanner-title"><span data-standalone-only>扫描耗材二维码</span><span data-team-only>扫码</span></h2>
-            <p>识别后核对信息，再确认登记。</p>
-          </div>
-          <button class="icon-button" type="button" data-close-scanner title="关闭"><X size={18} /></button>
-        </div>
-        <div class="modal-body">
-          <div class="team-qr-instructions" data-team-only>
-            <QrCode size={20} aria-hidden="true" />
-            <div><strong>也可用微信扫打印标签</strong><p>普通耗材码可登记入库或领用。盒码或单件码可查看库存明细。</p></div>
-          </div>
-          <div class="segmented" role="group" aria-label="扫码登记类型">
-            <button class="segment" type="button" data-scan-transaction-type="in" aria-pressed="false"><ArrowDownToLine size={14} /> 入库</button>
-            <button class="segment active" type="button" data-scan-transaction-type="out" aria-pressed="true"><ArrowUpFromLine size={14} /> 领用 / 使用</button>
-          </div>
-          <form class="field scanner-code-form" data-scanner-code-form>
-            <label for="scanner-code">耗材码或库存单元码</label>
-            <div class="scanner-code-row">
-              <input id="scanner-code" type="text" required maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="scanner-code-hint" />
-              <button class="button primary" type="submit">查找</button>
-            </div>
-            <span class="field-hint" id="scanner-code-hint">用扫码枪扫标签，或粘贴标签链接后按 Enter。</span>
-          </form>
-          <div class="scanner-viewport" data-scanner-viewport>
-            <video data-scanner-video muted playsinline></video>
-            <div class="scanner-placeholder">
-              <ScanLine size={42} aria-hidden="true" />
-              <p>打开摄像头扫描标签，或选择已保存的二维码图片。</p>
-            </div>
-            <span class="scanner-guide" aria-hidden="true"></span>
-          </div>
-          <div class="scanner-guidance">
-            <p class="scanner-status" role="status" data-scanner-status>准备扫描耗材二维码</p>
-            <button class="button tonal" type="button" aria-label="镜像预览" aria-pressed="false" data-scan-mirror hidden>镜像已关</button>
-          </div>
-          <div class="scanner-source-actions">
-            <button class="button primary" type="button" data-start-scanner><Camera size={16} /><span data-start-scanner-label>打开摄像头</span></button>
-            <input id="scanner-image-file" type="file" accept="image/png,image/jpeg,image/webp" data-scanner-image />
-            <label class="button tonal" for="scanner-image-file"><ImageUp size={16} />识别二维码图片</label>
-          </div>
-          <div class="modal-footer"><button class="button" type="button" data-close-scanner>取消</button></div>
-        </div>
-      </section>
-    </div>
+    <RegistrationDialog />
+    <ScannerDialog />
 
     <LabelDialogs />
 

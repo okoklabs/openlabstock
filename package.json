@@ -1,6 +1,6 @@
 {
   "name": "openlabstock",
-  "version": "2026.12.28-r2",
+  "version": "2026.12.28-r3",
   "description": "Self-hosted laboratory consumables inventory, stocktake, and audit system",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -51,6 +51,7 @@
     "check:licenses": "node scripts/check-licenses.mjs",
     "check": "tsc --noEmit --allowJs --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --lib es2023,dom,dom.iterable src/scripts/app.ts && astro check",
     "verify:dev": "node scripts/verify-dev.mjs",
+    "verify:workbench": "node scripts/verify-ui.mjs --workbench",
     "verify:ui": "node scripts/verify-ui.mjs",
     "verify:auto": "node scripts/verify-auto.mjs",
     "verify:status": "node scripts/verification-status.mjs",
