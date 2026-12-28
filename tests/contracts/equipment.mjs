@@ -1,0 +1,45 @@
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+
+export async function checkEquipment(run) {
+  const id = randomUUID();
+  const base = { id, name:'手持测温仪', location:'３０５ · A-2', note:'保护套在抽屉', action:'create' };
+  const post = (input, role = 'member') => run(role, 'POST', input);
+  const get = input => run('member','GET', input);
+  const fail = (call, status) => assert.rejects(call, { statusCode:status });
+  await fail(post({ ...base, photo:'data:image/svg+xml;base64,PGh0bWw+', thumbnail:'x' }),400);
+  await fail(post({ ...base, location:'  ' }),400);
+  await fail(post(base, 'viewer'),403);
+  await post({ ...base, state:'retired', version:90, role:'admin' });
+  await fail(post(base),409);
+  const found = await get({q:'305 a2'});
+  assert.equal(found.items.length,1);
+  assert.equal(found.items[0].state,'active');
+  assert.equal(found.items[0].version,1);
+  const state = { action:'state', id, version:1, state:'paused', reason:'更换电池' };
+  for (const role of ['member','inventory','viewer']) await fail(post({...state,role:'admin'}, role),403);
+  await fail(post({...state,reason:' '},'admin'),400);
+  await post(state, 'admin');
+  const edit = { id, action:'edit', version:2, note:'黑色保护套', state:'active' };
+  await post(edit);
+  const current = (await get({id})).item;
+  assert.equal(current.state,'paused');
+  assert.equal(current.reason,state.reason);
+  assert.deepEqual(current.located,found.items[0].located);
+  await fail(post(edit),409);
+  await post({ action:'move', id, version:3, location:'102' });
+  const moved = (await get({id})).item;
+  assert.equal(moved.state,'paused');
+  assert.equal(moved.home,base.location);
+  assert.equal(moved.location,'102');
+  assert.equal(moved.history[0].from,base.location);
+  await post({...state,version:4,state:'retired',reason:'无法维修'}, 'admin');
+  assert.equal((await get({q:id.slice(0,8)})).items.length,0);
+  assert.equal((await get({q:'黑色',archived:'1'})).items[0].id,id);
+  await fail(post({...edit,version:5}),409);
+  await fail(post({...state,version:5,state:'active'}, 'admin'),400);
+  await post({...state,version:5,reason:'误操作'}, 'admin');
+  await post({...state,version:6,state:'active',reason:''}, 'admin');
+  assert.equal((await get({id})).item.history.length,7);
+  return id;
+}

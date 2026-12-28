@@ -81,6 +81,100 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await demoApp?.stop(); });
 
+test('找设备 · 成员添加照片与备注，更新位置，管理员停用和报废', { tag: ['@flow-equipment', '@workbench'] }, async ({ page, browser }, testInfo) => {
+  const center = await startApp();
+  const admin = await browser.newContext({ viewport: page.viewportSize() });
+  try {
+    const api = center.url + '/api/equipment';
+    const card = page.locator('[data-modal="equipment"]');
+    const list = page.locator('[data-eq-list]');
+    const form = card.locator('button[type=submit]');
+    const act = key => card.locator('[data-eq="' + key + '"]').click();
+    const snap = async name => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (process.env.EQUIPMENT_SCREENSHOTS) await page.screenshot({ animations:'disabled', path: path.join(process.env.EQUIPMENT_SCREENSHOTS, name + page.viewportSize().width + '.png') });
+    };
+    expect((await page.request.get(api)).status()).toBe(401);
+    await page.request.post(center.url + '/api/login', { data: { username: 'student', password: 'demo123' } });
+    await admin.request.post(center.url + '/api/login', { data: { username: 'admin', password: 'admin123' } });
+    await page.goto(center.url);
+    const before = await readBootstrap(page);
+    await page.locator('[data-go-view="equipment"]').click();
+    await page.locator('[data-eq-add]').click();
+    await card.locator('#eq-name').fill('体视显微镜');
+    await card.locator('#eq-location').fill('302 · B 柜');
+    await card.locator('#eq-note').fill('物镜盒在下层');
+    await card.locator('input[type=file]').last().setInputFiles(path.join(rootDir,'public/icons/openlabstock-192-v2.png'));
+    await expect(card.locator('.eq-preview img')).toBeVisible();
+    await snap('add');
+    await form.click();
+    await expect(list.locator('img')).toBeVisible();
+    const result = await (await page.request.get(api + '?q=302b')).json();
+    expect(result.items).toHaveLength(1);
+    const { id, version, located } = result.items[0];
+    expect(result.items[0].photo).toBeUndefined();
+    const item = async () => (await (await page.request.get(api + '?id=' + id)).json()).item;
+    const photo = (await item()).photo;
+    expect(photo.startsWith('data:image/jpeg;base64,')).toBeTruthy();
+    const change = { id, version, action:'state', state:'paused', reason:'送修' };
+    expect((await page.request.post(api, {data:change})).status()).toBe(403);
+    await list.locator('.eq-detail').click();
+    await expect(card.locator('[data-eq="state"]')).toHaveCount(0);
+    await act('edit');
+    await card.locator('#eq-note').fill('配件另放');
+    await form.click();
+    await expect(list).toContainText('配件另放');
+    expect((await item()).located).toEqual(located);
+    expect((await item()).photo).toBe(photo);
+    await list.locator('.eq-move').click();
+    await card.locator('#eq-location').fill('设备室 2 号桌');
+    expect((await admin.request.post(api, {data:{...change,version:2}})).ok()).toBeTruthy();
+    await form.click();
+    await expect(card.locator('.eq-error')).toContainText('重新打开');
+    await act('reload');
+    await expect(card).toContainText('送修');
+    await act('move');
+    await card.locator('#eq-location').fill('设备室 2 号桌');
+    await form.click();
+    await expect(list).toContainText('设备室');
+    await expect(list).toContainText('停用');
+    expect((await item()).version).toBe(4);
+    await page.reload();
+    await page.locator('[data-go-view="equipment"]').click();
+    await page.locator('[data-eq-search]').fill('配件另放');
+    await expect(list.locator('.eq-detail')).toBeVisible();
+    await snap('list');
+    await list.locator('.eq-detail').click();
+    await act('zoom'); await act('back');
+    await act('verify');
+    await expect(card).toBeHidden();
+    expect((await item()).state).toBe('paused');
+    const manager = await admin.newPage();
+    await manager.goto(center.url);
+    await manager.locator('[data-go-view="equipment"]').click();
+    await manager.locator('.eq-detail').click();
+    await expect(manager.locator('[data-eq="state"]')).toBeVisible();
+    if (process.env.EQUIPMENT_SCREENSHOTS) await manager.screenshot({animations:'disabled', path:path.join(process.env.EQUIPMENT_SCREENSHOTS, 'detail'+page.viewportSize().width+'.png')});
+    await manager.locator('[data-eq="state"]').click();
+    await manager.locator('[data-eq="retire"]').click();
+    await manager.locator('#eq-reason').fill('已回收');
+    await manager.locator('[data-eq-footer] button[type=submit]').click();
+    await expect(manager.locator('.eq-detail')).toHaveCount(0);
+    await page.locator('[data-eq-archive]').click();
+    await expect(list).toContainText('已报废');
+    await expect(list.locator('.eq-move')).toHaveCount(0);
+    await list.locator('.eq-detail').click();
+    await expect(card).toContainText('已回收');
+    await expect(card.locator('[data-eq="edit"]')).toHaveCount(0);
+    const final = await item();
+    expect(final.history).toHaveLength(6);
+    expect(final.photo).toBe(photo);
+    const after = await readBootstrap(page);
+    expect(after.materials).toEqual(before.materials);
+    expect(after.transactions).toEqual(before.transactions);
+  } finally { await admin.close(); await center.stop(); }
+});
+
 test('工作台常用操作、独立个人码与手机底栏', { tag: ['@flow-login', '@workbench'] }, async ({ page }, testInfo) => {
   await page.request.post(baseUrl + '/api/login', { data: { username: 'admin', password: 'admin123' } });
   await page.goto(baseUrl);
@@ -149,6 +243,12 @@ test('配对工作台联网登录后可从个人码和我的账号短时查看�
     await page.context().clearCookies();
     await local('login', { username: 'student', password: 'demo123' });
     await page.reload();
+    const id = '9c10ad1c-b4f1-4aec-955f-0ff04c4e1fe0';
+    const fromTerminal = await local('warehouse/member-management', { resource:'equipment', method:'POST',
+      payload: { id, action:'create', name:'台秤', location:'靠窗' } });
+    expect(fromTerminal.id).toBe(id);
+    const synced = await remote.request.get(center.url + '/api/equipment?id=' + id);
+    expect((await synced.json()).item.location).toBe('靠窗');
     const canvas = page.locator('[data-terminal-code-dialog] canvas');
     await page.locator('.topbar [data-terminal-code]').click();
     await expect(canvas).toBeVisible();
@@ -296,6 +396,16 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
 
     await selectSettingsCategory(await openSystemSettings(page, testInfo), 'data');
     await expect(page.getByLabel('OpenLabStock 备份文件')).toBeHidden();
+    const photo = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 32;
+      canvas.getContext('2d').fillRect(0, 0, 16, 16);
+      return canvas.toDataURL('image/jpeg');
+    });
+    const gear = '59a46c98-9f2c-403e-86e5-73ab535e43c1';
+    expect((await post(source.url, '/api/equipment', { action:'create', id:gear, name:'测温仪',
+      location:'A 柜', note:'蓝色', photo, thumbnail:photo })).ok()).toBeTruthy();
+    expect((await post(source.url, '/api/equipment', { action:'move', id:gear, version:1, location:'B 柜' })).ok()).toBeTruthy();
     const downloaded = page.waitForEvent('download');
     await page.getByRole('button', { name: '下载完整备份' }).click();
     const backup = await downloaded;
@@ -408,6 +518,9 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await page.locator('[data-login-form] button[type="submit"]').click();
     await expect(page.locator('body')).toHaveClass(/auth-ready/);
     expect(await snapshot()).not.toBe(previousDigest);
+    const restoredGear = await (await page.request.get(target.url + '/api/equipment?id=' + gear)).json();
+    expect(restoredGear.item).toMatchObject({ name:'测温仪', location:'B 柜', note:'蓝色', photo, thumbnail:photo });
+    expect(restoredGear.item.history.map(h => h.location)).toEqual(['B 柜', 'A 柜']);
     const targetData = await readBootstrap(page);
     expect(targetData.transactionTotal).toBe(sourceData.transactionTotal);
     expect(targetData.startupPage).toBe('workbench');

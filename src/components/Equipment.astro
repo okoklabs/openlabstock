@@ -1,0 +1,39 @@
+---
+import { Camera, Microscope, Thermometer, Ruler, Scale, Box, MapPin, Pencil, Plus, Search, RefreshCw, Check, ChevronRight, Image as ImageIcon, Wrench, ArrowLeft, Trash2, RotateCcw, CirclePause, CircleCheck, Archive } from 'lucide-react';
+import WorkbenchDialog from './WorkbenchDialog.astro';
+import '../styles/equipment.css';
+interface Props { dialog?: boolean }
+const { dialog = false } = Astro.props;
+---
+{!dialog && <section class="view equipment" data-view="equipment">
+  <div class="page-heading">
+    <h1>找设备</h1>
+    <button class="button primary" type="button" data-eq-add hidden><Plus size={17} />添加设备</button>
+  </div>
+  <div class="eq-tools">
+    <div class="search"><Search size={17} /><input type="search" data-eq-search maxlength="120" aria-label="查找设备" placeholder="搜名称、编号、位置或备注" enterkeyhint="search" autocomplete="off"/></div>
+    <button class="icon-button" type="button" title="刷新设备" aria-label="刷新设备" data-eq-refresh><RefreshCw size={17}/></button>
+    <button class="button" type="button" data-eq-archive aria-pressed="false"><Archive size={16}/>已报废</button>
+  </div>
+  <div data-eq-list></div>
+  <div class="eq-message" data-eq-message role="status"></div>
+  <button type="button" class="button" data-eq-more hidden>加载更多</button>
+  <template data-eq-icons>
+    <span data-glyph="box"><Box /></span><span data-glyph="camera"><Camera /></span>
+    <span data-glyph="microscope"><Microscope /></span><span data-glyph="thermometer"><Thermometer /></span>
+    <span data-glyph="ruler"><Ruler /></span><span data-glyph="scale"><Scale /></span>
+    <span data-glyph="pin"><MapPin /></span><span data-glyph="edit"><Pencil /></span>
+    <span data-glyph="check"><Check /></span><span data-glyph="next"><ChevronRight /></span>
+    <span data-glyph="image"><ImageIcon /></span><span data-glyph="tool"><Wrench /></span>
+    <span data-glyph="back"><ArrowLeft /></span><span data-glyph="delete"><Trash2 /></span>
+    <span data-glyph="undo"><RotateCcw /></span><span data-glyph="pause"><CirclePause /></span>
+    <span data-glyph="active"><CircleCheck /></span><span data-glyph="archive"><Archive /></span>
+  </template>
+</section>}
+{dialog && <WorkbenchDialog name="equipment" title="设备详情" class="eq-dialog">
+  <form slot="layout" class="dialog-form" data-eq-form>
+    <div class="modal-body" data-eq-body></div>
+    <div class="eq-error" role="alert" hidden></div>
+    <div class="modal-footer" data-eq-footer></div>
+  </form>
+</WorkbenchDialog>}

@@ -6,12 +6,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { warehouseCatalog, warehouseMembers } from './src/storage/warehouse-catalog.mjs';
 import { migrateWarehouseBalances, validateWarehouseBackup, warehouseBalanceWriter, warehouseDeviceReader } from './src/storage/warehouse-balances.mjs';
 import { checkMaterialLabels, readMaterialLabels } from './src/storage/material-labels.mjs';
+import { equipmentReader, saveEquipment } from './src/storage/sqlite-equipment.mjs';
 import { createSchema, migrateSchema } from './src/storage/sqlite-schema.mjs';
 import { warehouseSyncReader, warehouseSyncWriter } from './src/storage/warehouse-sync.mjs';
 
 const DATABASE_FILE = 'labstock.sqlite';
 const LEGACY_FILE = 'store.json';
-export const CURRENT_SCHEMA_VERSION = 21;
+export const CURRENT_SCHEMA_VERSION = 22;
 const REQUIRED_TABLES = ['metadata', 'settings', 'groups', 'users', 'materials', 'transactions', 'sessions'];
 const ENHANCED_INVENTORY_TABLES = ['inventory_statuses', 'inventory_units', 'inventory_unit_balances', 'inventory_events'];
 
@@ -53,6 +54,13 @@ export function validateBackupDatabase(databasePath, { clearSessions = false, al
     const schemaVersion = Number(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value);
     if (!Number.isInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > CURRENT_SCHEMA_VERSION) {
       throw new Error(`数据库结构版本不受支持：${Number.isFinite(schemaVersion) ? schemaVersion : '未知'}`);
+    }
+    if (schemaVersion >= 22) {
+      if (!tables.has('equipment') || !tables.has('equipment_events')) throw new Error('数据库缺少设备档案或记录');
+      if (database.prepare(`SELECT 1 FROM equipment e WHERE json_extract(summary,'$.id') IS NOT e.id
+        OR json_extract(summary,'$.version') IS NOT e.version OR (photo IS NULL) != (json_extract(summary,'$.thumbnail') IS NULL)
+        OR NOT EXISTS(SELECT 1 FROM equipment_events h WHERE h.equipment_id=e.id AND h.version=e.version) LIMIT 1`).get())
+        throw new Error('设备信息与记录不一致');
     }
     if (schemaVersion >= 5 && (!tables.has('tags') || !tables.has('user_tags'))) {
       throw new Error('数据库缺少成员标签数据表');
@@ -1456,6 +1464,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
     let transactionSnapshot = null;
 
     const readView = {
+      equipment: equipmentReader(readDatabase),
       ...warehouseDeviceReader(readDatabase),
       warehouseSync: {
         ...warehouseSyncReader(readDatabase),
@@ -1511,6 +1520,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
     };
 
     const writeView = {
+      equipment: equipmentReader(writeDatabase),
       ...warehouseBalanceWriter(writeDatabase, () => {
         if (!writeTransactionActive) throw new Error('Warehouse registration requires an active write transaction');
       }, id => rowToMaterial(writeDatabase, id), command => {
@@ -1546,6 +1556,10 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       readStocktake: (stocktakeId) => readStocktake(writeDatabase, stocktakeId),
       writeStore: (command) => {
         if (!command || typeof command !== 'object') throw new Error('Invalid write command');
+        if (command.operation === 'equipment') {
+          if (!writeTransactionActive) throw new Error('Equipment requires an active write transaction');
+          return saveEquipment(writeDatabase, command.payload);
+        }
         if (command.operation === 'syncStore') {
           if (!transactionSnapshot) throw new Error('Store was not read inside the current transaction');
           if (!command.store || typeof command.store !== 'object') throw new Error('Invalid Store sync command');
