@@ -319,6 +319,9 @@
   background: #edf2d7;
 }
 
+/* The mobile scanner header already explains both label types. */
+.scanner-modal:not([data-keyboard-first]) .team-qr-instructions { display: none; }
+
 .team-qr-instructions svg { flex: 0 0 auto; }
 .team-qr-instructions strong { font-size: 14px; }
 

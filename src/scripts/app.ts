@@ -324,7 +324,10 @@ $$('[data-terminal-code]').forEach(button => button.addEventListener('click', ()
 
 const closeModals = () => {
   terminalCode.close();
-  if (transactionModal?.matches('.open.prefilled') && !pendingStockRequest?.uncertain
+  const openEntry = transactionModal?.classList.contains('open');
+  const suggestionOnly = openEntry && entryQuantity.dataset.suggested && $('#material-date')?.dataset.suggestedTime
+    && !$<HTMLInputElement>('#material-person')?.value && !$<HTMLTextAreaElement>('#material-note')?.value;
+  if (openEntry && (transactionModal?.classList.contains('prefilled') || suggestionOnly) && !pendingStockRequest?.uncertain
       && !transactionForm?.querySelector('button[type=submit]:disabled')) {
     transactionForm?.reset();
     updateMaterialSelection();
@@ -1602,7 +1605,6 @@ function updateMaterialSelection() {
   const newFields = $<HTMLElement>('[data-new-material-fields]');
   const type = currentTransactionType();
   const unavailableMaterial = materialName ? state?.materials.find((candidate) => !candidate.active && candidate.name.trim().toLowerCase() === materialName.toLowerCase()) : undefined;
-  updateEntryChoices();
   const hasMatchingMaterial = Boolean(materialName && !material && state?.materials.some((candidate) => candidate.name.toLowerCase().includes(materialName.toLowerCase())));
   const canCreateMaterial = canCreateInventoryMaterial(state?.user);
   const isNewInbound = Boolean(canCreateMaterial && materialName && !material && !unavailableMaterial && !hasMatchingMaterial && type === 'in');
@@ -1685,6 +1687,15 @@ function setScanTransactionType(type: 'in' | 'out') {
   });
 }
 
+// Match compact navigation even when an embedded browser reports a mouse. Include landscape phones.
+const scannerPhone = window.matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 500px)');
+const scannerCodeForm = $<HTMLFormElement>('[data-scanner-code-form]')!;
+function syncScannerInputMode() {
+  scannerCodeForm.hidden = scannerPhone.matches;
+  $('.scanner-modal', scannerModal ?? document)?.toggleAttribute('data-keyboard-first', !scannerPhone.matches);
+}
+scannerPhone.addEventListener('change', syncScannerInputMode);
+
 const scannerPreview = cameraPreview($<HTMLVideoElement>('[data-scanner-video]')!, $<HTMLButtonElement>('[data-scan-mirror]')!,
   () => Boolean(state?.pairedTerminal));
 
@@ -1709,7 +1720,7 @@ function stopScanner() {
 function closeScanner(restoreTransaction = scannerReturnToTransaction) {
   stopScanner();
   scannerModal?.classList.remove('open');
-  $<HTMLFormElement>('[data-scanner-code-form]')?.reset();
+  scannerCodeForm.reset();
   const imageInput = $<HTMLInputElement>('[data-scanner-image]');
   if (imageInput) imageInput.value = '';
   if (restoreTransaction) transactionModal?.classList.add('open');
@@ -1879,20 +1890,19 @@ function openScanner(returnToTransaction = false) {
   } else {
     setScanTransactionType('out');
   }
-  const scannerSubtitle = $('#scanner-title')?.nextElementSibling;
+  const scannerSubtitle = $('[data-scanner-subtitle]');
   if (scannerSubtitle) scannerSubtitle.textContent = state.user.role === 'viewer'
     ? '识别后查看耗材信息或库存明细'
     : isTeamWorkspace ? '扫耗材码登记入库或领用，扫盒码或单件码查看明细。' : '识别后核对信息，再确认登记。';
-  const keyboardFirst = !mobileDrawerMedia.matches;
-  $('.scanner-modal', scannerModal ?? document)?.toggleAttribute('data-keyboard-first', keyboardFirst);
-  $<HTMLFormElement>('[data-scanner-code-form]')?.reset();
+  syncScannerInputMode();
+  scannerCodeForm.reset();
   setScannerStatus('');
   lockModalPage();
   scannerModal?.classList.add('open');
   document.body.classList.add('modal-open');
   requestAnimationFrame(() => {
     if (!scannerModal?.classList.contains('open')) return;
-    if (keyboardFirst) {
+    if (!scannerPhone.matches) {
       $<HTMLInputElement>('#scanner-code')?.focus({ preventScroll: true });
       return;
     }
@@ -1902,7 +1912,7 @@ function openScanner(returnToTransaction = false) {
       dialog.focus({ preventScroll: true });
     }
   });
-  if (!isTeamWorkspace && !keyboardFirst) void startCameraScanner();
+  if (!isTeamWorkspace && scannerPhone.matches) void startCameraScanner();
 }
 
 async function decodeScannerImage(file: File) {
@@ -2822,30 +2832,10 @@ $('[data-correct-last]')?.addEventListener('click', () => {
   if (lastSaved && lastSaved.userId === state?.user.id) openTransactionCorrection(lastSaved);
 });
 
-const entryChoices = $('[data-entry-choices]')!;
-function updateEntryChoices() {
-  $('[data-entry-recent]')!.hidden = !entryChoices.childElementCount || currentTransactionType() !== 'out'
-    || Boolean(entryName.value || entryQuantity.value || pendingStockRequest);
-}
-entryChoices.addEventListener('click', event => {
-  const id = (event.target as Element).closest<HTMLButtonElement>('[data-entry-item]')?.dataset.entryItem;
-  const item = state?.materials.find(material => material.id === id);
-  if (!item?.active || state?.user.role === 'viewer' || pendingRegistration()) return;
-  closeM3Menus();
-  if (!$<HTMLTextAreaElement>('#material-note')?.value && !$<HTMLInputElement>('#material-person')?.value) {
-    transactionModal?.classList.add('prefilled');
-  }
-  entryName.value = item.name;
-  updateMaterialSelection();
-  if (!mobileDrawerMedia.matches && !entryQuantity.disabled) entryQuantity.select();
-});
-
 function renderRecentChoices(current: Bootstrap) {
   const recent = $('[data-daily-recent]')!;
   const choices = $('[data-recent-choices]')!;
   choices.replaceChildren();
-  entryChoices.replaceChildren();
-  $('[data-entry-recent]')!.hidden = true;
   recent.hidden = true;
   if (current.user.role === 'viewer') return;
   const byId = new Map(current.materials.map(item => [item.id, item]));
@@ -2861,14 +2851,9 @@ function renderRecentChoices(current: Bootstrap) {
       : `${item.name} · ${current.pairedTerminal ? '本机记录' : '可用'} ${formatNumber(item.availableQuantity)} ${item.unit}，确认后才扣库存`;
     button.textContent = item.name;
     choices.append(button);
-    const prefill = button.cloneNode(true) as HTMLButtonElement;
-    delete prefill.dataset.recentItem;
-    prefill.dataset.entryItem = id;
-    entryChoices.append(prefill);
     if (choices.childElementCount === 3) break;
   }
   recent.hidden = !choices.childElementCount;
-  updateEntryChoices();
 }
 $('[data-recent-choices]')?.addEventListener('click', event => {
   const id = (event.target as Element).closest<HTMLButtonElement>('[data-recent-item]')?.dataset.recentItem;
@@ -2921,7 +2906,6 @@ function updateQuantityPreview(item?: Material) {
 }
 $('#registration-warehouse')?.addEventListener('change', () => suggestRegistrationAmount(materialFromInput()));
 $('#material-quantity')?.addEventListener('input', () => {
-  updateEntryChoices();
   delete entryQuantity.dataset.suggested;
   updateQuantityPreview(materialFromInput());
 });
@@ -3805,8 +3789,9 @@ $$<HTMLButtonElement>('[data-open-scanner]').forEach((button) => button.addEvent
 $<HTMLButtonElement>('[data-open-scanner-from-transaction]')?.addEventListener('click', () => openScanner(true));
 $$<HTMLButtonElement>('[data-scan-transaction-type]').forEach((button) => button.addEventListener('click', () => setScanTransactionType(button.dataset.scanTransactionType === 'in' ? 'in' : 'out')));
 $<HTMLButtonElement>('[data-start-scanner]')?.addEventListener('click', () => void startCameraScanner());
-$<HTMLFormElement>('[data-scanner-code-form]')?.addEventListener('submit', (event) => {
+scannerCodeForm.addEventListener('submit', (event) => {
   event.preventDefault();
+  if (scannerCodeForm.hidden) return;
   if (!scannerModal?.classList.contains('open')) return;
   const field = $<HTMLInputElement>('#scanner-code');
   if (!field?.value.trim()) return;

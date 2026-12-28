@@ -10,4 +10,7 @@ for (const [label, script] of [
 ]) {
   runPackageScript({ rootDir, label, script });
 }
-console.log('\nUI verification passed. Use verify:quick for behavior changes and verify for high-risk or release changes.');
+if (process.argv.includes('--workbench')) {
+  runPackageScript({ rootDir, label: 'workbench', script: 'test:e2e', args: ['--grep', '@workbench', '--workers=3'] });
+}
+console.log('UI checks passed. Full release verification remains separate.');

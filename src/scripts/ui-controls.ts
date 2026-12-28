@@ -222,8 +222,9 @@ function renderM3Autocomplete(input: HTMLInputElement, open = true) {
         item.click();
       } else if (event.key === 'Escape') {
         event.preventDefault();
-        closeM3Menus();
+        event.stopPropagation();
         input.focus();
+        closeM3Menus();
       }
     });
     menu.append(item);
@@ -262,8 +263,9 @@ export function enhanceM3Autocomplete(input: HTMLInputElement) {
       event.preventDefault();
       renderM3Autocomplete(input);
       requestAnimationFrame(() => $<HTMLButtonElement>('.m3-autocomplete-option', menu)?.focus());
-    } else if (event.key === 'Escape') {
+    } else if (event.key === 'Escape' && root.classList.contains('open')) {
       event.preventDefault();
+      event.stopPropagation();
       closeM3Menus();
     }
   });

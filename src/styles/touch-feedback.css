@@ -1,0 +1,10 @@
+/* New controls inherit touch feedback, independently of the optional ripple. */
+:where(button, a[href], summary, label[for], [role="button"]) {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (pointer: coarse) {
+  :where(button:enabled, a[href], summary, label[for], [role="button"]):active {
+    opacity: .82;
+  }
+}

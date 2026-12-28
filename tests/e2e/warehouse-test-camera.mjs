@@ -1,5 +1,16 @@
 import QRCode from 'qrcode';
 
+export async function scanTestLabel(page, value, phone) {
+  if (phone) {
+    const buffer = await QRCode.toBuffer(value, { width: 400, margin: 4 });
+    await page.locator('[data-scanner-image]').setInputFiles({ name: 'item.png', mimeType: 'image/png', buffer });
+    return;
+  }
+  const code = page.locator('#scanner-code');
+  await code.fill(value);
+  await code.press('Enter');
+}
+
 export async function installTestCamera(page) {
   // Real decoder and browser video pipeline, with a canvas standing in for the physical camera.
   await page.addInitScript(() => {
