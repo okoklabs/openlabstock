@@ -271,7 +271,10 @@ export function createSchema(database) {
   `);
 }
 
+import { migrateEquipment } from './sqlite-equipment.mjs';
+
 export function migrateSchema(database, schemaVersion) {
+  migrateEquipment(database);
   migrateWarehouseSync(database);
   const badgeColumns = database.prepare('PRAGMA table_info(warehouse_badges)').all();
   if (!badgeColumns.some(({ name }) => name === 'nonce')) {

@@ -54,6 +54,7 @@ import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
 import { createWarehouseRegistration } from './src/server/warehouse-registration.mjs';
 import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import { memberBadgePath, ownMemberBadge } from './src/server/member-badge.mjs';
+import { equipmentPath, equipmentRequest } from './src/server/equipment.mjs';
 import { terminalMembersPath, managementPurpose, publicProfiles, memberCommand, requireMemberAdmin } from './src/server/terminal-directory.mjs';
 import { badgePurpose, terminalBadgePath, issueBadgeTicket, lookupBadgeTicket, requireBadgeOwner,
   rememberBadgeTicket, forgetBadgeTicket, fetchTerminalBadge, fetchTerminalMembers } from './src/server/terminal-badge.mjs';
@@ -1811,6 +1812,7 @@ async function handleWarehouseSettings(request, response) {
       ...(mergePilot() ? { mergePilot: true, ...(mode === 'terminal'
         ? { pendingMerge: view.warehouseSync.pendingMerge()?.digest ?? null,
           proposal: !config && !view.warehouseSync.pendingMerge() ? mergeTransport.proposal(sessionToken) : null } : {}) } : {}),
+      ...(mode === 'terminal' && !config && view.equipment.list('', false, 0).length ? { localEquipment: true } : {}),
       canInitialize: mode === 'terminal' && !config && !workspaceState?.next
         && !(workspaceSlot === 'local' && workspaceState?.hasSecondary) && view.warehouseSync.canInitialize(),
       origin: config?.destination ? new URL(config.destination).origin : null,
@@ -2104,7 +2106,17 @@ async function handleMemberCommand(request, response, url, store, user, memberAc
   return sendJson(response, 405, { error: '请求方式不支持。' });
 }
 
+function sqliteEquipment(view, actor, method, input) {
+  return equipmentRequest({ ...view.equipment, save: payload => view.writeStore({ operation: 'equipment', payload }) },
+    actor, method, input);
+}
+
 async function pairedMemberCommand(write, request, grant, input) {
+  if (input?.resource === 'equipment') {
+    const actor = write.readActiveUser(grant.memberId);
+    requireBadgeOwner(grant, actor);
+    return sqliteEquipment(write, actor, input.method, input.payload);
+  }
   const store = write.readCurrentInventoryStore();
   const user = store.users.find(row => row.id === grant.memberId && row.active);
   requireMemberAdmin(user);
@@ -2283,6 +2295,13 @@ async function handleApi(request, response, url) {
 
   const session = getSession(request);
   if (!session) return sendJson(response, 401, { error: '请先登录' });
+
+  if (url.pathname === equipmentPath) {
+    const view = requestStorage.getStore() ?? storage.readView;
+    if (warehouseSyncConfig?.mode === 'terminal') return sendJson(response, 403, { error: '请使用已联网的实验室工作台。' });
+    const input = request.method === 'GET' ? Object.fromEntries(url.searchParams) : await readJsonBody(request);
+    return sendJson(response, 200, await sqliteEquipment(view, view.readActiveUser(session.userId), request.method, input));
+  }
 
   if (url.pathname === '/api/admin/database-restore/authorize' && request.method === 'POST') {
     const user = requestStorage.getStore().readActiveUser(session.userId);
@@ -3424,6 +3443,7 @@ function sharedHostApiPath(pathname) {
   if (['/api/health', '/api/public-settings'].includes(value)) return null;
   if (value === '/api/admin/maintenance-status') return '/api/shared/admin/maintenance-status';
   if (value === warehouseSyncSettingsPath) return '/api/shared/warehouse-sync/settings';
+  if (value === equipmentPath) return '/api/shared/equipment';
   if (value === memberBadgePath) return '/api/shared/member-badge';
   const roots = [
     '/api/bootstrap', '/api/settings', '/api/brand-icon', '/api/materials', '/api/transactions', '/api/import',
@@ -3706,7 +3726,7 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === warehouseSyncSettingsPath) return await handleWarehouseSettings(request, response);
     if (scopedReceiver && url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(request.method)
-        && !(['/api/transactions', '/api/warehouse-transfers'].includes(url.pathname) && request.method === 'POST')
+        && !([equipmentPath, '/api/transactions', '/api/warehouse-transfers'].includes(url.pathname) && request.method === 'POST')
         && !['/api/login', '/api/logout', '/api/password', memberBadgePath, warehouseSyncReceivePath, warehouseSyncResolvePath].includes(url.pathname)) {
       return sendJson(response, 409, { error: '分仓试点请从已绑定的登记机办理出入库，不能直接修改总库存。' });
     }

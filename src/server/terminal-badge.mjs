@@ -62,7 +62,7 @@ export function forgetBadgeTicket(sessionId) {
 }
 
 export async function fetchTerminalMembers(sessionId, actor, config, command) {
-  const expired = () => fail(403, '请联网后重新登录实验室管理员账号。');
+  const expired = () => fail(403, command?.resource === 'equipment' ? '请联网后重新登录实验室账号，再查找设备。' : '请联网后重新登录实验室管理员账号。');
   let grant;
   try { grant = terminal.get(sessionId); } catch { throw expired(); }
   if (!actor || grant.memberId !== actor.id || grant.config !== config || !grant.memberTicket) throw expired();

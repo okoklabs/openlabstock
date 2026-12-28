@@ -3,6 +3,9 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { checkEquipment } from './contracts/equipment.mjs';
+import { equipmentRequest } from '../src/server/equipment.mjs';
 import { openStorage } from '../storage.mjs';
 
 function makeStore() {
@@ -199,4 +202,31 @@ test('failed initialization closes its database before reporting the original er
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test('equipment upgrades v21, keeps its own history and cannot affect quantities', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(),'openlabstock-locator-'));
+  t.after(() => rm(dataDir, { recursive:true, force:true }));
+  const initial = await open(dataDir);
+  initial.close();
+  const db = new DatabaseSync(path.join(dataDir,'labstock.sqlite'));
+  db.exec("DROP TABLE equipment_events; DROP TABLE equipment; UPDATE metadata SET value='21' WHERE key='schema_version'");
+  db.close();
+  const storage = await open(dataDir);
+  try {
+    const run = async (role, method, input) => {
+      storage.beginWrite();
+      const view = storage.writeView;
+      try {
+        const result = await equipmentRequest({ ...view.equipment,
+          save: payload => view.writeStore({ operation:'equipment', payload }) },
+        { role, id:role, name:role }, method,input);
+        storage.commitWrite();
+        return result;
+      } catch (error) { storage.rollbackWrite(); throw error; }
+    };
+    const id = await checkEquipment(run);
+    assert.equal(storage.readView.equipment.get(id).state,'active');
+    assert.deepEqual(storage.readView.readStore().transactions,[]);
+  } finally { storage.close(); }
 });

@@ -27,6 +27,7 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCcwKey,
+  MapPin,
   Search,
   ScanLine,
   Settings,
@@ -40,6 +41,7 @@ import {
 } from 'lucide-react';
 import '../styles/touch-feedback.css';
 import '../styles/daily-stock.css';
+import Equipment from '../components/Equipment.astro';
 import MemberDialogs from '../components/MemberDialogs.astro';
 import MaterialInfoDialog from '../components/MaterialInfoDialog.astro';
 import InventoryDetailDialog from '../components/InventoryDetailDialog.astro';
@@ -1698,6 +1700,7 @@ import '../styles/team-workspace.css';
           <button class="nav-item active" type="button" data-view-target="dashboard"><LayoutDashboard size={17} />总览</button>
           <button class="nav-item" type="button" data-view-target="inventory"><Package size={17} />库存管理<span class="nav-badge" data-low-stock-count>0</span></button>
           <button class="nav-item" type="button" data-view-target="transactions"><ClipboardList size={17} />库存活动</button>
+          <button class="nav-item" type="button" data-view-target="equipment" data-eq-entry><MapPin size={17} />找设备</button>
           <button class="nav-item" type="button" data-view-target="members"><Users size={17} /><span data-members-nav-label>成员管理</span></button>
         </nav>
         <div class="nav-label" style="margin-top:24px">系统</div>
@@ -1716,7 +1719,7 @@ import '../styles/team-workspace.css';
       <div class="main">
         <header class="topbar">
           <button class="icon-button mobile-menu" type="button" title="打开导航" aria-label="打开导航" aria-controls="primary-navigation" aria-expanded="false" data-menu-toggle><Menu size={20} /></button>
-          <div class="search"><Search size={16} /><label class="sr-only" for="global-search">搜索耗材或记录</label><input id="global-search" data-global-search type="search" placeholder="搜耗材或记录" enterkeyhint="search" autocomplete="off" /></div>
+          <div class="search"><Search size={16} /><label class="sr-only" for="global-search">搜索耗材、设备或记录</label><input id="global-search" data-global-search type="search" placeholder="搜耗材、设备或记录" enterkeyhint="search" autocomplete="off" /></div>
           <div class="topbar-spacer"></div>
           <a class="personal-code-link" href="/warehouse/?mine=lab" aria-label="我的个人码" data-open-personal-code hidden><QrCode size={18} aria-hidden="true" />个人码</a>
           <button class="personal-code-link" type="button" data-terminal-code aria-label="我的个人码" hidden><QrCode size={18} aria-hidden="true" />个人码</button>
@@ -1735,7 +1738,7 @@ import '../styles/team-workspace.css';
               <DatabaseBackup size={18} /><span role="status"></span>查看详情<ChevronRight size={16} />
             </button>
             <div class="page-heading dashboard-heading">
-              <div><h1>库存总览</h1><p data-dashboard-greeting>这里是实验室耗材管理系统的实时库存情况。</p></div>
+              <div class="eq-dashboard"><div class="eq-title"><h1>库存总览</h1><button type="button" class="button" data-eq-entry data-go-view="equipment"><MapPin size={16}/>找设备</button></div><p data-dashboard-greeting>这里是实验室耗材管理系统的实时库存情况。</p></div>
               <div class="heading-actions dashboard-heading-actions">
                 <button class="button" type="button" data-open-scanner aria-label="扫码登记" title="扫码登记"><ScanLine size={17} /><span class="scan-button-label">扫码登记</span></button>
                 <button class="button primary" type="button" data-open-modal="out" aria-label="领用 / 使用登记"><RegistrationIcon size={18} aria-hidden="true" /><span><span class="registration-prefix">领用 / 使用</span>登记</span></button>
@@ -1830,6 +1833,7 @@ import '../styles/team-workspace.css';
             <section class="panel records-panel"><div class="records-load-state" data-records-loading hidden><div class="m3-linear-progress" aria-hidden="true"></div><div class="records-load-copy"><span data-records-loading-label>正在加载完整流水</span><button class="button" type="button" data-retry-records hidden>重试</button></div></div><div class="table-scroll"><table class="data-table"><thead><tr><th>时间</th><th>类型</th><th>耗材</th><th>数量</th><th>操作人</th><th title="入库为供应商，领用 / 使用为房间号、领用人或项目">来源 / 去向</th><th>备注</th><th class="record-actions-header">操作</th></tr></thead><tbody data-records-body></tbody></table></div><nav class="record-pagination" data-record-pagination hidden aria-label="库存活动记录分页"><button class="icon-button" type="button" data-record-page-previous title="上一页" aria-label="上一页"><ChevronLeft size={18} /></button><span class="record-pagination-summary"><span data-record-page-range>第 0–0 条，共 0 条</span><strong data-record-page-label>第 1 / 1 页</strong></span><button class="icon-button" type="button" data-record-page-next title="下一页" aria-label="下一页"><ChevronRight size={18} /></button></nav></section>
           </section>
 
+          <Equipment />
           <section class="view" data-view="members">
             <div class="page-heading members-heading">
               <div><h1 data-members-page-title>成员管理</h1><p data-members-page-description>组内成员使用账号登录，无需邮箱，权限按身份分级管理。</p></div>
@@ -1985,6 +1989,7 @@ import '../styles/team-workspace.css';
 
     <div class="modal-backdrop stocktake-subdialog" data-modal="stocktake-cancel"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="stocktake-cancel-title"><div class="modal-header"><div><h2 id="stocktake-cancel-title">取消盘点任务</h2><p>任务及已登记结果会保留在审计记录中</p></div><button class="icon-button" type="button" data-close-stocktake-subdialog title="关闭"><X size={18} /></button></div><div class="modal-body"><form data-stocktake-cancel-form><div class="field"><label for="stocktake-cancel-reason">取消原因</label><textarea id="stocktake-cancel-reason" maxlength="300" placeholder="例如：盘点期间库存发生变化，需要重新建立快照" required></textarea></div><div class="modal-footer"><button class="button" type="button" data-close-stocktake-subdialog>返回</button><button class="button danger-filled" type="submit"><X size={16} />确认取消</button></div></form></div></section></div>
 
+    <Equipment dialog />
     <MemberDialogs />
 
 

@@ -319,15 +319,17 @@ function updateNavSelection(name: string) {
 }
 
 let searchRevision = 0;
-const switchView = (name = 'dashboard') => {
+const switchView = (name = 'dashboard', equipmentQuery = '') => {
   searchRevision++;
   clearDailyReceipt();
+  if (name === 'equipment' && state?.localMaintenance) name = 'dashboard';
   if (name === 'audit' && state?.user.role !== 'admin') name = 'dashboard';
   setInventoryMoreOpen(false);
   closeM3Menus();
   views.forEach((view) => view.classList.toggle('active', view.dataset.view === name));
   updateNavSelection(name);
   window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (name === 'equipment') equipment.enter(equipmentQuery);
   if (name === 'transactions') void loadRecordPage();
   if (name === 'audit') void loadAuditPage();
   if (name === 'members') void refreshMemberAdmin();
@@ -340,6 +342,12 @@ const switchView = (name = 'dashboard') => {
     }
   }
 };
+
+import { setupEquipment } from './equipment';
+const equipment = setupEquipment({
+  api, paired: () => Boolean(state?.pairedTerminal), uuid: createStockRequestId,
+  open: (modal, focus) => openModal(modal, focus), close: () => closeModals(), toast,
+});
 
 const terminalCode = setupTerminalCode((memberId, signal) =>
   api('/api/warehouse/personal-code', { method: 'POST', body: JSON.stringify({ memberId }), signal, cache: 'no-store' }));
@@ -362,6 +370,7 @@ const closeModals = () => {
   if (warehouseSyncModal?.classList.contains('open')) resetWarehouseSync();
   scannedInventoryLink = null;
   const hadOpenModal = Boolean($('.modal-backdrop.open'));
+  equipment.clearDialog();
   stopScanner();
   scannerReturnFocus = null;
   scannerReturnToTransaction = false;
@@ -3526,6 +3535,7 @@ function renderVersion(version: string) {
 
 function renderApp() {
   if (!state) return;
+  $$('[data-eq-entry]').forEach(button => button.hidden = Boolean(state?.localMaintenance));
   const readOnly = state.user.role === 'viewer';
   $$('[data-open-modal="in"], [data-open-modal="out"]').forEach(node => node.classList.toggle('is-hidden', readOnly));
   $('[data-scan-transaction-type]')?.parentElement?.classList.toggle('is-hidden', readOnly);
@@ -3632,6 +3642,7 @@ async function updateLoginStatus() {
 }
 
 function showLogin(message = '', { notice = '', username = '' } = {}) {
+  equipment.reset();
   searchRevision++;
   for (const field of $$<HTMLInputElement>('#global-search, #inventory-search')) field.value = '';
   resetProtection();
@@ -5104,7 +5115,7 @@ function selectSettingsPanel(panel: SettingsPanel) {
   if (activeSettingsPanel === 'groups') selectOrganizationSettingsPanel(organizationSettingsView);
 }
 
-type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean; canMigrate?: boolean;
+type WarehouseSetupStatus = WarehouseSyncProgress & { mode: WarehouseSettingsMode; configured: boolean; canInitialize: boolean; localEquipment?: boolean; canMigrate?: boolean;
   scoped?: boolean; warehouses?: string[];
   allocationRequired?: boolean; materials?: AllocationMaterial[]; warehouseNames?: Record<string, string>;
   devices?: { deviceId: string; warehouseId: string; name: string; disabledAt: string | null }[];
@@ -5559,7 +5570,8 @@ function ensureWarehouseSyncModal() {
         } else {
           explanation.textContent = (config.canInitialize ? '用配对码从服务器获取库存和成员。' :
             '这台电脑已有本机数据。转到空服务器用迁入码，两端是同一份库存用配对码。') +
-            '测试连接不会修改数据。连接后，旧的本机个人码将停用。请成员在实验室网页打开「我的个人码」。';
+            '测试连接不会修改数据。连接后，旧的本机个人码将停用。请成员在实验室网页打开「我的个人码」。' +
+            (config.localEquipment ? '请先下载完整备份。配对后使用服务器的设备档案，本机设备和照片不会自动迁入。' : '');
         }
         code.type = 'password';
         code.readOnly = false;
@@ -6820,6 +6832,11 @@ $<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async f
     console.warn('Inventory unit search failed', failure);
   }
   if (revision !== searchRevision) return;
+  if (!state.localMaintenance && query.length <= 120) {
+    const found = await equipment.match(query).catch(() => false);
+    if (revision !== searchRevision) return;
+    if (found) { this.value = ''; switchView('equipment', query); return; }
+  }
   try {
     const recordMatch = await api<RecordPageResponse>(currentRecordPageUrl({ pageSize: 1, queryOverride: query, typeOverride: 'all', scopeOverride: 'all' }));
     if (revision !== searchRevision) return;
