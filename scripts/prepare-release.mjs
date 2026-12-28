@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { downloadPages } from './download-links.mjs';
 import { runPackageScript } from './package-manager.mjs';
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -20,21 +21,22 @@ function runNode(label, args) {
   if (result.status !== 0) throw new Error(`${label} failed with exit code ${result.status ?? 1}`);
 }
 
-const packagePath = path.join(rootDir, 'package.json');
-const originalPackage = readFileSync(packagePath);
-let versionWasBumped = false;
+const originals = new Map();
 
 try {
   if (nextVersion) {
+    for (const file of ['package.json', ...downloadPages]) {
+      const fullPath = path.join(rootDir, file);
+      originals.set(fullPath, readFileSync(fullPath));
+    }
     runNode('version:next', ['scripts/next-version.mjs']);
-    versionWasBumped = true;
   }
   run('verify:auto', ['run', 'verify:auto', '--', '--full', '--refresh-audit']);
   run('release', ['run', 'release', '--', ...releaseArgs]);
 } catch (error) {
-  if (versionWasBumped) {
-    writeFileSync(packagePath, originalPackage);
-    console.error('发布未完成，已恢复 package.json 的原版本；不会留下半成品升版。');
+  if (originals.size) {
+    for (const [file, content] of originals) writeFileSync(file, content);
+    console.error('发布未完成，已恢复原版本和下载链接。');
   }
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

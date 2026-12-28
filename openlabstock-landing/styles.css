@@ -77,7 +77,9 @@ button { font: inherit; }
 .button-secondary { color: var(--green-dark); background: transparent; }
 .button-secondary:hover { border-color: var(--green); background: var(--surface); }
 .button-secondary span { font-size: 18px; }
-.hero-facts { display: grid; grid-template-columns: repeat(3, max-content); gap: 34px; margin: 46px 0 0; }
+.download-note { margin: 12px 0 0; font-size: 13px; color: var(--muted); line-height: 1.65; }
+.download-note a, .hero-facts a { color: var(--green-dark); text-decoration: underline; text-underline-offset: 3px; }
+.hero-facts { display: grid; grid-template-columns: repeat(3, max-content); gap: 34px; margin: 28px 0 0; }
 .hero-facts div { padding-left: 11px; border-left: 2px solid var(--line); }
 .hero-facts dt { color: var(--muted); font-size: 11px; }
 .hero-facts dd { margin: 4px 0 0; font-size: 13px; font-weight: 730; }

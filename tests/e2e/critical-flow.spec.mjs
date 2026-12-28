@@ -4057,6 +4057,42 @@ test('无服务器的独立账本可分配管理员，普通成员可查公开�
   }
 });
 
+test('独立账本交接须先任命管理员，转移后新旧账号权限立即生效', { tag: '@flow-password' }, async ({ page, request }, testInfo) => {
+  const password = 'handover-owner';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: password });
+  try {
+    const post = (client, path, data) => client.post(app.url + path, { data, headers: { Origin: app.url } });
+    const successor = { username: 'successor', password: 'successor-pass' };
+    expect((await post(page.request, '/api/login', { username: 'warehouse-admin', password })).ok()).toBe(true);
+    expect((await post(page.request, '/api/users', { ...successor, name: '接任人', role: 'member' })).ok()).toBe(true);
+    await page.goto(app.url + '/?view=members');
+    const manage = page.getByRole('button', { name: '管理成员 接任人' });
+    await manage.click();
+    await expect(page.locator('[data-handover-hint]')).toContainText('先将接任人设为系统管理员');
+    await expect(page.locator('[data-owner-transfer-section]')).toBeHidden();
+    const field = page.locator('.field').filter({ has: page.locator('#member-action-role') });
+    await field.locator('.m3-select-trigger').click();
+    await field.locator('.m3-select-option').filter({ hasText: '系统管理员' }).click();
+    await page.locator('[data-save-member-info]').click();
+    await expect(page.locator('[data-toast-message]')).toHaveText('成员信息已保存');
+    expect((await post(request, '/api/login', successor)).ok()).toBe(true);
+    await manage.click();
+    await expect(page.locator('[data-handover-hint]')).toBeHidden();
+    await expect(page.locator('[data-owner-transfer-section]')).toContainText('请先备份账本');
+    await page.locator('#owner-transfer-password').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('handover.png') });
+    await page.locator('#owner-transfer-password').fill(password);
+    await page.locator('[data-owner-transfer-form] button[type=submit]').click();
+    await page.getByRole('button', { name: '确认转移', exact: true }).click();
+    await expect(page.locator('[data-toast-message]')).toContainText('系统所有权已转移');
+    expect((await readBootstrap(page)).user).toMatchObject({ role: 'admin', isOwner: false });
+    expect((await (await request.get(app.url + '/api/bootstrap')).json()).user).toMatchObject({ username: successor.username, isOwner: true });
+    await expect(page.locator('[data-directory-description]')).not.toContainText('转移所有权');
+  } finally {
+    await app.stop();
+  }
+});
+
 test('独立账本离线修改与重置密码，确认一致才会提交，成员按角色登录', { tag: '@flow-password' }, async ({ page }, testInfo) => {
   const initial = 'standalone-owner';
   const updated = 'standalone-updated';

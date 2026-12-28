@@ -354,6 +354,9 @@ import '../styles/team-workspace.css';
       .member-action-summary strong { display: block; font-size: 14px; }
       .member-action-summary small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
       .member-action-section { display: grid; gap: 11px; padding: 15px 0; border-top: 1px solid var(--line); }
+      .member-action-section :is([data-reset-member-password], [data-owner-transfer-form]) { display: grid; gap: 12px; }
+      .member-status-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+      .member-status-actions .button { width: 100%; }
       .member-action-section:first-of-type { padding-top: 0; border-top: 0; }
       .member-action-section h3 { margin: 0; font-size: 12px; }
       .member-action-section > p { margin: -5px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
@@ -499,8 +502,7 @@ import '../styles/team-workspace.css';
       [data-transaction-form] > .registration-feedback {
         margin: 4px 16px; max-height: 18dvh; overflow-y: auto;
       }
-      [data-transaction-form]:has([data-out-tools][hidden]) [data-fast-more] { display: none; }
-      [data-modal="transaction"]:not(.daily-expanded) [data-transaction-form]:has([data-out-tools]:not([hidden])) [data-fast-optional] { display: none; }
+      [data-modal="transaction"]:not(.first-entry):not(.daily-expanded) [data-fast-optional] { display: none; }
       [data-modal="transaction"] > .modal .form-grid > .field { min-width: 0; align-content: start; align-self: start; }
       [data-modal="transaction"] > .modal input[type="datetime-local"] { height: 48px; }
       .first-entry .segmented, .first-entry [data-open-scanner-from-transaction],

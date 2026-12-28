@@ -1645,11 +1645,9 @@ function updateMaterialSelection() {
       control.disabled = routesToInventoryDetail;
     });
   });
-  const submitLabel = $('[data-transaction-submit-label]');
-  if (submitLabel) {
-    const detailLabel = isTeamWorkspace ? '查看库存明细' : '选择库存明细';
-    submitLabel.textContent = routesToInventoryDetail ? detailLabel : '保存记录';
-  }
+  $('[data-fast-more]')!.hidden = routesToInventoryDetail || !firstTools.hidden;
+  $('[data-transaction-submit-label]')!.textContent = routesToInventoryDetail
+    ? (isTeamWorkspace ? '查看库存明细' : '选择库存明细') : '保存记录';
   const submitIcon = $('[data-transaction-submit-icon]');
   const submitIconTemplate = document.querySelector(routesToInventoryDetail ? '[data-transaction-next-icon-template]' : '[data-transaction-save-icon-template]');
   if (submitIcon && submitIconTemplate) submitIcon.innerHTML = submitIconTemplate.innerHTML;
@@ -2925,6 +2923,10 @@ function updateQuantityPreview(item?: Material) {
   const amount = entryQuantity.valueAsNumber;
   const balance = $('[data-out-balance]', tools)!;
   const left = amount > 0 ? addQuantity(stock, inbound ? amount : -amount) : null;
+  const action = inbound ? '确认入库' : '确认领用';
+  const label = action + ' ' + formatNumber(amount) + ' ' + item.unit;
+  $('[data-transaction-submit-label]')!.textContent = pendingStockRequest?.uncertain
+    ? '保存记录' : left !== null && left >= 0 && label.length <= 16 ? label : action;
   const scope = state?.pairedTerminal ? '按本机记录，' : state?.warehouseSelection ? '所选仓库' : '';
   balance.classList.toggle('insufficient', left !== null && left < 0);
   balance.textContent = left === null ? (amount > 0 ? '请核对数量精度' : `单位：${item.unit}`)
@@ -2964,17 +2966,17 @@ function renderFirstLedger(current: Bootstrap) {
   guide.hidden = !owner || !empty || dismissedLedgerOwner === current.user.id;
   if (guide.hidden) return;
   const connected = current.firstLedger === 'connected';
-  guide.classList.toggle('local-ledger', current.firstLedger === 'local' && !shared);
+  guide.classList.toggle('new-ledger', !connected);
   $('[data-first-local]', guide)!.hidden = shared;
   $('[data-first-shared]', guide)!.hidden = !shared;
   $('[data-first-pair]', guide)!.hidden = shared;
   $('[data-first-inbound]', guide)!.hidden = connected;
-  $('[data-first-import]', guide)!.hidden = connected || isTeamWorkspace;
+  $('[data-first-import]', guide)!.hidden = connected || !canEditCatalog(current);
   $('[data-first-restore]', guide)!.hidden = connected || isTeamWorkspace || !workspaceProfile?.backupRestore;
   $('[data-ledger-intro]', guide)!.textContent = shared
-    ? '团队库存还是空的。先录入一种耗材，再添加成员、打印标签。'
+    ? '先登记一种耗材，或导入已有表格。保存后就能添加成员、打印标签。'
     : connected ? '原有数据已保留在本机。请先连接服务器，再开始登记。'
-      : '第一次使用，先登记手边的一种耗材。已有库存数据？请先导入、连接服务器或恢复备份。';
+      : '新账本从一件耗材开始。换电脑请先恢复备份，已有团队请先连接服务器。';
 }
 $('[data-first-done]')?.addEventListener('click', () => {
   firstInboundOwner = '';
@@ -3221,7 +3223,11 @@ function renderDirectory() {
   if (description) description.textContent = state.pairedTerminal
     ? state.memberMessage || (state.labDirectory ? '显示上次同步的实验室资料。' : '正在等待实验室同步成员资料。')
     : isAdminDirectory
-      ? '公开备注、账号状态与管理操作集中在同一份目录中。'
+      ? state.user.isOwner && !isTeamWorkspace
+        ? '交接时，点接任人的「管理成员」，先设为系统管理员，再转移所有权。'
+        : isTeamWorkspace && state.user.isOwner
+          ? '离组可停用账号。交接日常管理可添加系统管理员，团队所有权由平台管理。'
+          : '成员离组时可停用账号，保留历史记录。'
       : '所有启用中的成员都可以查看负责范围和联系方式。';
   const count = $('[data-directory-count]');
   if (count) {
@@ -3352,7 +3358,12 @@ function openMemberAction(memberId: string) {
       });
   }
   const transferSection = $<HTMLElement>('[data-owner-transfer-section]');
-  if (transferSection) transferSection.hidden = Boolean(state.pairedTerminal) || isTeamWorkspace || !state.user.isOwner || member.role !== 'admin' || member.isOwner;
+  const canTransfer = !state.pairedTerminal && !isTeamWorkspace && state.user.isOwner && !member.isOwner;
+  if (transferSection) transferSection.hidden = !canTransfer || member.role !== 'admin' || !member.active;
+  const handover = $('[data-handover-hint]')!;
+  handover.hidden = !canTransfer || (member.active && member.role === 'admin');
+  handover.textContent = !member.active ? '如需交接，请先启用接任人的账号。'
+    : '需要交接系统所有权？先将接任人设为系统管理员，保存后再打开这里。';
   $<HTMLFormElement>('[data-owner-transfer-form]')?.reset();
   $<HTMLFormElement>('[data-reset-member-password]')?.reset();
   openModal(memberActionModal);
@@ -4248,9 +4259,11 @@ for (const button of $$<HTMLButtonElement>('[data-pick-unit]', firstTools)) {
 }
 
 function setTransactionType(type: 'in' | 'out', first = false) {
-  transactionModal?.classList.remove('prefilled', 'daily-expanded');
-  $('[data-fast-more]')!.hidden = first;
-  $('[data-fast-more]')!.setAttribute('aria-expanded', 'false');
+  transactionModal?.classList.remove('prefilled');
+  const date = $<HTMLInputElement>('#material-date')!;
+  const hasDetails = Boolean($<HTMLTextAreaElement>('#material-note')!.value || (date.value && !date.dataset.suggestedTime));
+  transactionModal?.classList.toggle('daily-expanded', hasDetails);
+  $('[data-fast-more]')!.setAttribute('aria-expanded', String(hasDetails));
   const wasFirst = !firstTools.hidden;
   if (wasFirst !== first) {
     // Do not replace a unit or hide optional data already entered in a draft.
@@ -4281,7 +4294,7 @@ function setTransactionType(type: 'in' | 'out', first = false) {
   if (title) title.textContent = type === 'out' ? '领用 / 使用登记' : '登记入库';
   if (subtitle) subtitle.textContent = type === 'out'
     ? '普通耗材登记数量，探针等耗材进入具体盒子或位置'
-    : first ? '填写这台电脑上的第一笔库存，保存后自动创建耗材。' : '登记采购、归还或调拨入库';
+    : first ? '填写名称、数量和单位，保存后自动创建耗材。' : '登记采购、归还或调拨入库';
   if (person) person.textContent = type === 'out' ? '去向（房间号 / 领用人 / 项目）' : '来源（供应商）';
   if (input) input.placeholder = type === 'out' ? '填写房间号、领用人或项目' : '填写供应商名称';
   if (hint) hint.textContent = type === 'out' ? '记录耗材实际流向，房间号、领用人或项目可任选其一填写。' : '记录采购或补货来源，通常填写供应商名称。';
@@ -4296,8 +4309,8 @@ $('[data-fast-more]')?.addEventListener('click', function (event) {
 });
 $$<HTMLButtonElement>('[data-open-modal], [data-first-inbound]').forEach((button) => button.addEventListener('click', () => {
   if (pendingRegistration()) return;
-  const first = button.hasAttribute('data-first-inbound') && state?.firstLedger === 'local'
-    && state.user.isOwner && !isTeamWorkspace && !state.materials.length && state.transactionTotal === 0;
+  const first = button.hasAttribute('data-first-inbound') && Boolean(state?.user.isOwner && canEditCatalog(state)
+    && state.firstLedger !== 'connected' && !state.materials.length && state.transactionTotal === 0);
   setTransactionType(button.dataset.openModal === 'out' ? 'out' : 'in', first);
   suggestTransactionTime();
   openModal(transactionModal);
@@ -4436,6 +4449,7 @@ onFormSubmit(transactionForm, async (form) => {
       const status = (error as { status?: number }).status;
       if (!status || status >= 500 || status === 408) {
         request.uncertain = true;
+        $('[data-transaction-submit-label]')!.textContent = '保存记录';
         registrationFeedback(firstTools.hidden
           ? '保存结果未确认。请勿刷新或修改内容，联网后点「保存记录」重试原单。'
           : '保存结果未确认。请保持程序运行，直接点「保存记录」重试原单，避免重复入库。');
@@ -5703,6 +5717,7 @@ function ensureDatabaseBackupPanel() {
   section.innerHTML = `
     <div class="database-backup-actions">
       <button class="button" type="button" data-download-database><span>下载完整备份</span></button>
+      <p class="field-hint">换电脑或交接前，请把完整备份另存到受保护的其他设备。只复制程序或导出 Excel 无法恢复账本。</p>
       <details class="backup-disclosure" data-copy-panel hidden>
         <summary>备份设置</summary>
         <p class="field-hint">选用加密且限制访问的目录。副本包含账号和库存，不会自动清理。同步文件夹只能验证本地文件。</p>

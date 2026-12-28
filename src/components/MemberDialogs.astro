@@ -114,12 +114,16 @@ import WorkbenchDialog from './WorkbenchDialog.astro';
     </section>
     <section class="member-action-section">
       <h3>账号状态</h3>
-      <button class="button" type="button" data-toggle-member-status><span data-status-icon="disable"><UserX size={16} /></span><span class="is-hidden" data-status-icon="enable"><UserCheck size={16} /></span><span data-toggle-member-status-label>停用账号</span></button>
-      <button class="button danger" type="button" data-delete-member><Trash2 size={16} />删除账号</button>
+      <p>离组建议停用，保留历史记录，之后可以重新启用。</p>
+      <p data-handover-hint hidden></p>
+      <div class="member-status-actions">
+        <button class="button" type="button" data-toggle-member-status><span data-status-icon="disable"><UserX size={16} /></span><span class="is-hidden" data-status-icon="enable"><UserCheck size={16} /></span><span data-toggle-member-status-label>停用账号</span></button>
+        <button class="button danger" type="button" data-delete-member><Trash2 size={16} />删除账号</button>
+      </div>
     </section>
     <section class="member-action-section owner-transfer-section" data-owner-transfer-section hidden>
       <h3>转移系统所有者</h3>
-      <p>转移后你将保留系统管理员身份，但只有新所有者能任命系统管理员或再次转移所有权。</p>
+      <p>请先备份账本，确认接任人能用自己的账号登录。转移后你仍是系统管理员，只有新所有者能任命管理员或再次交接。</p>
       <form data-owner-transfer-form>
         <div class="field">
           <label for="owner-transfer-password">你的当前密码</label>

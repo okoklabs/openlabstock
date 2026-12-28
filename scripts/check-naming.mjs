@@ -1,3 +1,4 @@
+import { verifyDownloads } from './download-links.mjs';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,6 +94,7 @@ export function checkRepositoryNaming(rootDir, { now = new Date() } = {}) {
   let artifacts = null;
   try {
     artifacts = validateApplicationVersion(String(metadata.version ?? ''), now);
+    verifyDownloads(rootDir, metadata.version);
   } catch (error) {
     failures.push(error.message);
   }
