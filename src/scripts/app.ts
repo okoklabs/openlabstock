@@ -362,6 +362,12 @@ const switchView = (name = 'dashboard', equipmentQuery = '') => {
   closeM3Menus();
   views.forEach((view) => view.classList.toggle('active', view.dataset.view === name));
   updateNavSelection(name);
+  // Keep only the view in the URL. Reloading offline must rebuild the
+  // directory from the current user's snapshot, never cached admin markup.
+  const url = new URL(window.location.href);
+  if (name === 'members') url.searchParams.set('view', 'members');
+  else if (url.searchParams.get('view') === 'members') url.searchParams.delete('view');
+  if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (name === 'equipment') equipment.enter(equipmentQuery);
   if (name === 'transactions') void loadRecordPage();
@@ -3708,11 +3714,8 @@ async function loadBootstrap() {
   document.body.classList.add('auth-ready');
   finishWorkspaceLoading();
   const url = new URL(window.location.href);
-  if (url.searchParams.get('view') === 'members') {
-    url.searchParams.delete('view');
-    window.history.replaceState(null, '', url);
-    switchView('members');
-  } else if ($('[data-view="members"].active')) void refreshMemberAdmin();
+  if ($('[data-view="members"].active')) void refreshMemberAdmin();
+  else if (url.searchParams.get('view') === 'members') switchView('members');
   consumeInventoryLink();
   if ($<HTMLElement>('[data-view="transactions"]')?.classList.contains('active')) void loadRecordPage();
   if ($<HTMLElement>('[data-view="audit"]')?.classList.contains('active')) void loadAuditPage();

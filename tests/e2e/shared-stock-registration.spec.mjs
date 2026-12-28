@@ -376,6 +376,7 @@ test('首页不创建隐藏库存、成员卡与审计选项，进入后显示�
   await visit('inventory');
   await expect(rows).toContainText([existingMaterial.name]);
   await visit('members');
+  await expect(page).toHaveURL(/view=members/);
   await expect(people).toHaveCount(120);
   await page.locator('#member-search').fill('staff-119');
   await expect(page.locator('[data-directory-row]:visible')).toContainText(['实验员 119']);
@@ -385,6 +386,7 @@ test('首页不创建隐藏库存、成员卡与审计选项，进入后显示�
   await expect(actors).toHaveCount(1);
   await page.route('**/api/audit-logs**', route => route.fulfill({ json: { items: [], total: 0, hasMore: false } }));
   await visit('audit');
+  await expect(page).not.toHaveURL(/view=members/);
   await expect(actors).toHaveCount(121);
   expect(writes).toEqual([]);
 });
