@@ -99,7 +99,16 @@ test('找设备 · 成员添加照片与备注，更新位置，管理员停用�
     await admin.request.post(center.url + '/api/login', { data: { username: 'admin', password: 'admin123' } });
     await page.goto(center.url);
     const before = await readBootstrap(page);
-    await page.locator('[data-go-view="equipment"]').click();
+    const shortcut = page.locator('[data-go-view="equipment"]');
+    await expect(shortcut).toHaveAccessibleName('找设备');
+    await expect(shortcut).toHaveAccessibleDescription(/查位置/);
+    await expect(page.locator('.dashboard-heading [data-eq-entry]')).toHaveCount(0);
+    const summary = await page.locator('.summary-grid').boundingBox();
+    const link = await shortcut.boundingBox();
+    expect(link.y).toBeGreaterThanOrEqual(summary.y + summary.height);
+    expect(link.width).toBeCloseTo(summary.width, 0);
+    await snap('home');
+    await shortcut.click();
     await page.locator('[data-eq-add]').click();
     await card.locator('#eq-name').fill('体视显微镜');
     await card.locator('#eq-location').fill('302 · B 柜');
@@ -173,6 +182,49 @@ test('找设备 · 成员添加照片与备注，更新位置，管理员停用�
     expect(after.materials).toEqual(before.materials);
     expect(after.transactions).toEqual(before.transactions);
   } finally { await admin.close(); await center.stop(); }
+});
+
+test('成员工具按权限展示，窄屏中添加成员不换行，键盘可打开并返回', { tag: ['@flow-login', '@workbench'] }, async ({ page }) => {
+  for (const username of ['admin', 'student']) {
+    const response = await page.request.post(baseUrl + '/api/login', { data: { username, password: username === 'admin' ? 'admin123' : 'demo123' } });
+    expect(response.ok()).toBeTruthy();
+    await page.goto(baseUrl + '/?view=members');
+    const view = page.locator('[data-view="members"]');
+    const trigger = view.locator('[data-member-tools] summary');
+    const add = view.getByRole('button', { name: '添加成员', exact: true });
+    await expect(trigger).toBeVisible();
+    await expect(add).toBeVisible({ visible: username === 'admin' });
+    await expect(view.locator('[data-open-permissions]')).toBeHidden();
+    for (const width of [320, 390, 900, 1366]) {
+      await page.setViewportSize({ width, height: 740 });
+      const head = await view.locator('h1').boundingBox();
+      const more = await trigger.boundingBox();
+      expect(more.y).toBeLessThan(head.y + head.height);
+      expect(more.y + more.height).toBeGreaterThan(head.y);
+      if (username === 'admin') {
+        const primary = await add.boundingBox();
+        expect(primary.x).toBeGreaterThan(head.x + head.width);
+        expect(primary.height).toBeLessThan(55);
+      }
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      await expect(view.locator('[data-open-permissions]')).toBeInViewport();
+      await expect(view.locator('[data-manage-warehouse-badges]')).toBeVisible({ visible: username === 'admin' });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+      await expect(view.locator('[data-open-permissions]')).toBeHidden();
+    }
+    await trigger.click();
+    await view.locator('[data-open-permissions]').click();
+    await expect(page.locator('[data-modal="permissions"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(view.locator('[data-open-permissions]')).toBeHidden();
+    await trigger.click();
+    await view.locator('h1').click();
+    await expect(view.locator('[data-open-permissions]')).toBeHidden();
+    await page.request.post(baseUrl + '/api/logout');
+  }
 });
 
 test('工作台常用操作、独立个人码与手机底栏', { tag: ['@flow-login', '@workbench'] }, async ({ page }, testInfo) => {
@@ -4044,6 +4096,7 @@ test('退出工作台后进入共享登记，浏览器后退也需要重新登�
   await page.goto(baseUrl + '/?view=members');
   const members = page.locator('[data-view="members"]');
   await expect(members.getByRole('heading', { name: '成员管理' })).toBeVisible();
+  await members.locator('[data-member-tools] summary').click();
   await members.getByRole('link', { name: '个人码与卡片' }).click();
   const back = page.getByRole('link', { name: '返回工作台' });
   await expect(page.locator('.credentials-heading #return-workbench')).toBeVisible();
@@ -4053,6 +4106,7 @@ test('退出工作台后进入共享登记，浏览器后退也需要重新登�
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   expect((await page.request.get(baseUrl + '/api/bootstrap')).status()).toBe(200);
   await page.goto(baseUrl + '/?view=members');
+  await members.locator('[data-member-tools] summary').click();
   await members.getByRole('link', { name: '个人码与卡片' }).click();
   await selectWarehouseMember(page, 'student');
   await page.getByRole('button', { name: '查看个人码' }).click();

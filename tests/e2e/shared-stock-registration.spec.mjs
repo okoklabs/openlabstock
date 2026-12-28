@@ -205,6 +205,29 @@ test('窄屏能核对规格和完整的安全库存，仍可打开耗材详情',
   expect(writes).toHaveLength(0);
 });
 
+test('首页没有补货提醒时收起空表，找设备与库存概览对齐', async ({ page }) => {
+  const writes = await serveWorkspace(page, { materials: [existingMaterial], recentlyUsedMaterialIds: [existingMaterial.id] });
+  const entry = page.locator('[data-go-view="equipment"]');
+  await expect(entry).toBeVisible();
+  await expect(page.locator('[data-alert-summary]')).not.toHaveClass(/has-alerts/);
+  await expect(page.locator('.low-stock-panel')).toBeHidden();
+  if (page.viewportSize().width > 760) {
+    await expect(page.locator('[data-alert-summary] svg:visible')).toHaveCount(1);
+    await expect(page.locator('[data-alert-summary] .status-ok svg')).toBeVisible();
+  }
+  await expect(page.locator('[data-alert-notice]')).toBeHidden();
+  await expect(page.locator('.quick-panel')).toBeVisible();
+  const summary = await page.locator('.summary-grid').boundingBox();
+  const button = await entry.boundingBox();
+  expect(button.x).toBeCloseTo(summary.x, 0);
+  expect(button.width).toBeCloseTo(summary.width, 0);
+  expect(button.y).toBeGreaterThanOrEqual(summary.y + summary.height);
+  await entry.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-eq-search]')).toBeVisible();
+  expect(writes).toHaveLength(0);
+});
+
 test('托管工作台补货提醒和标签按账号保存，已读不遮蔽有效期提醒', async ({ page }, testInfo) => {
   const materials = [{ ...existingMaterial, safetyStock: 8 }];
   const expiryAlerts = [{
@@ -212,6 +235,12 @@ test('托管工作台补货提醒和标签按账号保存，已读不遮蔽有�
     status: 'expiring', quantity: 2, unit: '盒', expiryDate: '2026-12-28', daysRemaining: 1,
   }];
   const writes = await serveWorkspace(page, { role: 'viewer', materials, expiryAlerts });
+  await expect(page.locator('[data-alert-summary]')).toHaveClass(/has-alerts/);
+  await expect(page.locator('.low-stock-panel')).toBeVisible();
+  if (page.viewportSize().width > 760) {
+    await expect(page.locator('[data-alert-summary] svg:visible')).toHaveCount(1);
+    await expect(page.locator('[data-alert-summary] .status-alert svg')).toBeVisible();
+  }
   const bell = page.locator('[data-open-notifications]');
   const dot = page.locator('[data-notification-dot]');
   const action = page.locator('[data-alert-restock]');

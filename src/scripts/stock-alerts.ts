@@ -125,10 +125,11 @@ export function setupStockAlerts(onMaterial: (id: string) => void) {
     const notice = $('[data-low-stock-notice]');
     if (notice) notice.textContent = message;
     $('[data-sidebar-stock-note]')!.textContent = message;
-    $('[data-low-stock-panel-subtitle]')!.textContent = stock.length
-      ? `共 ${stock.length} 种耗材需要补货，列表可滚动查看` : '当前没有需要显示的补货预警';
-    $('[data-low-stock-body]')!.innerHTML = stock.length ? stock.map(stockRow).join('')
-      : '<tr><td colspan="4" class="empty-note">当前没有需要显示的补货预警</td></tr>';
+    $('[data-alert-notice]')!.hidden = total === 0;
+    $('[data-alert-summary]')!.classList.toggle('has-alerts', total > 0);
+    $('.low-stock-panel')!.hidden = stock.length === 0;
+    $('[data-low-stock-panel-subtitle]')!.textContent = `共 ${stock.length} 种耗材需要补货`;
+    $('[data-low-stock-body]')!.innerHTML = stock.map(stockRow).join('');
     showNotifications();
     return summary.dashboard;
   }

@@ -5,20 +5,20 @@
 
 /* Team hosts use a separate palette while sharing the inventory components. */
 :root[data-team-workspace] {
-  --bg: #f5f5ed;
-  --surface: #fdfdf8;
-  --surface-soft: #edefe6;
-  --surface-tint: #e3ede5;
+  --bg: #f5f8f5;
+  --surface: #fff;
+  --surface-soft: #edf3ee;
+  --surface-tint: #e4f1eb;
   --surface-container: #e8ebe1;
-  --ink: #10171b;
+  --ink: #142e26;
   --muted: #465653;
-  --line: #cdd4c9;
+  --line: #d7e2dc;
   --primary: #135d56;
   --primary-deep: #10453f;
   --primary-soft: #dceee4;
   --warning: #7b520d;
   --warning-soft: #f3efd5;
-  --team-accent: #d8eb93;
+  --team-accent: #c4ebd9;
   --team-rail: #10171b;
   --team-rail-text: #f3f5ed;
   --team-rail-muted: #acc0b8;
@@ -125,7 +125,7 @@
 [data-team-workspace] .search svg { color: var(--muted); }
 
 [data-team-workspace] .page-heading h1 {
-  font-size: clamp(1.75rem, 3.2vw, 2.375rem);
+  font-size: clamp(1.625rem, 2.3vw, 2rem);
   letter-spacing: -.025em;
 }
 
@@ -168,8 +168,6 @@
   line-height: 1.4;
 }
 
-[data-team-workspace] .team-scan-tip strong { color: var(--primary-deep); }
-
 [data-team-workspace] .summary-grid {
   gap: 0;
   overflow: hidden;
@@ -187,7 +185,7 @@
 }
 
 [data-team-workspace] .summary-card + .summary-card { border-inline-start: 1px solid var(--line); }
-[data-team-workspace] .summary-card:nth-child(2) { background: #f4f3e7; }
+[data-team-workspace] .summary-card.has-alerts { background: #f4f3e7; }
 
 [data-team-workspace] .summary-grid .summary-icon {
   width: 24px;
@@ -196,7 +194,7 @@
   background: transparent;
 }
 
-[data-team-workspace] .summary-grid .summary-card:nth-child(2) .summary-icon { color: var(--warning); }
+[data-team-workspace] .summary-grid .summary-card.has-alerts .summary-icon { color: var(--warning); }
 
 [data-team-workspace] .summary-value {
   margin-top: 8px;
@@ -251,7 +249,7 @@
 [data-team-workspace] .login-brand { margin-bottom: 31px; }
 
 [data-team-workspace] .login-main h1 {
-  font-size: clamp(1.75rem, 3.2vw, 2.375rem);
+  font-size: clamp(1.625rem, 2.3vw, 2rem);
   line-height: 1.15;
   letter-spacing: -.025em;
 }

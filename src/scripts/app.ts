@@ -319,7 +319,32 @@ function updateNavSelection(name: string) {
 }
 
 let searchRevision = 0;
+const memberTools = $<HTMLDetailsElement>('[data-member-tools]')!;
+const memberToolsTrigger = $('summary', memberTools)!;
+function closeMemberTools() {
+  memberTools.open = false;
+}
+document.addEventListener('click', (event) => {
+  if (memberTools.open && !memberTools.contains(event.target as Node)) closeMemberTools();
+});
+memberTools.addEventListener('focusout', (event) => {
+  if (event.relatedTarget && !memberTools.contains(event.relatedTarget as Node)) closeMemberTools();
+});
+memberTools.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !memberTools.open) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeMemberTools();
+  memberToolsTrigger.focus();
+});
+memberTools.addEventListener('click', (event) => {
+  if (!(event.target as Element).closest('button, a')) return;
+  closeMemberTools();
+  memberToolsTrigger.focus({ preventScroll: true });
+}, true);
+
 const switchView = (name = 'dashboard', equipmentQuery = '') => {
+  closeMemberTools();
   searchRevision++;
   clearDailyReceipt();
   if (name === 'equipment' && state?.localMaintenance) name = 'dashboard';
@@ -2173,14 +2198,14 @@ function renderTransactions() {
   if (recordsBody) {
     recordsBody.innerHTML = recordPager.total
       ? recordPager.items.map((entry: RecordPageItem) => entry.kind === 'transaction' ? transactionRows([entry.record]) : inventoryEventRows([entry.event])).join('')
-      : '<tr><td colspan="8" class="empty-note">没有符合条件的记录</td></tr>';
+      : '<tr><td colspan="8" class="empty-note">没有匹配的记录，试试更换时间范围或搜索词。</td></tr>';
     const paginationBar = $<HTMLElement>('[data-record-pagination]');
     const rangeLabel = $('[data-record-page-range]');
     const pageLabel = $('[data-record-page-label]');
     const previous = $<HTMLButtonElement>('[data-record-page-previous]');
     const next = $<HTMLButtonElement>('[data-record-page-next]');
     const summary = recordPager.summary();
-    if (paginationBar) paginationBar.hidden = recordPager.total === 0;
+    if (paginationBar) paginationBar.hidden = summary.totalPages <= 1 && !recordPager.hasMore;
     if (rangeLabel) rangeLabel.textContent = `第 ${summary.from}–${summary.to} 条，共 ${recordPager.total} 条`;
     if (pageLabel) pageLabel.textContent = `第 ${recordPager.page} / ${summary.totalPages} 页`;
     if (previous) previous.disabled = recordPager.page <= 1;
@@ -2390,7 +2415,7 @@ function renderAuditLogs() {
       <td class="audit-cell-source"><span class="audit-primary">${escapeHtml(item.sourceIp || '-')}</span><span class="audit-secondary">${escapeHtml(item.requestId.slice(0, 8))}</span></td>
       <td class="audit-cell-detail"><button class="icon-button" type="button" title="查看审计详情" aria-label="查看审计详情" data-audit-detail="${escapeHtml(item.id)}">${detailIcon}</button></td>
     </tr>`;
-  }).join('') : '<tr><td colspan="6" class="empty-note">没有符合条件的审计记录</td></tr>';
+  }).join('') : '<tr><td colspan="6" class="empty-note">这段时间没有匹配的审计记录。</td></tr>';
   const pagination = $<HTMLElement>('[data-audit-pagination]');
   const range = $('[data-audit-page-range]');
   const page = $('[data-audit-page-label]');
@@ -2399,7 +2424,7 @@ function renderAuditLogs() {
   const from = auditTotal ? (auditPage - 1) * DEFAULT_RECORD_PAGE_SIZE + 1 : 0;
   const to = auditTotal ? from + auditPageItems.length - 1 : 0;
   const totalPages = Math.max(1, Math.ceil(auditTotal / DEFAULT_RECORD_PAGE_SIZE));
-  if (pagination) pagination.hidden = auditTotal === 0;
+  if (pagination) pagination.hidden = totalPages <= 1;
   if (range) range.textContent = `第 ${from}–${to} 条，共 ${auditTotal} 条`;
   if (page) page.textContent = `第 ${auditPage} / ${totalPages} 页`;
   if (previous) previous.disabled = auditPage <= 1;
@@ -3587,7 +3612,7 @@ function renderApp() {
   if (allRecordsLabel) allRecordsLabel.textContent = '全部记录';
   if (recordsDescription) recordsDescription.textContent = state.warehouseSelection
     ? '按仓库查看和导出出入库流水。调拨记录请到库存管理查看。'
-    : '查看全部或仅自己的流水；普通耗材记录领用去向，探针等库存单元记录使用状态。';
+    : '查看出入库和使用记录，按耗材、操作人或时间查找。';
   renderGroups();
   renderTags();
   configureWarehouseStock();
