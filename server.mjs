@@ -56,7 +56,7 @@ import { createWarehouseRegistration } from './src/server/warehouse-registration
 import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import { memberBadgePath, ownMemberBadge } from './src/server/member-badge.mjs';
 import { equipmentPath, equipmentRequest } from './src/server/equipment.mjs';
-import { terminalMembersPath, managementPurpose, publicProfiles, memberCommand, requireMemberAdmin } from './src/server/terminal-directory.mjs';
+import { terminalMembersPath, managementPurpose, publicProfiles, memberCommand, requireMemberAdmin, managementDirectory, mayAssignRole } from './src/server/terminal-directory.mjs';
 import { badgePurpose, terminalBadgePath, issueBadgeTicket, lookupBadgeTicket, requireBadgeOwner,
   rememberBadgeTicket, forgetBadgeTicket, fetchTerminalBadge, fetchTerminalMembers } from './src/server/terminal-badge.mjs';
 import { acceptMemberLogin, activeGrant, checkMemberLogin, memberVersions, prepareMemberLogin, warehouseLoginPath } from './src/server/warehouse-identity.mjs';
@@ -304,7 +304,7 @@ function createDefaultStore() {
     throw new Error('首次生产启动必须通过 INITIAL_ADMIN_PASSWORD 设置 8-128 位管理员密码');
   }
   const defaultGroup = { id: randomUUID(), name: '默认组', isDefault: true };
-  const admin = makeUser(portableMode ? 'warehouse-admin' : 'admin', initialAdminPassword, production ? '系统所有者' : '林小满', 'admin', defaultGroup.id);
+  const admin = makeUser(portableMode ? 'warehouse-admin' : 'admin', initialAdminPassword, production ? '系统管理员' : '林小满', 'admin', defaultGroup.id);
   if (production) {
     return {
       settings: { ...defaultSettings },
@@ -789,7 +789,7 @@ function cleanupRestoreAuthorizations() {
 async function handleDatabaseBackup(request, response) {
   const { session, user } = getActiveReadUser(request);
   if (!session || !user) return sendJson(response, 401, { error: '请先登录' });
-  if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以下载数据库备份' });
+  if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统管理员可以下载数据库备份' });
   const { summary, body } = await backupForDownload(storage, backupDir);
   const stamp = new Date().toISOString().replaceAll(/[-:]/g, '').replace('T', '-').replace(/\.\d{3}Z$/, 'Z');
   writeStandaloneAuditLog(standaloneAuditLog(request, user, {
@@ -806,7 +806,7 @@ async function handleDatabaseRestore(request, response, body, authorization) {
   if (storage.readView.warehouseSync.pendingMerge()) return sendJson(response, 409, { error: '请先核对上次合并的回执。' });
   const { session, user } = getActiveReadUser(request);
   if (!session || !user) return sendJson(response, 401, { error: '请先登录' });
-  if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以恢复数据库' });
+  if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统管理员可以恢复数据库' });
   if (!authorization || authorization.userId !== user.id || authorization.expiresAt <= Date.now()) {
     return sendJson(response, 401, { error: '恢复授权已失效，请重新输入当前密码' });
   }
@@ -981,17 +981,20 @@ function directoryUser(user) {
 }
 
 const isOwner = (user) => Boolean(user.isOwner);
-const isSystemAdmin = (user) => user.role === 'admin';
+const isSystemAdmin = (user) => user.role === 'admin' && isOwner(user);
 const isInventoryAdmin = (user) => user.role === 'inventory';
 const canManageInventory = (user) => isSystemAdmin(user) || isInventoryAdmin(user);
-const canManageMembers = (user) => isSystemAdmin(user);
+const canManageMembers = canManageInventory;
 const canManageSettings = (user) => isSystemAdmin(user);
 const canViewAllTransactions = () => true;
 const compareUsersByName = (left, right) => left.name.localeCompare(right.name, 'zh-CN-u-co-pinyin', {
   numeric: true,
   sensitivity: 'base',
 }) || String(left.username ?? '').localeCompare(String(right.username ?? ''), 'en', { sensitivity: 'base' });
-const canManageUser = (actor, target) => canManageMembers(actor) && (isOwner(actor) || !isSystemAdmin(target));
+const canManageUser = (actor, target) => canManageMembers(actor) && (isOwner(actor) || (!isOwner(target) && target.role === 'member'));
+const managedAccounts = (store, user) => managementDirectory(
+  store.users.map(publicUser).sort(compareUsersByName), user.id, isOwner(user) ? 'owner' : user.role,
+);
 function similarMaterial(store, name, exceptId = '') {
   const normalized = normalizedMaterialName(name);
   return normalized
@@ -1252,7 +1255,7 @@ function formatBootstrap(store, user, observedAtMs, activity) {
     user: publicUser(user),
     ...inventory,
     tags: [...store.tags].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN-u-co-pinyin')),
-    members: canManageMembers(user) ? store.users.map(publicUser).sort(compareUsersByName) : [],
+    members: canManageMembers(user) ? managedAccounts(store, user) : [],
     transactions: transactions.slice(0, bootstrapTransactionLimit),
     transactionTotal,
     recentlyUsedMaterialIds: activity?.recentlyUsedMaterialIds ?? recentlyUsedMaterialIds(operationalMaterials, effectiveTransactions, store.inventoryEvents, user.id),
@@ -1749,13 +1752,13 @@ async function handleWarehouseSettings(request, response) {
   const session = getSession(request);
   const actor = session && view.readActiveUser(session.userId);
   const mode = warehouseSettingsMode(request, actor);
-  if (!mode) return sendJson(response, 403, { error: '请使用系统所有者账号打开仓库同步设置。' });
+  if (!mode) return sendJson(response, 403, { error: '请使用系统管理员账号打开仓库同步设置。' });
   const headers = { 'Cache-Control': 'no-store' };
   const requireCurrentOwner = (write) => {
     const freshSession = getSession(request);
     const freshActor = freshSession && write.readActiveUser(freshSession.userId);
     if (freshActor?.id !== actor.id || warehouseSettingsMode(request, freshActor) !== mode) {
-      throw Object.assign(new Error('请重新以系统所有者身份登录。'), { statusCode: 403 });
+      throw Object.assign(new Error('请重新以系统管理员身份登录。'), { statusCode: 403 });
     }
   };
   const workspaceInfo = () => {
@@ -2011,14 +2014,14 @@ const memberAction = path => path.match(/^\/api\/users\/([^/]+)(?:\/(reset-passw
 
 async function handleMemberCommand(request, response, url, store, user, memberActionMatch) {
   if (url.pathname === '/api/users' && request.method === 'POST') {
-    if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以添加成员' });
+    if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统管理员或库存管理员可以添加成员' });
     const input = await readJsonBody(request);
     const username = String(input.username ?? '').trim();
     const password = String(input.password ?? '');
     const name = String(input.name ?? '').trim();
     const note = String(input.note ?? '').trim();
-    const role = ['admin', 'inventory', 'member'].includes(input.role) ? input.role : 'member';
-    if (role === 'admin' && !isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以任命系统管理员' });
+    const role = input.role ?? 'member';
+    if (!mayAssignRole(isOwner(user), role)) return sendJson(response, 403, { error: '只能添加成员，库存管理员由系统管理员任命。' });
     const group = store.groups.find((candidate) => candidate.id === input.groupId) ?? store.groups.find((candidate) => candidate.isDefault);
     if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username)) return sendJson(response, 400, { error: '账号需为 3-32 位字母、数字、点、下划线或短横线' });
     if (password.length < minimumPasswordLength || password.length > 128) return sendJson(response, 400, { error: `密码需为 ${minimumPasswordLength}-128 位` });
@@ -2034,12 +2037,12 @@ async function handleMemberCommand(request, response, url, store, user, memberAc
   }
 
   if (memberActionMatch && request.method !== 'GET') {
-    if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理成员' });
+    if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统管理员或库存管理员可以管理成员' });
     const targetId = decodePathSegment(memberActionMatch[1]);
     const action = memberActionMatch[2] ?? '';
     const target = store.users.find((candidate) => candidate.id === targetId);
     if (!target) return sendJson(response, 404, { error: '成员不存在' });
-    if (!canManageUser(user, target)) return sendJson(response, 403, { error: '系统管理员不能管理系统所有者或其他系统管理员' });
+    if (!canManageUser(user, target)) return sendJson(response, 403, { error: '库存管理员只能管理普通成员' });
 
     if (!action && request.method === 'PATCH') {
       const input = await readJsonBody(request);
@@ -2053,11 +2056,12 @@ async function handleMemberCommand(request, response, url, store, user, memberAc
       if (note.length > 300) return sendJson(response, 400, { error: '成员备注不能超过 300 个字符' });
       if (!role) return sendJson(response, 400, { error: '请选择有效角色' });
       if (!group) return sendJson(response, 400, { error: '请选择有效分组' });
-      if (role === 'admin' && !isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以授予系统管理员权限' });
-      if (isOwner(target) && role !== 'admin') return sendJson(response, 400, { error: '系统所有者不能通过角色菜单降级，请先转移所有权' });
+      if (!isOwner(target) && !mayAssignRole(isOwner(user), role, target)) return sendJson(response, 403, { error: '无权分配此身份。系统管理员只能通过交接变更。' });
+      if (isOwner(target) && role !== 'admin') return sendJson(response, 400, { error: '系统管理员不能通过角色菜单降级，请先交接系统管理权限' });
       if (target.id === user.id && role !== target.role) return sendJson(response, 400, { error: '不能修改当前登录账号的角色' });
       if (store.users.some((candidate) => candidate.id !== target.id && candidate.username.toLowerCase() === username.toLowerCase())) return sendJson(response, 409, { error: '该登录账号已存在' });
       const tagIds = validatedTagIds(store, input.tagIds, target.tagIds);
+      if (role !== target.role) clearSessionsForUser(target.id);
       Object.assign(target, { username, name, note, role, groupId: group.id, tagIds });
       await writeStore({ operation: 'syncStore', store });
       return sendJson(response, 200, { user: publicUser(target) });
@@ -2067,7 +2071,7 @@ async function handleMemberCommand(request, response, url, store, user, memberAc
       if (warehouseSyncConfig?.mode === 'terminal') return sendJson(response, 403, { error: '请到实验室工作台重置成员密码。' });
       const input = await readJsonBody(request);
       const newPassword = String(input.newPassword ?? '');
-      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者密码只能由本人修改；忘记密码时请使用服务器恢复工具' });
+      if (isOwner(target)) return sendJson(response, 403, { error: '系统管理员密码只能由本人修改；忘记密码时请使用服务器恢复工具' });
       if (target.id === user.id) return sendJson(response, 400, { error: '请在系统设置中修改当前账号密码' });
       if (newPassword.length < minimumPasswordLength) return sendJson(response, 400, { error: `新密码至少需要 ${minimumPasswordLength} 位` });
       if (newPassword.length > 128) return sendJson(response, 400, { error: '新密码不能超过 128 位' });
@@ -2080,7 +2084,7 @@ async function handleMemberCommand(request, response, url, store, user, memberAc
     if (action === 'status' && request.method === 'PATCH') {
       const input = await readJsonBody(request);
       const active = Boolean(input.active);
-      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者账号不能停用' });
+      if (isOwner(target)) return sendJson(response, 403, { error: '系统管理员账号不能停用' });
       if (target.id === user.id && !active) return sendJson(response, 400, { error: '不能停用当前登录账号' });
       target.active = active;
       if (!active) {
@@ -2101,7 +2105,8 @@ async function handleMemberCommand(request, response, url, store, user, memberAc
     }
 
     if (!action && request.method === 'DELETE') {
-      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者账号不能删除，请先转移所有权' });
+      if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统管理员可以删除账号。成员离组时请停用账号。' });
+      if (isOwner(target)) return sendJson(response, 403, { error: '系统管理员账号不能删除，请先交接系统管理权限' });
       if (target.id === user.id) return sendJson(response, 400, { error: '不能删除当前登录账号' });
       const reservedQuantity = store.inventoryUnitBalances
         .filter((balance) => balance.accessScope === 'user' && balance.ownerUserId === target.id)
@@ -2135,7 +2140,7 @@ async function pairedMemberCommand(write, request, grant, input) {
   const user = store.users.find(row => row.id === grant.memberId && row.active);
   requireMemberAdmin(user);
   requireBadgeOwner(grant, user);
-  const command = memberCommand(input, { members: store.users.map(publicUser).sort(compareUsersByName),
+  const command = memberCommand(input, { members: managedAccounts(store, user),
     groups: store.groups, tags: store.tags }, false, store.users.map(row => [row.id, row.salt]).sort());
   if (command.list) return command.list;
   const url = new URL(command.path, 'http://127.0.0.1');
@@ -2320,7 +2325,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === '/api/admin/database-restore/authorize' && request.method === 'POST') {
     const user = requestStorage.getStore().readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以恢复数据库' });
+    if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统管理员可以恢复数据库' });
     const input = await readJsonBody(request);
     if (!verifyPassword(String(input.currentPassword ?? ''), user)) return sendJson(response, 400, { error: '当前密码不正确' });
     cleanupRestoreAuthorizations();
@@ -2333,7 +2338,7 @@ async function handleApi(request, response, url) {
     const view = requestStorage.getStore() ?? storage.readView;
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以查看系统状态' });
+    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统管理员可以查看系统状态' });
     if (url.searchParams.get('scope') === 'windows-update') {
       if (!checkWindowsUpdate) return sendJson(response, 404, { error: '仅 Windows 本地版可检查更新' });
       try {
@@ -2350,7 +2355,7 @@ async function handleApi(request, response, url) {
         observedAt: new Date().toISOString() });
     }
     if (url.searchParams.get('scope') === 'automatic-backup') {
-      if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以查看自动备份详情' });
+      if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统管理员可以查看自动备份详情' });
       return sendJson(response, 200, { automaticBackup: await automaticBackup?.status() ?? null,
         ...(automaticBackup ? { backupCopy: await automaticBackup.copyStatus() } : {}) });
     }
@@ -2382,7 +2387,7 @@ async function handleApi(request, response, url) {
     const view = requestStorage.getStore() ?? storage.readView;
     const user = view.readActiveUser(session.userId);
     if (!user) return sendJson(response, 401, { error: '账号已停用' });
-    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以查看系统审计记录' });
+    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统管理员可以查看系统审计记录' });
     const options = auditPageOptions(url);
     const exportAll = url.searchParams.get('mode') === 'export';
     const page = view.queryAuditLogs({ ...options, cursor: exportAll ? null : options.cursor, exportAll });
@@ -2599,7 +2604,7 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/settings' && request.method === 'PATCH') {
-    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以修改实验室信息' });
+    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统管理员可以修改实验室信息' });
     const input = await readJsonBody(request);
     const appName = String(input.appName ?? '').trim();
     const labName = String(input.labName ?? '').trim();
@@ -2630,7 +2635,7 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/groups' && request.method === 'POST') {
-    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以添加分组' });
+    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统管理员可以添加分组' });
     const input = await readJsonBody(request);
     const name = String(input.name ?? '').trim();
     if (!name || name.length > 40) return sendJson(response, 400, { error: '分组名称需为 1-40 个字符' });
@@ -2643,7 +2648,7 @@ async function handleApi(request, response, url) {
 
   const groupActionMatch = url.pathname.match(/^\/api\/groups\/([^/]+)$/);
   if (groupActionMatch && ['PATCH', 'DELETE'].includes(request.method ?? '')) {
-    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理分组' });
+    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统管理员可以管理分组' });
     const groupId = decodePathSegment(groupActionMatch[1]);
     const group = store.groups.find((candidate) => candidate.id === groupId);
     if (!group) return sendJson(response, 404, { error: '分组不存在' });
@@ -2668,7 +2673,7 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/tags' && request.method === 'POST') {
-    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以添加标签' });
+    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统管理员可以添加标签' });
     const input = await readJsonBody(request);
     const name = String(input.name ?? '').trim();
     if (!name || name.length > 24) return sendJson(response, 400, { error: '标签名称需为 1-24 个字符' });
@@ -2682,7 +2687,7 @@ async function handleApi(request, response, url) {
 
   const tagActionMatch = url.pathname.match(/^\/api\/tags\/([^/]+)$/);
   if (tagActionMatch && ['PATCH', 'DELETE'].includes(request.method ?? '')) {
-    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理标签' });
+    if (!canManageSettings(user)) return sendJson(response, 403, { error: '只有系统管理员可以管理标签' });
     const tagId = decodePathSegment(tagActionMatch[1]);
     const tag = store.tags.find((candidate) => candidate.id === tagId);
     if (!tag) return sendJson(response, 404, { error: '标签不存在' });
@@ -2801,7 +2806,7 @@ async function handleApi(request, response, url) {
   }
 
   if (materialActionMatch && request.method === 'DELETE') {
-    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以彻底删除耗材' });
+    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统管理员可以彻底删除耗材' });
     const material = store.materials.find((candidate) => candidate.id === decodePathSegment(materialActionMatch[1]));
     if (!material) return sendJson(response, 404, { error: '耗材不存在' });
     if (material.quantity !== 0) return sendJson(response, 409, { error: '仍有库存的耗材不能彻底删除' });
@@ -2871,7 +2876,7 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/inventory-anomalies' && request.method === 'GET') {
-    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以查看库存数据异常' });
+    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统管理员可以查看库存数据异常' });
     const materialId = String(url.searchParams.get('materialId') ?? '');
     if (materialId && !store.materials.some((material) => material.id === materialId)) {
       return sendJson(response, 404, { error: '耗材不存在' });
@@ -2885,7 +2890,7 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/inventory-anomalies/position/resolve' && request.method === 'POST') {
-    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以修复库存数据异常' });
+    if (!isSystemAdmin(user)) return sendJson(response, 403, { error: '只有系统管理员可以修复库存数据异常' });
     const input = await readJsonBody(request);
     const unit = store.inventoryUnits.find((candidate) => candidate.id === String(input.inventoryUnitId ?? ''));
     if (!unit) return sendJson(response, 404, { error: '库存单元不存在' });
@@ -3196,14 +3201,16 @@ async function handleApi(request, response, url) {
   }
 
   if (url.pathname === '/api/owner/transfer' && request.method === 'POST') {
-    if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以转移所有权' });
+    if (!isOwner(user)) return sendJson(response, 403, { error: '只有系统管理员可以交接系统管理权限' });
     const input = await readJsonBody(request);
     if (!verifyPassword(String(input.currentPassword ?? ''), user)) return sendJson(response, 400, { error: '当前密码不正确' });
     const target = store.users.find((candidate) => candidate.id === input.targetUserId);
-    if (!target || !target.active || !isSystemAdmin(target) || target.id === user.id) {
-      return sendJson(response, 400, { error: '请选择另一位可登录的系统管理员' });
+    if (!target || !target.active || !['member', 'inventory'].includes(target.role) || target.id === user.id) {
+      return sendJson(response, 400, { error: '请选择另一位已启用的成员或库存管理员' });
     }
-    store.users.forEach((candidate) => { candidate.isOwner = candidate.id === target.id; });
+    clearSessionsForUser(target.id);
+    Object.assign(user, { isOwner: false, role: 'member' });
+    Object.assign(target, { isOwner: true, role: 'admin' });
     await writeStore({ operation: 'syncStore', store });
     return sendJson(response, 200, { user: publicUser(user), owner: publicUser(target) });
   }
@@ -3412,7 +3419,7 @@ const auditActionLabels = Object.freeze({
   'inventory_status.create': '新增库存状态', 'inventory_status.update': '修改库存状态', 'inventory_unit.create': '新增库存单元', 'inventory_unit.archive': '归档库存单元', 'inventory_unit.restore': '恢复库存单元',
   'inventory_anomaly.resolve': '修复库存位置异常', 'user.create': '新增成员账号', 'user.update': '修改成员账号', 'user.delete': '删除成员账号',
   'user.password_reset': '重置成员密码', 'user.enable': '启用成员账号', 'user.disable': '停用成员账号', 'user.group_change': '调整成员分组', 'user.profile_update': '修改个人资料',
-  'owner.transfer': '转移系统所有权', 'account.password_change': '修改自己的密码', 'database.restore_authorize': '授权数据库恢复',
+  'owner.transfer': '交接系统管理权限', 'account.password_change': '修改自己的密码', 'database.restore_authorize': '授权数据库恢复',
   'database.backup_download': '下载数据库备份', 'database.restore': '恢复主数据库',
   'stocktake.create': '创建盘点任务', 'stocktake.count_update': '登记盘点数量', 'stocktake.complete': '完成盘点任务', 'stocktake.cancel': '取消盘点任务',
 });
@@ -3467,7 +3474,7 @@ function sharedHostApiPath(pathname) {
     '/api/bootstrap', '/api/settings', '/api/brand-icon', '/api/materials', '/api/transactions', '/api/import',
     '/api/inventory-statuses', '/api/inventory-units', '/api/inventory-events',
     '/api/inventory-anomalies', '/api/stocktakes', '/api/audit-logs',
-    '/api/groups', '/api/tags', '/api/users', '/api/profile', '/api/password', '/api/local-auth',
+    '/api/groups', '/api/tags', '/api/users', '/api/profile', '/api/password', '/api/local-auth', '/api/owner/transfer',
   ];
   if (!roots.some((root) => value === root || value.startsWith(`${root}/`))) return null;
   return `/api/shared${value.slice(4)}`;
@@ -3704,7 +3711,7 @@ const server = createServer(async (request, response) => {
       if (!allowsStateChange(request)) return sendJson(response, 403, { error: '请求来源不受信任' });
       const { page } = await readJsonBody(request);
       if (warehouseSettingsMode(request, getActiveReadUser(request).user) !== 'terminal') {
-        return sendJson(response, 403, { error: '仅本机系统所有者可以设置启动页面。' });
+        return sendJson(response, 403, { error: '仅本机系统管理员可以设置启动页面。' });
       }
       workspace.setStartupPage(page);
       return sendJson(response, 200, { startupPage: page }, { 'Cache-Control': 'no-store' });

@@ -25,9 +25,8 @@ import WorkbenchDialog from './WorkbenchDialog.astro';
         <div class="field">
           <label for="member-role">身份</label>
           <select id="member-role">
-          <option value="member">普通成员</option>
-          <option value="inventory">库存管理员</option>
-          <option value="admin">系统管理员</option></select>
+          <option value="member">成员</option>
+          <option value="inventory">库存管理员</option></select>
         </div>
         <div class="field full">
           <label for="member-group">所属组织分组</label>
@@ -55,6 +54,17 @@ import WorkbenchDialog from './WorkbenchDialog.astro';
   <div class="member-action-summary"><span class="avatar" data-member-action-avatar>员</span><span><strong data-member-action-name>成员</strong><small data-member-action-username>登录账号</small></span>
   </div>
   <div class="member-action-list">
+    <details class="owner-transfer-section" data-owner-transfer-section hidden>
+      <summary><ShieldCheck size={17} aria-hidden="true" />交接系统管理权限</summary>
+      <p data-handover-description>确认对方能登录自己的账号。交接后，你将变为成员。</p>
+      <form data-owner-transfer-form>
+        <div class="field">
+          <label for="owner-transfer-password">你的当前密码</label>
+          <input id="owner-transfer-password" type="password" autocomplete="current-password" required />
+        </div>
+        <button class="button danger" type="submit"><ShieldCheck size={16} />确认身份并继续</button>
+      </form>
+    </details>
     <section class="member-action-section">
       <h3>成员信息</h3>
       <p>登录账号可修改，系统内部 ID 与历史流水保持不变。</p>
@@ -71,9 +81,8 @@ import WorkbenchDialog from './WorkbenchDialog.astro';
           <div class="field">
             <label for="member-action-role">身份</label>
             <select id="member-action-role" required>
-            <option value="member">普通成员</option>
-            <option value="inventory">库存管理员</option>
-            <option value="admin">系统管理员</option></select>
+            <option value="member">成员</option>
+            <option value="inventory">库存管理员</option></select>
           </div>
           <div class="field">
             <label for="member-action-group">所属组织分组</label>
@@ -120,17 +129,6 @@ import WorkbenchDialog from './WorkbenchDialog.astro';
         <button class="button" type="button" data-toggle-member-status><span data-status-icon="disable"><UserX size={16} /></span><span class="is-hidden" data-status-icon="enable"><UserCheck size={16} /></span><span data-toggle-member-status-label>停用账号</span></button>
         <button class="button danger" type="button" data-delete-member><Trash2 size={16} />删除账号</button>
       </div>
-    </section>
-    <section class="member-action-section owner-transfer-section" data-owner-transfer-section hidden>
-      <h3>转移系统所有者</h3>
-      <p>请先备份账本，确认接任人能用自己的账号登录。转移后你仍是系统管理员，只有新所有者能任命管理员或再次交接。</p>
-      <form data-owner-transfer-form>
-        <div class="field">
-          <label for="owner-transfer-password">你的当前密码</label>
-          <input id="owner-transfer-password" type="password" autocomplete="current-password" required />
-        </div>
-        <button class="button danger" type="submit"><ShieldCheck size={16} />转移所有权</button>
-      </form>
     </section>
   </div>
   <div slot="actions" class="modal-footer">

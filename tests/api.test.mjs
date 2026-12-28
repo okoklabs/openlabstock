@@ -703,7 +703,7 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     assert.equal((await request('/api/warehouse/credentials', { session: member, origin, requestHeaders: { Forwarded: 'host=example.test' } })).response.status, 404);
     assert.equal((await request(`/api/warehouse/credentials?userId=${ownerId}`, { session: member, origin })).response.status, 403);
     const groupId = (await request('/api/bootstrap', { session: owner, origin })).payload.groups[0].id;
-    for (const [username, role] of [['warehouse_admin', 'admin'], ['warehouse_inventory', 'inventory']]) {
+    for (const [username, role] of [['warehouse_admin', 'inventory'], ['warehouse_inventory', 'inventory']]) {
       const created = await request('/api/users', { session: owner, origin, method: 'POST',
         body: { username, name: username, groupId, role, password: 'fixture-password' } });
       assert.equal(created.response.status, 201, JSON.stringify(created.payload));
@@ -716,10 +716,9 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
     assert.equal((await manage(setup, inventoryAdmin)).response.status, 403);
     assert.equal((await manageCard(bind, inventoryAdmin)).response.status, 403);
     assert.equal((await manage({ action: 'view' }, inventoryAdmin)).response.status, 200);
-    assert.deepEqual((await manage(setup, peer)).payload, issued.payload);
+    assert.equal((await manage(setup, peer)).response.status, 403);
     const peerDirectory = await request('/api/warehouse/members', { session: peer, origin });
-    assert.ok(peerDirectory.payload.members.find((entry) => entry.id === user.id));
-    assert.ok(!peerDirectory.payload.members.some((entry) => entry.id === ownerId || entry.username === 'warehouse_admin'));
+    assert.equal(peerDirectory.response.status, 403);
     const identify = async (body) => {
       const result = await call('identify', body);
       assert.equal(result.response.status, 200, JSON.stringify(result.payload));
@@ -1059,7 +1058,7 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     // Routine sync after pairing brings new server members down without
     // cloning login credentials, admin roles, or terminal security bindings.
     const created = await send(centerOrigin, centerOwner, '/api/users', {
-      username: 'late-server-account', name: '配对后加入的成员', password: 'central-password-only', role: 'admin',
+      username: 'late-server-account', name: '配对后加入的成员', password: 'central-password-only', role: 'inventory',
     });
     assert.equal(created.response.status, 201, JSON.stringify(created.payload));
     const newMember = created.payload.user;
@@ -1098,13 +1097,13 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
       send(terminalOrigin, session, '/api/warehouse/member-management', { method, path, body, revision });
     assert.equal((await manage(terminalOwner)).response.status, 403);
     const profiles = (await send(terminalOrigin, personalSession, '/api/bootstrap')).payload.labDirectory;
-    assert.equal(profiles.directory.find(row => row.id === mirrored.id).role, 'admin');
+    assert.equal(profiles.directory.find(row => row.id === mirrored.id).role, 'inventory');
     assert.ok(!profiles.directory.some(row => 'username' in row || 'lastLoginAt' in row || row.id === member.id));
     const list = await manage(personalSession);
     assert.equal(list.response.status, 200, JSON.stringify(list.payload));
     assert.equal(list.payload.members.find(row => row.id === mirrored.id).username, mirrored.username);
     const revision = list.payload.revision;
-    const draft = { username: 'by-terminal', password: 'only-at-center', name: '登记机创建', role: 'inventory',
+    const draft = { username: 'by-terminal', password: 'only-at-center', name: '登记机创建', role: 'member',
       groupId: mirrored.groupId, note: '负责设备' };
     assert.equal((await manage(personalSession, 'POST', '/api/owner/transfer', {}, revision)).response.status, 400);
     assert.equal((await manage(personalSession, 'POST', '/api/users', { ...draft, role: 'admin' }, revision)).response.status, 403);
@@ -1119,7 +1118,7 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal(web.members.find(row => row.id === createdRemotely.payload.user.id).note, '公开职责');
     assert.equal((await change('POST', userPath + '/reset-password', { newPassword: 'new-at-center' })).response.status, 200);
     assert.equal((await change('PATCH', userPath + '/status', { active: false })).response.status, 200);
-    assert.equal((await change('DELETE', userPath, {})).response.status, 200);
+    assert.equal((await change('DELETE', userPath, {})).response.status, 403);
     assert.equal((await personal(personalSession, 'other')).response.status, 403);
     const display = await personal(personalSession);
     assert.equal(display.response.status, 200, display.payload.error);
@@ -1150,7 +1149,7 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     assert.equal((await manage(lateSession)).response.status, 403);
     assert.equal((await manage(personalSession)).response.status, 503);
     const offlineProfiles = (await send(terminalOrigin, lateSession, '/api/bootstrap')).payload.labDirectory;
-    assert.equal(offlineProfiles.directory.find(row => row.id === mirrored.id).role, 'admin');
+    assert.equal(offlineProfiles.directory.find(row => row.id === mirrored.id).role, 'inventory');
     await send(terminalOrigin, personalSession, '/api/logout', {});
     assert.equal((await personal(personalSession)).response.status, 401);
     const lateMove = await send(terminalOrigin, lateSession, '/api/transactions', {
@@ -2824,14 +2823,14 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(historicalGroupRecord.groupName, '器件测试组');
   const updatedUser = await request(`/api/users/${createdUser.payload.user.id}`, {
     method: 'PATCH', session: admin,
-    body: { username: 'api_test_new', name: '更新后的成员', note: '负责器件测试组耗材', role: 'admin', groupId: createdGroup.payload.group.id, tagIds: [createdTag.payload.tag.id] },
+    body: { username: 'api_test_new', name: '更新后的成员', note: '负责器件测试组耗材', role: 'inventory', groupId: createdGroup.payload.group.id, tagIds: [createdTag.payload.tag.id] },
   });
   assert.equal(updatedUser.response.status, 200);
   assert.equal(updatedUser.payload.user.id, createdUser.payload.user.id);
   assert.equal(updatedUser.payload.user.username, 'api_test_new');
   assert.equal(updatedUser.payload.user.name, '更新后的成员');
   assert.equal(updatedUser.payload.user.note, '负责器件测试组耗材');
-  assert.equal(updatedUser.payload.user.role, 'admin');
+  assert.equal(updatedUser.payload.user.role, 'inventory');
   assert.deepEqual(updatedUser.payload.user.tagIds, [createdTag.payload.tag.id]);
   const afterUserRenameTransactions = await request('/api/transactions', { session: admin });
   const historicalUserRecord = afterUserRenameTransactions.payload.transactions.find((record) => record.note === '组织分组统计测试');
@@ -2839,7 +2838,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(historicalUserRecord.userName, '测试成员');
   const duplicateUsername = await request(`/api/users/${createdUser.payload.user.id}`, {
     method: 'PATCH', session: admin,
-    body: { username: 'STUDENT', name: '更新后的成员', role: 'admin', groupId: createdGroup.payload.group.id },
+    body: { username: 'STUDENT', name: '更新后的成员', role: 'inventory', groupId: createdGroup.payload.group.id },
   });
   assert.equal(duplicateUsername.response.status, 409);
 
@@ -2848,8 +2847,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
     method: 'PATCH', session: ordinaryAdmin,
     body: { name: '更新后的成员', note: '负责器件测试组耗材', groupId: adminBootstrap.payload.groups[0].id, tagIds: [createdTag.payload.tag.id] },
   });
-  assert.equal(ordinaryAdminSelfGroup.response.status, 200);
-  assert.equal(ordinaryAdminSelfGroup.payload.user.groupId, adminBootstrap.payload.groups[0].id);
+  assert.equal(ordinaryAdminSelfGroup.response.status, 403);
   const memberSelfGroup = await request('/api/profile', {
     method: 'PATCH', session: member,
     body: { name: '周子涵', note: '负责移液耗材', groupId: createdGroup.payload.group.id, tagIds: [] },
@@ -2859,7 +2857,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
     method: 'PATCH', session: ordinaryAdmin,
     body: { appName: '系统管理员已更新', labName: '示例材料研究实验室', brandIcon: '' },
   });
-  assert.equal(ordinaryAdminSettings.response.status, 200);
+  assert.equal(ordinaryAdminSettings.response.status, 403);
   const ordinaryAdminCreatesAdmin = await request('/api/users', {
     method: 'POST', session: ordinaryAdmin,
     body: { username: 'second_admin', name: '第二管理员', password: 'password8', role: 'admin', groupId: createdGroup.payload.group.id },
@@ -2871,7 +2869,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(ordinaryAdminManagesOwner.response.status, 403);
 
   const inventoryAccount = await request('/api/users', {
-    method: 'POST', session: ordinaryAdmin,
+    method: 'POST', session: admin,
     body: { username: 'inventory_manager', name: '库存管理员', password: 'inventory8', role: 'inventory', groupId: createdGroup.payload.group.id },
   });
   assert.equal(inventoryAccount.response.status, 201);
@@ -2879,7 +2877,14 @@ test('完整的耗材、权限和成员管理流程', async () => {
   const inventoryAdmin = await login('inventory_manager', 'inventory8');
   const inventoryBootstrap = await request('/api/bootstrap', { session: inventoryAdmin });
   assert.equal(inventoryBootstrap.response.status, 200);
-  assert.equal(inventoryBootstrap.payload.members.length, 0);
+  assert.ok(inventoryBootstrap.payload.members.some(row => row.username === 'student'));
+  assert.ok(inventoryBootstrap.payload.members.filter(row => row.isOwner || row.id === createdUser.payload.user.id)
+    .every(row => !('username' in row) && !('lastLoginAt' in row)));
+  assert.equal((await request('/api/users', { method: 'POST', session: inventoryAdmin,
+    body: { username: 'another_manager', password: 'password8', name: '拒绝授权', role: 'inventory' } })).response.status, 403);
+  assert.equal((await request('/api/users', { method: 'POST', session: admin,
+    body: { username: 'another_owner', password: 'password8', name: '拒绝第二位', role: 'admin' } })).response.status, 403);
+  assert.equal((await request('/api/bootstrap', { session: groupedMember })).response.status, 401);
   assert.ok(inventoryBootstrap.payload.transactions.some((record) => record.userName === '周子涵'));
   assert.equal((await request('/api/settings', {
     method: 'PATCH', session: inventoryAdmin,
@@ -2916,7 +2921,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal((await request('/api/audit-logs?cursor=invalid', { session: admin })).response.status, 400);
   assert.equal((await request('/api/users', {
     method: 'POST', session: inventoryAdmin,
-    body: { username: 'forbidden_member', name: '越权成员', password: 'password8', role: 'member' },
+    body: { username: 'forbidden_member', name: '越权成员', password: 'password8', role: 'inventory' },
   })).response.status, 403);
   const inventoryMaterial = await request('/api/materials', {
     method: 'POST', session: inventoryAdmin,
@@ -3001,10 +3006,10 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(positionedCorrection.response.status, 201, JSON.stringify(positionedCorrection.payload));
   assert.equal(positionedCorrection.payload.material.quantity, 2);
   assert.equal((await request(`/api/transactions/${positionOneInbound.id}/correction`, {
-    method: 'POST', session: ordinaryAdmin, body: { quantity: 1, reason: '不能重复冲销' },
+    method: 'POST', session: admin, body: { quantity: 1, reason: '不能重复冲销' },
   })).response.status, 409);
   const adminPositionCorrection = await request(`/api/transactions/${positionTwoInbound.id}/correction`, {
-    method: 'POST', session: ordinaryAdmin, body: { quantity: 1, reason: '管理员修正成员登记' },
+    method: 'POST', session: admin, body: { quantity: 1, reason: '管理员修正成员登记' },
   });
   assert.equal(adminPositionCorrection.response.status, 201);
   assert.equal((await request(`/api/inventory-units/${probeBox.payload.unit.id}/operation`, {
@@ -3069,7 +3074,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(inventoryManagerCannotUseClaimed.response.status, 403);
   assert.match(inventoryManagerCannotUseClaimed.payload.error, /只有自用人/);
   const systemAdminCannotUseClaimed = await request(`/api/inventory-units/${probeBox.payload.unit.id}/operation`, {
-    method: 'POST', session: ordinaryAdmin,
+    method: 'POST', session: admin,
     body: { operation: 'use', quantity: 1, fromStatusId: newStatus.id, fromAccessScope: 'user', fromOwnerUserId: studentUser.id, fromPositionCode: '2-1' },
   });
   assert.equal(systemAdminCannotUseClaimed.response.status, 403);
@@ -3221,20 +3226,20 @@ test('完整的耗材、权限和成员管理流程', async () => {
   });
   assert.equal(inventoryManagerCannotInboundForStudent.response.status, 403);
   const adminCanInboundForStudent = await request(`/api/inventory-units/${probeBox.payload.unit.id}/operation`, {
-    method: 'POST', session: ordinaryAdmin,
+    method: 'POST', session: admin,
     body: { operation: 'in', quantity: 1, toStatusId: usedStatus.id, toAccessScope: 'user', toOwnerUserId: studentUser.id, toPositionCode: '3-2' },
   });
   assert.equal(adminCanInboundForStudent.response.status, 200);
   assert.equal((await request(`/api/inventory-units/${probeBox.payload.unit.id}/operation`, {
-    method: 'POST', session: ordinaryAdmin,
+    method: 'POST', session: admin,
     body: { operation: 'in', quantity: 1, toStatusId: newStatus.id, toAccessScope: 'shared', toPositionCode: '3-2' },
   })).response.status, 409);
   assert.equal((await request(`/api/inventory-units/${probeBox.payload.unit.id}/operation`, {
-    method: 'POST', session: ordinaryAdmin,
+    method: 'POST', session: admin,
     body: { operation: 'in', quantity: 2, toStatusId: newStatus.id, toAccessScope: 'shared', toPositionCode: '9-9' },
   })).response.status, 400);
   assert.equal((await request(`/api/inventory-units/${probeBox.payload.unit.id}/operation`, {
-    method: 'POST', session: ordinaryAdmin,
+    method: 'POST', session: admin,
     body: {
       operation: 'out', quantity: 1, fromStatusId: usedStatus.id, fromAccessScope: 'user',
       fromOwnerUserId: studentUser.id, fromPositionCode: '3-2', counterparty: '权限回归清理',
@@ -3266,7 +3271,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(peerReleasesProbe.response.status, 200);
 
   const inactiveOwnerProbe = await request(`/api/inventory-units/${probeBox.payload.unit.id}/operation`, {
-    method: 'POST', session: ordinaryAdmin,
+    method: 'POST', session: admin,
     body: {
       operation: 'in', quantity: 1, toStatusId: usedStatus.id,
       toAccessScope: 'user', toOwnerUserId: probePeerAccount.payload.user.id, toPositionCode: '4-1',
@@ -3275,15 +3280,15 @@ test('完整的耗材、权限和成员管理流程', async () => {
   });
   assert.equal(inactiveOwnerProbe.response.status, 200);
   assert.equal((await request(`/api/users/${probePeerAccount.payload.user.id}/status`, {
-    method: 'PATCH', session: ordinaryAdmin, body: { active: false },
+    method: 'PATCH', session: admin, body: { active: false },
   })).response.status, 200);
   const deleteOwnerWithInventory = await request(`/api/users/${probePeerAccount.payload.user.id}`, {
-    method: 'DELETE', session: ordinaryAdmin,
+    method: 'DELETE', session: admin,
   });
   assert.equal(deleteOwnerWithInventory.response.status, 409);
   assert.match(deleteOwnerWithInventory.payload.error, /自用库存/);
   const releaseInactiveOwnerProbe = await request(`/api/inventory-units/${probeBox.payload.unit.id}/operation`, {
-    method: 'POST', session: ordinaryAdmin,
+    method: 'POST', session: admin,
     body: {
       operation: 'access_change', quantity: 1,
       fromStatusId: usedStatus.id, fromAccessScope: 'user', fromOwnerUserId: probePeerAccount.payload.user.id, fromPositionCode: '4-1',
@@ -3296,7 +3301,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: { operation: 'out', quantity: 1, fromStatusId: usedStatus.id, fromAccessScope: 'shared', fromPositionCode: '4-1' },
   })).response.status, 200);
   assert.equal((await request(`/api/users/${probePeerAccount.payload.user.id}/status`, {
-    method: 'PATCH', session: ordinaryAdmin, body: { active: true },
+    method: 'PATCH', session: admin, body: { active: true },
   })).response.status, 200);
   const reenabledProbePeer = await login('probe_peer', 'probepass8');
 
@@ -3465,7 +3470,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
     method: 'PATCH', session: inventoryAdmin, body: { status: 'active' },
   })).response.status, 200);
   const deleteEmptyTrackedMaterial = await request(`/api/materials/${trackedProbe.payload.material.id}`, {
-    method: 'DELETE', session: ordinaryAdmin,
+    method: 'DELETE', session: admin,
   });
   assert.equal(deleteEmptyTrackedMaterial.response.status, 200);
   assert.equal((await request(`/api/inventory-units?unitId=${probeBox.payload.unit.id}`, { session: member })).response.status, 404);
@@ -3575,7 +3580,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: { operation: 'out', quantity: 1, fromStatusId: genericNewStatus.id, fromAccessScope: 'shared' },
   })).response.status, 200);
   assert.equal((await request(`/api/materials/${genericTrackedMaterial.payload.material.id}`, {
-    method: 'DELETE', session: ordinaryAdmin,
+    method: 'DELETE', session: admin,
   })).response.status, 200);
 
   const archiveByInventoryAdmin = await request(`/api/materials/${zeroStockMaterial.payload.material.id}/status`, {
@@ -3606,9 +3611,9 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(archiveForDelete.response.status, 200);
   const forbiddenPermanentDelete = await request(`/api/materials/${zeroStockMaterial.payload.material.id}`, { method: 'DELETE', session: inventoryAdmin });
   assert.equal(forbiddenPermanentDelete.response.status, 403);
-  const permanentDelete = await request(`/api/materials/${zeroStockMaterial.payload.material.id}`, { method: 'DELETE', session: ordinaryAdmin });
+  const permanentDelete = await request(`/api/materials/${zeroStockMaterial.payload.material.id}`, { method: 'DELETE', session: admin });
   assert.equal(permanentDelete.response.status, 200);
-  const afterPermanentDelete = await request('/api/bootstrap', { session: ordinaryAdmin });
+  const afterPermanentDelete = await request('/api/bootstrap', { session: admin });
   assert.equal(afterPermanentDelete.payload.materials.some((material) => material.id === zeroStockMaterial.payload.material.id), false);
   const historicalMaterial = await request('/api/transactions', {
     method: 'POST', session: member,
@@ -3620,25 +3625,28 @@ test('完整的耗材、权限和成员管理流程', async () => {
     body: { type: 'out', materialId: historicalMaterial.payload.material.id, quantity: 2, counterparty: '删除保留流水测试' },
   })).response.status, 201);
   assert.equal((await request(`/api/materials/${historicalMaterial.payload.material.id}`, {
-    method: 'DELETE', session: ordinaryAdmin,
+    method: 'DELETE', session: admin,
   })).response.status, 200);
-  const afterHistoricalDelete = await request('/api/bootstrap', { session: ordinaryAdmin });
+  const afterHistoricalDelete = await request('/api/bootstrap', { session: admin });
   assert.equal(afterHistoricalDelete.payload.materials.some((material) => material.id === historicalMaterial.payload.material.id), false);
   assert.equal(afterHistoricalDelete.payload.transactions.filter((record) => record.materialId === historicalMaterial.payload.material.id).length, 2);
   assert.equal((await request('/api/import', {
     method: 'POST', session: inventoryAdmin,
     body: { rows: [{ name: '库存管理员创建的耗材', category: '测试', quantity: 3, safetyStock: 2, unit: '件', spec: 'A 型' }] },
   })).response.status, 200);
-  const stockedDelete = await request(`/api/materials/${inventoryMaterial.payload.material.id}`, { method: 'DELETE', session: ordinaryAdmin });
+  const stockedDelete = await request(`/api/materials/${inventoryMaterial.payload.material.id}`, { method: 'DELETE', session: admin });
   assert.equal(stockedDelete.response.status, 409);
   assert.match(stockedDelete.payload.error, /仍有库存/);
 
   const transferTarget = await request('/api/users', {
     method: 'POST', session: admin,
-    body: { username: 'owner_successor', name: '第二位老师', password: 'ownerpass8', role: 'admin', groupId: adminBootstrap.payload.groups[0].id },
+    body: { username: 'owner_successor', name: '第二位老师', password: 'ownerpass8', role: 'inventory', groupId: adminBootstrap.payload.groups[0].id },
   });
   assert.equal(transferTarget.response.status, 201);
-  assert.equal(transferTarget.payload.user.role, 'admin');
+  assert.equal((await request('/api/owner/transfer', {
+    method: 'POST', session: ordinaryAdmin, body: { currentPassword: 'oldpass1', targetUserId: transferTarget.payload.user.id },
+  })).response.status, 403);
+  assert.equal(transferTarget.payload.user.role, 'inventory');
   assert.equal((await request(`/api/users/${transferTarget.payload.user.id}/reset-password`, {
     method: 'POST', session: ordinaryAdmin, body: { newPassword: 'forbidden9' },
   })).response.status, 403);
@@ -3695,7 +3703,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(afterOrganizationCleanup.payload.tags.some((tag) => tag.id === createdTag.payload.tag.id), false);
   assert.equal(afterOrganizationCleanupTransactions.payload.transactions.find((record) => record.note === '组织分组统计测试').groupName, '器件测试组');
 
-  const successorSession = await login('owner_successor', 'ownerpass8');
+  const beforeTransfer = await login('owner_successor', 'ownerpass8');
   const wrongTransferPassword = await request('/api/owner/transfer', {
     method: 'POST', session: admin,
     body: { targetUserId: transferTarget.payload.user.id, currentPassword: 'wrong-password' },
@@ -3709,7 +3717,12 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal(transferred.payload.owner.isOwner, true);
   assert.equal(transferred.payload.user.isOwner, false);
   assert.equal((await request('/api/bootstrap', { session: admin })).payload.user.isOwner, false);
-  assert.equal((await request('/api/bootstrap', { session: successorSession })).payload.user.isOwner, true);
+  assert.equal(transferred.payload.user.role, 'member');
+  assert.equal((await request('/api/bootstrap', { session: beforeTransfer })).response.status, 401);
+  const successorSession = await login('owner_successor', 'ownerpass8');
+  const handover = (await request('/api/bootstrap', { session: successorSession })).payload;
+  assert.equal(handover.user.isOwner, true);
+  assert.deepEqual(handover.members.filter(row => row.role === 'admin').map(row => row.id), [handover.user.id]);
   assert.equal((await request('/api/users', {
     method: 'POST', session: admin,
     body: { username: 'old_owner_admin', name: '不应创建', password: 'password8', role: 'admin' },
@@ -3736,7 +3749,7 @@ test('完整的耗材、权限和成员管理流程', async () => {
   assert.equal((await request('/api/bootstrap', { session: recoveredOwner })).payload.user.isOwner, true);
   const createdByRecoveredOwner = await request('/api/users', {
     method: 'POST', session: recoveredOwner,
-    body: { username: 'second_system_admin', name: '另一位老师', password: 'password8', role: 'admin', groupId: adminBootstrap.payload.groups[0].id },
+    body: { username: 'second_system_admin', name: '另一位老师', password: 'password8', role: 'inventory', groupId: adminBootstrap.payload.groups[0].id },
   });
   assert.equal(createdByRecoveredOwner.response.status, 201);
 
@@ -3858,6 +3871,9 @@ test('旧角色约束会自动迁移并保留所有者与账号数据', async ()
     database.prepare('INSERT INTO groups (id, name, is_default) VALUES (?, ?, 1)').run(groupId, '默认组');
     database.prepare('INSERT INTO users (id, username, name, role, group_id, active, salt, password_hash, last_login_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?, NULL)')
       .run(ownerId, 'legacy_admin', '旧系统所有者', 'admin', groupId, credentials.salt, credentials.passwordHash);
+    const formerAdminId = randomUUID();
+    database.prepare("INSERT INTO users (id, username, name, role, group_id, active, salt, password_hash, last_login_at) VALUES (?, 'legacy_second', '旧管理员', 'admin', ?, 1, ?, ?, NULL)")
+      .run(formerAdminId, groupId, credentials.salt, credentials.passwordHash);
     database.close();
 
     legacyServer = await startServer(origin, legacyDataDir);
@@ -3865,6 +3881,9 @@ test('旧角色约束会自动迁移并保留所有者与账号数据', async ()
     const bootstrap = await request('/api/bootstrap', { session: legacyOwner, origin });
     assert.equal(bootstrap.payload.user.id, ownerId);
     assert.equal(bootstrap.payload.user.isOwner, true);
+    assert.equal(bootstrap.payload.members.find(row => row.id === formerAdminId).role, 'inventory');
+    const former = await login('legacy_second', 'legacy-pass8', origin);
+    assert.equal((await request('/api/audit-logs', { session: former, origin })).response.status, 403);
     const inventoryUser = await request('/api/users', {
       method: 'POST', session: legacyOwner, origin,
       body: { username: 'migrated_inventory', name: '迁移后库存管理员', password: 'password8', role: 'inventory', groupId },
@@ -4091,13 +4110,13 @@ test('只有系统管理员可以检测并修复旧库存位置冲突，且保�
       method: 'POST', session: refreshedOwner, origin,
       body: { username: 'anomaly_admin', name: '异常管理员', password: 'anomaly88', role: 'admin', groupId: ownerBootstrap.payload.groups[0].id },
     });
-    assert.equal(secondAdmin.response.status, 201, JSON.stringify(secondAdmin.payload));
+    assert.equal(secondAdmin.response.status, 403);
     const inventoryAccount = await request('/api/users', {
       method: 'POST', session: refreshedOwner, origin,
       body: { username: 'anomaly_inventory', name: '异常库存员', password: 'inventory88', role: 'inventory', groupId: ownerBootstrap.payload.groups[0].id },
     });
     assert.equal(inventoryAccount.response.status, 201, JSON.stringify(inventoryAccount.payload));
-    const systemAdmin = await login('anomaly_admin', 'anomaly88', origin);
+    const systemAdmin = refreshedOwner;
     const inventoryAdmin = await login('anomaly_inventory', 'inventory88', origin);
     assert.equal((await request(`/api/inventory-anomalies?materialId=${material.payload.material.id}`, { session: inventoryAdmin, origin })).response.status, 403);
 

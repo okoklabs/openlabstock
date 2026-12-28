@@ -542,7 +542,7 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await selectSettingsCategory(dialog, 'data');
     const openRestore = () => dialog.getByText('从备份恢复 / 换电脑', { exact: true }).click();
     const file = dialog.getByLabel('OpenLabStock 备份文件');
-    const password = dialog.getByLabel('当前系统的所有者密码');
+    const password = dialog.getByLabel('当前系统管理员密码');
     const authorize = dialog.getByRole('button', { name: '验证密码' });
     const restore = dialog.getByRole('button', { name: '替换并恢复', exact: true });
     const status = dialog.locator('[data-database-restore-status]');
@@ -566,7 +566,7 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
     await expect(restore).toBeHidden();
     await verifyPassword(newPassword);
     await expect(restore).toBeFocused();
-    await expect(status).toContainText('所有者密码已验证');
+    await expect(status).toContainText('系统管理员密码已验证');
     await expect(password).toBeHidden();
     await expect(authorize).toBeHidden();
     await expect(password).toHaveValue('');
@@ -1472,7 +1472,7 @@ test('完整核对清单支持跨页搜索，服务器离线后仍能核对', { 
     await historySearch.fill('旧采购单');
     await expect(localRows).toHaveCount(1);
     await expect(localRows.first()).toContainText('来源：旧采购单');
-    await expect(localRows.first()).toContainText('登记时：系统所有者');
+    await expect(localRows.first()).toContainText('登记时：系统管理员');
     await duplicate.click();
     await expect(result).toHaveCount(0);
     await expect(duplicate).toHaveAttribute('aria-pressed', 'false');
@@ -3130,17 +3130,18 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
       expect((await centerStock()).members.some(row => row.username === 'paired-colleague')).toBe(true);
       await manager.request.post(terminal.url + '/api/logout', { data: {} });
       await loginAs(user.username, 'camera-sync-fixture');
-      await expect(manager.locator('[data-add-member]')).toBeHidden();
-      await expect(manager.locator('[data-directory-body]')).not.toContainText('camera-sync-member');
-      const denied = await manager.request.post(terminal.url + '/api/warehouse/member-management',
+      await expect(manager.locator('[data-add-member]')).toBeVisible();
+      await expect(manager.getByRole('button', { name: '管理成员 新同事' })).toBeVisible();
+      const allowed = await manager.request.post(terminal.url + '/api/warehouse/member-management',
         { data: { method: 'GET', path: '/api/users' } });
-      expect(denied.status()).toBe(403);
+      expect(allowed.status()).toBe(200);
+      expect((await allowed.json()).members.find(row => row.isOwner)).not.toHaveProperty('username');
       offline = true;
       await manager.reload();
       await expect(manager.locator('[data-directory-body]')).toBeVisible();
       await expect(manager.locator('[data-member-action]')).toHaveCount(0);
       await expect(manager.locator('[data-directory-body]')).toContainText('管理试剂耗材');
-      await expect(manager.locator('[data-directory-body]')).toContainText('系统所有者');
+      await expect(manager.locator('[data-directory-body]')).toContainText('系统管理员');
     } finally {
       offline = false;
       await manager.close();
@@ -4327,7 +4328,7 @@ test('无服务器的独立账本可分配管理员，普通成员可查公开�
     const add = page.locator('[data-add-member]');
     await openAs('warehouse-admin');
     await expect(page.locator('[data-members-page-description]')).toContainText('无需联网');
-    for (const [username, name, role] of [['local-admin', '林老师', '系统管理员'], ['local-stock', '王同学', '库存管理员'], ['local-member', '何同学', '普通成员']]) {
+    for (const [username, name, role] of [['local-admin', '林老师', '库存管理员'], ['local-stock', '王同学', '库存管理员'], ['local-member', '何同学', '成员']]) {
       await add.click();
       await page.locator('#member-name').fill(name);
       await page.locator('#member-username').fill(username);
@@ -4344,7 +4345,16 @@ test('无服务器的独立账本可分配管理员，普通成员可查公开�
     await openAs('local-admin');
     await expect(add).toBeVisible();
     await post('/api/logout', {});
-    for (const username of ['local-stock', 'local-member']) {
+    await openAs('local-stock');
+    await expect(add).toBeVisible();
+    await expect(page.locator('[data-member-action]')).toHaveCount(1);
+    await page.getByRole('button', { name: '管理成员 何同学' }).click();
+    await expect(page.locator('[data-delete-member]')).toBeHidden();
+    await expect(page.locator('[data-owner-transfer-section]')).toBeHidden();
+    await expect(page.locator('[data-save-member-info]')).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('manager-access.png') });
+    await post('/api/logout', {});
+    for (const username of ['local-member']) {
       await openAs(username);
       await expect(add).toBeHidden();
       await expect(page.locator('[data-member-action]')).toHaveCount(0);
@@ -4368,7 +4378,7 @@ test('无服务器的独立账本可分配管理员，普通成员可查公开�
   }
 });
 
-test('独立账本交接须先任命管理员，转移后新旧账号权限立即生效', { tag: '@flow-password' }, async ({ page, request }, testInfo) => {
+test('独立账本直接交接给成员，接任人旧会话失效', { tag: '@flow-password' }, async ({ page, request }, testInfo) => {
   const password = 'handover-owner';
   const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: password });
   try {
@@ -4379,24 +4389,19 @@ test('独立账本交接须先任命管理员，转移后新旧账号权限立�
     await page.goto(app.url + '/?view=members');
     const manage = page.getByRole('button', { name: '管理成员 接任人' });
     await manage.click();
-    await expect(page.locator('[data-handover-hint]')).toContainText('先将接任人设为系统管理员');
-    await expect(page.locator('[data-owner-transfer-section]')).toBeHidden();
-    const field = page.locator('.field').filter({ has: page.locator('#member-action-role') });
-    await field.locator('.m3-select-trigger').click();
-    await field.locator('.m3-select-option').filter({ hasText: '系统管理员' }).click();
-    await page.locator('[data-save-member-info]').click();
-    await expect(page.locator('[data-toast-message]')).toHaveText('成员信息已保存');
+    await expect(page.locator('#member-action-role option[value="admin"]')).toHaveCount(0);
     expect((await post(request, '/api/login', successor)).ok()).toBe(true);
-    await manage.click();
-    await expect(page.locator('[data-handover-hint]')).toBeHidden();
-    await expect(page.locator('[data-owner-transfer-section]')).toContainText('请先备份账本');
+    await expect(page.locator('[data-owner-transfer-section]')).toContainText('你将变为成员');
+    await page.locator('[data-owner-transfer-section] summary').click();
     await page.locator('#owner-transfer-password').scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('handover.png') });
     await page.locator('#owner-transfer-password').fill(password);
     await page.locator('[data-owner-transfer-form] button[type=submit]').click();
-    await page.getByRole('button', { name: '确认转移', exact: true }).click();
-    await expect(page.locator('[data-toast-message]')).toContainText('系统所有权已转移');
-    expect((await readBootstrap(page)).user).toMatchObject({ role: 'admin', isOwner: false });
+    await page.getByRole('button', { name: '确认交接', exact: true }).click();
+    await expect(page.locator('[data-toast-message]')).toContainText('已交接给');
+    expect((await readBootstrap(page)).user).toMatchObject({ role: 'member', isOwner: false });
+    expect((await request.get(app.url + '/api/bootstrap')).status()).toBe(401);
+    expect((await post(request, '/api/login', successor)).ok()).toBe(true);
     expect((await (await request.get(app.url + '/api/bootstrap')).json()).user).toMatchObject({ username: successor.username, isOwner: true });
     await expect(page.locator('[data-directory-description]')).not.toContainText('转移所有权');
   } finally {

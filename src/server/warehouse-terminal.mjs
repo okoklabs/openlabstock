@@ -94,10 +94,10 @@ export function createWarehouseTerminal({ sendJson, readJsonBody, getSession, ca
   }
 
   function managedMember(view, actor, userId) {
-    if (actor.role !== 'admin') throw failure(403, '只有系统所有者或系统管理员可以管理其他成员的登记凭证。');
+    if (actor.role !== 'admin') throw failure(403, '只有系统管理员可以管理其他成员的登记凭证。');
     const target = view.readActiveUser(String(userId ?? ''));
     if (!target) throw failure(404, '请选择启用中的成员。');
-    if (!canManageUser(actor, target)) throw failure(403, '不能管理系统所有者或其他系统管理员的登记凭证。');
+    if (!canManageUser(actor, target)) throw failure(403, '不能管理该账号的登记凭证。');
     return target;
   }
 
