@@ -1712,7 +1712,7 @@ function updateMaterialSelection() {
       ? '选择已有耗材，或直接填写新耗材名称入库'
       : '请选择已有耗材；新耗材请联系库存管理员建档';
   }
-  showCatalogDetails(material, isNewInbound);
+  showCatalogDetails(material, isNewInbound || Boolean(!materialName && transactionModal?.classList.contains('first-entry')));
   if (state?.warehouseSelection) {
     if (transactionSubtitle) transactionSubtitle.textContent = '只更新所选仓库的库存。';
     void updateWarehouseSelection(material);

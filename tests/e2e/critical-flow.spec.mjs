@@ -1053,7 +1053,12 @@ test('单机首次入库只需三项，预览不写入，丢失回执重试只�
     const form = page.locator('[data-transaction-form]');
     const save = form.getByRole('button', { name: '保存记录' });
     const unit = form.locator('#material-unit');
-    await expect(form.locator('input:visible')).toHaveCount(3);
+    const required = form.locator('input:required:visible, textarea:required:visible');
+    const optional = form.locator('input:optional:visible, textarea:optional:visible');
+    await expect(required).toHaveCount(3);
+    await expect(optional).toHaveCount(2);
+    await expect(form.locator('#entry-storage-location')).toBeVisible();
+    await expect(form.locator('#entry-material-note')).toBeVisible();
     await expect(unit).toHaveValue('');
     await form.getByLabel('耗材名称').fill('丁腈手套');
     await form.getByRole('spinbutton', { name: '数量' }).fill('0');
@@ -1066,7 +1071,8 @@ test('单机首次入库只需三项，预览不写入，丢失回执重试只�
     await expect(preview).toContainText('10 双');
     await form.locator('[data-pick-unit="盒"]').click();
     await expect(preview).toContainText('丁腈手套 · 10 盒');
-    await expect(form.locator('input:visible')).toHaveCount(3);
+    await expect(required).toHaveCount(3);
+    await expect(optional).toHaveCount(2);
     await expect(save).toBeInViewport({ ratio: 0.99 });
     expect((await readBootstrap(page)).transactionTotal).toBe(0);
     const ids = [];
