@@ -4,6 +4,7 @@ import { reviewQuantityImport } from '../../packages/core/src/application/invent
 const headers = {
   name: ['耗材名称', '名称', '品名', '物料名称', 'name'], quantity: ['当前库存', '数量', '库存数量', '现有库存', '库存', 'quantity'],
   category: ['分类', '耗材分类', 'category'], safetyStock: ['安全库存', 'safetystock'],
+  storageLocation: ['存放位置', '存放地点', '位置', 'storagelocation'], materialNote: ['耗材备注', '物料备注', 'materialnote'],
   unit: ['单位', '计量单位', '库存单位', 'unit'], spec: ['规格', '规格型号', '规格/型号', '规格、型号', '型号', 'spec'],
 };
 
@@ -11,9 +12,9 @@ export function downloadImportTemplate(xlsx: typeof import('xlsx'), prefix: stri
   const book = xlsx.utils.book_new();
   // Keep examples off the data sheet so an unedited template never adds stock.
   const inventory = xlsx.utils.aoa_to_sheet([[
-    '耗材名称（必填）', '当前库存（必填）', '单位（新建必填）', '规格/型号（选填）', '分类（选填）', '安全库存（选填）',
+    '耗材名称（必填）', '当前库存（必填）', '单位（新建必填）', '规格/型号（选填）', '分类（选填）', '安全库存（选填）', '存放位置（选填）', '耗材备注（选填）',
   ]]);
-  inventory['!cols'] = [34, 23, 18, 28, 22, 24].map(wch => ({ wch }));
+  inventory['!cols'] = [34, 23, 18, 28, 22, 24, 30, 40].map(wch => ({ wch }));
   const guide = xlsx.utils.aoa_to_sheet([
     ['填写说明', '在「可导入库存」从第 2 行填写，每行一种耗材，最多 500 行。', '示例'],
     ['耗材名称（必填）', '按名称匹配。不同规格请在名称中注明，避免重名。', '丁腈手套 M 号'],
@@ -22,6 +23,8 @@ export function downloadImportTemplate(xlsx: typeof import('xlsx'), prefix: stri
     ['规格/型号（选填）', '填写尺寸、容量或包装说明，不参与数量换算。', 'M 号，100 只/盒'],
     ['分类（选填）', '同类耗材可填相同分类，新耗材默认为「未分类」。', '防护用品'],
     ['安全库存（选填）', '库存提醒的参考数量，新耗材默认 0。', 3],
+    ['存放位置（选填）', '写明房间、柜号和层数。留空保留原位置。', '302 室 · B 柜 · 第 2 层'],
+    ['耗材备注（选填）', '成员都能看到。留空保留原备注。', '整盒取用，拆封后放回原处'],
     ['更新已有耗材', '选填项留空保留原值。整行空白会跳过，缺必填项会提示行号。'],
     ['导入前核对', '只导入普通数量库存。请核对预览中的增减，再确认导入。'],
   ]);
@@ -150,7 +153,13 @@ export function setupInventoryImport(options: Options) {
     let added = 0, reduced = 0, changes = 0;
     const payload = entries.map((item, index) => {
       const { existing, name, unit, quantity, category, spec, safetyStock, delta } = item;
-      const changed = !existing || delta !== 0 || category !== existing.category || spec !== existing.spec
+      const fields = item.details as { storageLocation?: string; materialNote?: string };
+      const updates = (['storageLocation', 'materialNote'] as const).flatMap(key => {
+        const value = fields[key];
+        const old = existing?.[key];
+        return value && value !== old ? [(key === 'storageLocation' ? '位置 ' : '备注 ') + (old ? old + ' → ' : '') + value] : [];
+      });
+      const changed = !existing || updates.length > 0 || delta !== 0 || category !== existing.category || spec !== existing.spec
         || safetyStock !== existing.safetyStock || unit !== existing.unit;
       if (!existing) added++;
       if (delta < 0) reduced++;
@@ -158,11 +167,11 @@ export function setupInventoryImport(options: Options) {
       const action = !existing ? '新增' : delta < 0 ? '减少' : delta > 0 ? '增加' : changed ? '更新资料' : '不变';
       const before = existing ? `${options.number(existing.quantity)} ${existing.unit} → ` : '';
       const details = spec && spec !== existing?.spec ? name + ' · ' + (existing?.spec ? existing.spec + ' → ' : '') + spec : name;
-      const row = line(`第 ${item.number} 行`, details, action + '  ' + before + options.number(quantity) + ' ' + unit);
+      const row = line(`第 ${item.number} 行`, [details, ...updates].join(' · '), action + '  ' + before + options.number(quantity) + ' ' + unit);
       row.classList.toggle('import-reduction', delta < 0);
       body.append(row);
       const expected = existing ? { id: existing.id, quantity: existing.quantity, unit: existing.unit, updatedAt: existing.updatedAt } : null;
-      return { name, unit, quantity, category, spec, safetyStock, expected, sheetRow: rows[index].sheetRow };
+      return { name, unit, quantity, category, spec, safetyStock, ...fields, expected, sheetRow: rows[index].sheetRow };
     });
     table.replaceChildren(body);
     message(`${source} · 共 ${entries.length} 行，新增 ${added} 种，更新 ${changes - added} 种`

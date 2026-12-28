@@ -18,7 +18,8 @@ export function warehouseCatalog(db, { target, query, userId, quantityOnly, cate
     return { categories: rows.map(row => row.category) };
   }
   const items = [];
-  const matches = (name, spec) => !query || (name + ' ' + spec).toLowerCase().includes(query);
+  const matches = (...fields) => !query || fields.join(' ').toLowerCase().includes(query);
+  const details = (location, note) => ({ ...(location && { storageLocation: location }), ...(note && { materialNote: note }) });
   const limit = 30;
   let more = false;
   const include = () => {
@@ -30,35 +31,35 @@ export function warehouseCatalog(db, { target, query, userId, quantityOnly, cate
   if (target?.type === 'unit' && quantityOnly) return { unsupported: true };
   if (target?.type === 'material') target = { ...target, id: resolveMaterialLabel(db, target.id) };
   if (target?.type !== 'unit') {
-    const sql = 'SELECT id, name, spec, unit, quantity, tracking_mode FROM materials WHERE active = 1';
+    const sql = 'SELECT id, name, spec, unit, quantity, storage_location, material_note, tracking_mode FROM materials WHERE active = 1';
     const rows = target ? db.prepare(sql + ' AND id = ?').iterate(target.id)
       : db.prepare(sql + " AND tracking_mode = 'quantity' AND (? IS NULL OR category = ?) ORDER BY rowid").iterate(category ?? null, category ?? null);
-    for (const { id, name, spec, unit, quantity, tracking_mode } of rows) {
+    for (const { id, name, spec, unit, quantity, storage_location, material_note, tracking_mode } of rows) {
       if (tracking_mode !== 'quantity') {
         if (quantityOnly) return { unsupported: true };
         tracked = true;
         break;
       }
-      if (matches(name, spec) && include()) items.push({ id, name, spec, unit, quantity, kind: 'material' });
+      if (matches(name, spec, storage_location, material_note) && include()) items.push({ ...details(storage_location, material_note), id, name, spec, unit, quantity, kind: 'material' });
       if (more || target) return { items, more };
     }
     if (quantityOnly || (target && !tracked)) return { items };
   }
 
   const sql = `SELECT u.id, u.material_id AS materialId, u.unit_type AS unitType, u.label,
-    u.position_code AS positionCode, m.name, m.unit FROM inventory_units u
+    u.position_code AS positionCode, m.name, m.unit, m.storage_location, m.material_note FROM inventory_units u
     JOIN materials m ON m.id = u.material_id WHERE u.active = 1 AND m.active = 1`;
   const rows = target ? db.prepare(sql + (target.type === 'unit' ? ' AND u.id = ?' : ' AND u.material_id = ? ORDER BY u.rowid')).iterate(target.id)
     : db.prepare(sql + ' AND (? IS NULL OR m.category = ?) ORDER BY u.rowid').iterate(category ?? null, category ?? null);
   const selected = new Map();
   for (const row of rows) {
     const spec = inventoryUnitDisplayLabel(row);
-    if (!matches(row.name, spec)) continue;
+    if (!matches(row.name, spec, row.storage_location, row.material_note)) continue;
     if (!include()) {
       if (more) break;
       continue;
     }
-    const item = { id: row.id, materialId: row.materialId, kind: 'unit', name: row.name, spec, unit: row.unit, choices: [] };
+    const item = { ...details(row.storage_location, row.material_note), id: row.id, materialId: row.materialId, kind: 'unit', name: row.name, spec, unit: row.unit, choices: [] };
     selected.set(row.id, item);
     items.push(item);
   }

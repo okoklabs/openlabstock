@@ -19,6 +19,7 @@ import { serializeMigration, decodeMigration, validateMigration, sendMigration, 
 import { brandIconResource, brandIconUrl, isBrandIconUrl, normalizeBrandIcon } from './src/server/brand-icon.mjs';
 import { createLoginProtection, loginAccountAttemptKey } from './src/server/login-attempts.mjs';
 import { executeQuantityImport } from './packages/core/src/application/inventory/execute-quantity-import.mjs';
+import { hasMaterialDetails, planMaterialDetails } from './packages/core/src/domain/inventory/material-details.mjs';
 import { executeQuantityRegistration, executeWarehouseQuantityRegistration } from './packages/core/src/application/inventory/quantity-registration.mjs';
 import { createStockCorrection, executeQuantityCorrection, parseStockCorrection } from './packages/core/src/application/inventory/stock-correction.mjs';
 import { monthlyActivity, recentlyUsedMaterialIds } from './packages/core/src/domain/inventory/activity.mjs';
@@ -393,6 +394,8 @@ function normalizeStore(input) {
     material.trackingMode = ['quantity', 'stateful', 'tracked'].includes(material.trackingMode) ? material.trackingMode : 'quantity';
     material.expiryWarningDays = normalizeExpiryWarningDays(material.expiryWarningDays);
     material.positionCodeHelp = typeof material.positionCodeHelp === 'string' ? material.positionCodeHelp : '';
+    material.storageLocation ??= '';
+    material.materialNote ??= '';
     material.usageContextHelp = typeof material.usageContextHelp === 'string' ? material.usageContextHelp : '';
   });
   const usersById = new Map(store.users.map((user) => [user.id, user]));
@@ -1333,6 +1336,12 @@ function registrationError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
 }
 
+function catalogDetails(input, current) {
+  const details = planMaterialDetails(input, current);
+  if (details.error) throw registrationError(details.conflict ? 409 : 400, details.error);
+  return details.fields;
+}
+
 async function registerQuantity(view, user, input) {
   const plan = await executeQuantityRegistration({ input, user, repository: quantityRepository(view, writeStore),
     now: new Date(), createId: randomUUID });
@@ -1562,7 +1571,9 @@ async function registerAndQueueWorkbench(request, response, view, user, kind, id
   const registration = normalizeWarehouseRegistration({ kind, id, input });
   const requestedTime = input.occurredAt ? occurredAtFromInput(input.occurredAt) : null;
   const warehouseId = scopedReceiver ? input.warehouseId : undefined;
-  const hash = createHash('sha256').update(JSON.stringify({ registration, requestedTime, warehouseId })).digest('hex');
+  const changes = scopedReceiver && hasMaterialDetails(input)
+    ? { storageLocation: input.storageLocation, materialNote: input.materialNote, expectedDetails: input.expectedDetails } : undefined;
+  const hash = createHash('sha256').update(JSON.stringify({ registration, requestedTime, warehouseId, changes })).digest('hex');
   const previous = view.findWarehouseReceipt(user.id, requestId);
   if (previous) {
     if (previous.input_hash !== hash) return sendJson(response, 409, { error: '此登记编号已用于不同的内容，请重新打开表单。' });
@@ -1575,6 +1586,11 @@ async function registerAndQueueWorkbench(request, response, view, user, kind, id
       input: { ...registration.input, materialId: registration.id, occurredAt },
     });
     if (!plan.ok) throw registrationError({ invalid: 400, not_found: 404, conflict: 409 }[plan.reason], plan.error);
+    if (changes) {
+      const location = view.materialWarehouses(id).find(row => row.id === warehouseId)?.storageLocation;
+      const details = catalogDetails(changes, { storageLocation: location, materialNote: view.readMaterial(id).materialNote });
+      view.updateWarehouseDetails(warehouseId, id, details);
+    }
     const result = { transaction: plan.transaction, balance: plan.balance };
     view.saveWarehouseReceipt(user.id, requestId, hash, JSON.stringify(result));
     return sendJson(response, 201, result);
@@ -2464,6 +2480,9 @@ async function handleApi(request, response, url) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return sendJson(response, 400, { error: '请提交有效的登记内容' });
     }
+    if (hasMaterialDetails(input) && (input.type !== 'in' || !canManageInventory(user) || warehouseSyncConfig?.mode === 'terminal')) {
+      return sendJson(response, 403, { error: '只有库存管理员及以上身份可在主库入库时修改耗材资料' });
+    }
     if (scopedReceiver && (!view.hasWarehouseBalances() || typeof input?.warehouseId !== 'string' || !input.warehouseId.trim())) {
       return sendJson(response, 409, { error: '请先完成库存分仓并选择登记仓库。' });
     }
@@ -2713,6 +2732,7 @@ async function handleApi(request, response, url) {
       trackingMode,
       positionCodeHelp,
       usageContextHelp,
+      storageLocation: '', materialNote: '', ...catalogDetails(input),
       updatedAt: new Date().toISOString(),
     };
     store.materials.push(material);
@@ -2756,7 +2776,7 @@ async function handleApi(request, response, url) {
     if (unit !== material.unit && material.quantity !== 0) {
       return sendJson(response, 409, { error: `当前仍有 ${material.quantity} ${material.unit} 库存，不能直接更改单位；请先将库存调整为 0` });
     }
-    Object.assign(material, { name, category, spec, unit, safetyStock, expiryWarningDays, positionCodeHelp, usageContextHelp, updatedAt: new Date().toISOString() });
+    Object.assign(material, { name, category, spec, unit, safetyStock, expiryWarningDays, positionCodeHelp, usageContextHelp, ...catalogDetails(input, material), updatedAt: new Date().toISOString() });
     configureMaterialTracking(store, material, trackingMode, user, String(input.initialStatusId ?? ''));
     material.updatedAt = new Date().toISOString();
     await writeStore({ operation: 'syncStore', store });
@@ -3303,7 +3323,7 @@ function auditEntitySnapshot(type, value) {
     id: value.id, name: value.name, category: value.category, safetyStock: value.safetyStock,
     expiryWarningDays: value.expiryWarningDays, unit: value.unit,
     spec: value.spec, trackingMode: value.trackingMode, positionCodeHelp: value.positionCodeHelp ?? '',
-    usageContextHelp: value.usageContextHelp ?? '', active: Boolean(value.active),
+    usageContextHelp: value.usageContextHelp ?? '', storageLocation: value.storageLocation ?? '', materialNote: value.materialNote ?? '', active: Boolean(value.active),
   };
   if (type === 'inventory_status') return {
     id: value.id, materialId: value.materialId, code: value.code, name: value.name,

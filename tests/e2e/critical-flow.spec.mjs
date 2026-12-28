@@ -734,7 +734,7 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     expect(blank.SheetNames).toEqual(['可导入库存', '填写说明']);
     const source = blank.Sheets['可导入库存'];
     expect(xlsx.utils.sheet_to_json(source, { header: 1 })).toEqual([[
-      '耗材名称（必填）', '当前库存（必填）', '单位（新建必填）', '规格/型号（选填）', '分类（选填）', '安全库存（选填）',
+      '耗材名称（必填）', '当前库存（必填）', '单位（新建必填）', '规格/型号（选填）', '分类（选填）', '安全库存（选填）', '存放位置（选填）', '耗材备注（选填）',
     ]]);
     expect(xlsx.utils.sheet_to_csv(blank.Sheets['填写说明'])).toContain('100 只/盒');
     xlsx.utils.sheet_add_aoa(source, [['测试耗材', 0], [], ['盒装手套', 12, '盒', 'M']], { origin: 'A2' });
@@ -756,7 +756,7 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     const book = xlsx.utils.book_new();
     xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([['忽略此页']]), '汇总');
     xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([
-      ['耗材名称', '当前库存', '计量单位', '规格 / 型号', '安全库存'], ['丁腈手套', 10, '盒', 'M', 3], [], [], ['样品管', 5, '包'],
+      ['耗材名称', '当前库存', '计量单位', '规格 / 型号', '安全库存', '存放位置', '耗材备注'], ['丁腈手套', 10, '盒', 'M', 3, '302 室 B 柜', '按盒取用'], [], [], ['样品管', 5, '包'],
     ]), '可导入库存');
     await modal.locator('[data-import-file]').setInputFiles({
       name: '库存.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -765,6 +765,7 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     await expect(confirm).toBeEnabled();
     await expect(preview).toContainText('10 盒');
     await expect(preview).toContainText('第 5 行');
+    await expect(preview).toContainText('302 室 B 柜');
     expect((await readBootstrap(page)).materials).toHaveLength(0);
     await modal.screenshot({ path: testInfo.outputPath('daily-import.png') });
     await confirm.click();
@@ -799,7 +800,7 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     await confirm.click();
     await expect(modal).toBeHidden();
     const balance = async () => (await readBootstrap(page)).materials.find(m => m.id === item.id);
-    await expect.poll(balance).toMatchObject({ quantity: 8, safetyStock: 3, spec: 'M', unit: '盒' });
+    await expect.poll(balance).toMatchObject({ quantity: 8, safetyStock: 3, spec: 'M', unit: '盒', storageLocation: '302 室 B 柜', materialNote: '按盒取用' });
     await page.locator('[data-view-target=transactions]:visible').first().click();
     const toolbar = page.locator('[data-view=transactions] .view-toolbar');
     await toolbar.screenshot({ path: testInfo.outputPath('activity.png'), animations: 'disabled' });
@@ -4474,4 +4475,40 @@ test('密码更新后清空旧会话并引导成员重新登录', { tag: '@flow-
   await expect(page.locator('#login-username')).toHaveValue('student');
   await expect(page.locator('#login-password')).toHaveValue('');
   await expect(page.locator('[data-login-notice]')).toHaveText('密码已更新，请使用新密码登录。');
+});
+
+test('耗材位置与长期备注独立于流水，重试不覆盖后续修改', { tag: '@workbench' }, async ({ page }, testInfo) => {
+  const password = 'stock-place-check';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: password });
+  try {
+    const post = (path, data, id) => page.request.post(app.url + path, { data, headers: { Origin: app.url, ...(id && { 'x-request-id': id }) } });
+    expect((await post('/api/login', { username: 'warehouse-admin', password })).ok()).toBe(true);
+    await page.goto(app.url);
+    await page.locator('[data-first-inbound]:visible').first().click();
+    await page.locator('#material-name').fill('无尘纸');
+    await page.locator('#material-quantity').fill('6');
+    await page.locator('#material-unit').fill('包');
+    await page.locator('#entry-storage-location').fill('302 室 · B 柜 · 第 2 层');
+    await page.locator('#entry-material-note').fill('取用后请封好袋口');
+    await page.locator('[data-transaction-form] button[type=submit]').click();
+    await expect(page.locator('[data-modal=transaction]')).toBeHidden();
+    const item = async () => (await readBootstrap(page)).materials[0];
+    const initial = await item();
+    expect(initial).toMatchObject({ storageLocation: '302 室 · B 柜 · 第 2 层', materialNote: '取用后请封好袋口' });
+    const input = { type: 'in', materialId: initial.id, quantity: 2, storageLocation: '第二层', note: '本次采购', expectedDetails: initial };
+    const id = '27615644-b78b-49b7-9e20-c6f1b3e88968';
+    expect((await post('/api/transactions', input, id)).status()).toBe(201);
+    expect((await post('/api/transactions', { ...input, storageLocation: '过期的位置' })).status()).toBe(409);
+    expect((await post('/api/transactions', { ...input, type: 'out' })).status()).toBe(403);
+    expect((await post('/api/transactions', { ...input, storageLocation: 'B 柜', expectedDetails: undefined })).status()).toBe(201);
+    expect((await post('/api/transactions', input, id)).status()).toBe(200);
+    expect(await item()).toMatchObject({ storageLocation: 'B 柜', materialNote: initial.materialNote, quantity: 10 });
+    await page.reload();
+    await page.locator('[data-view-target=inventory]:visible').first().click();
+    const row = page.locator('[data-inventory-body]').getByText('无尘纸', { exact: true }).first();
+    await row.click();
+    await expect(page.locator('[data-material-info-location]')).toHaveText('B 柜');
+    await expect(page.locator('[data-material-info-note]')).toHaveText(initial.materialNote);
+    await page.screenshot({ path: testInfo.outputPath('details.png'), animations: 'disabled' });
+  } finally { await app.stop(); }
 });

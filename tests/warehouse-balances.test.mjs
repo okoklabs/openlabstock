@@ -72,7 +72,7 @@ async function fixture(t) {
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='warehouse_balances'").get(), undefined);
   db.exec('BEGIN IMMEDIATE');
   migrateWarehouseBalances(db, { initialize: true });
-  db.prepare("INSERT INTO warehouse_balances VALUES ('a',?,1),('b',?,10)").run(item, item);
+  db.prepare("INSERT INTO warehouse_balances(warehouse_id,material_id,quantity) VALUES ('a',?,1),('b',?,10)").run(item, item);
   migrateWarehouseBalances(db);
   db.exec('COMMIT');
   const second = await open(true);

@@ -40,13 +40,13 @@ function best<T>(items: T[], query: string, fields: (item: T) => string[]) {
 // Keep each category scoped to its own authorized endpoint. No results are persisted.
 async function collect(host: SearchHost, context: NonNullable<ReturnType<SearchHost['context']>>, q: string, signal: AbortSignal) {
   const match = materialSearch(q);
-  const found = context.materials.filter(m => (m.active || context.archived) && match(m.name, m.category, m.spec, m.unit));
+  const found = context.materials.filter(m => (m.active || context.archived) && match(m.name, m.category, m.spec, m.storageLocation ?? '', m.materialNote ?? '', m.unit));
   const stock = found.some(m => m.active) ? found.filter(m => m.active) : found;
   const results: Result[] = [];
   if (stock.length) {
     const { item, rank } = best(stock, q, m => [m.name]);
     results.push({ key: 'stock', rank, count: stock.length, name: item.name,
-      detail: [item.spec, !item.active ? '已归档' : '可用 ' + item.availableQuantity + ' ' + item.unit].filter(Boolean).join(' · '),
+      detail: [item.storageLocation, item.spec, !item.active ? '已归档' : '可用 ' + item.availableQuantity + ' ' + item.unit].filter(Boolean).join(' · '),
       select: () => host.showStock(q, item.active) });
   }
   const [devices, units, records] = await Promise.allSettled([

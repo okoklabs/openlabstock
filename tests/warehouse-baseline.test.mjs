@@ -483,6 +483,7 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     base.inventory.materials.push({ id: 'material-1', name: 'Material', category: 'Test', quantity: 4, safety_stock: 0,
       expiry_warning_days: 30, unit: 'pcs', spec: '', tracking_mode: 'quantity', position_code_help: '', usage_context_help: '', active: 1, updated_at: '2026-01-01T00:00:00.000Z' });
     const first = base.inventory.materials[0];
+    if (paired) Object.assign(first, { storage_location: '302 室', material_note: '整盒取用' });
     base.inventory.materials.push({ ...first, id: 'material-2', name: 'Middle' }, { ...first, id: 'material-3', name: 'Last' });
     storage.beginWrite();
     if (paired) {
@@ -496,6 +497,8 @@ for (const paired of [true, false]) test(`SQLite quantity deltas preserve sessio
     storage.commitWrite();
 
     observer = new DatabaseSync(path.join(dataDir, 'labstock.sqlite'));
+    assert.equal(storage.readView.readMaterial(first.id).storageLocation, paired ? '302 室' : '');
+    assert.equal(storage.readView.readMaterial(first.id).materialNote, paired ? '整盒取用' : '');
     observer.exec(`CREATE TRIGGER refuse_unchanged_write BEFORE UPDATE ON materials WHEN OLD.id = 'material-2'
       BEGIN SELECT RAISE(ABORT, 'unchanged material updated'); END`);
     observer.exec("CREATE TRIGGER refuse_material_rebuild BEFORE DELETE ON materials BEGIN SELECT RAISE(ABORT, 'full material rebuild attempted'); END; INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('local-session', 'member-1', 9999999999); INSERT INTO warehouse_badges (user_id, token_hash) VALUES ('member-1', 'local-card');");

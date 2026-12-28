@@ -1,3 +1,4 @@
+import { planMaterialDetails } from '../../domain/inventory/material-details.mjs';
 import { normalizeExpiryWarningDays } from '../../domain/inventory/expiry.mjs';
 import { planQuantityMovement } from '../../domain/inventory/quantity.mjs';
 import { normalizedMaterialName } from '../../domain/materials/name.mjs';
@@ -110,6 +111,8 @@ export function planQuantityRegistration({ input = {}, materials, user, group, n
 
   if (!material.active) return failure('conflict', `耗材“${material.name}”已归档，请先由管理员恢复`);
   if (material.trackingMode !== 'quantity') return failure('conflict', `耗材“${material.name}”启用了状态化库存，请在库存单元登记中选择状态和使用范围`);
+  const details = planMaterialDetails(input, material);
+  if (details.error) return failure(details.conflict ? 'conflict' : 'invalid', details.error);
   const movement = planQuantityMovement(material, type, quantity);
   if (!movement.ok) {
     return failure('conflict', movement.reason === 'insufficient'
@@ -124,5 +127,5 @@ export function planQuantityRegistration({ input = {}, materials, user, group, n
     userId: user.id, userName: user.name, groupId: group?.id ?? '', groupName: group?.name ?? '', sourceType: 'manual', counterparty,
     note, occurredAt: occurredAt.toISOString(), operation: 'stock', inventoryUnitId: '', inventoryUnitLabel: '', statusId: '', statusName: '', accessScope: '', ownerUserId: '', ownerName: '', positionCode: '',
   };
-  return { ok: true, material: { ...material, quantity: movement.balance, updatedAt: now.toISOString() }, transaction, createdMaterial };
+  return { ok: true, material: { ...material, ...details.fields, quantity: movement.balance, updatedAt: now.toISOString() }, transaction, createdMaterial };
 }

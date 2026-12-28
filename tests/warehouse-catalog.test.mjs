@@ -16,8 +16,8 @@ test('warehouse lookups need no history, credentials or other members’ private
     CREATE TABLE warehouse_cards(user_id);
     INSERT INTO users VALUES ('u', 'A', 'a', 'member', 1, 'g'), ('v', 'B', 'b', 'member', 0, 'g');
     INSERT INTO warehouse_cards VALUES ('u');
-    CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active, category);
-    INSERT INTO materials VALUES ('a','普通','A%','盒',2,'quantity',1,'耗材'),
+    CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active, category, storage_location, material_note);
+    INSERT INTO materials(id,name,spec,unit,quantity,tracking_mode,active,category) VALUES ('a','普通','A%','盒',2,'quantity',1,'耗材'),
       ('b','追踪','','瓶',0,'tracked',1,'试剂'), ('c','归档','','瓶',0,'tracked',0,'隐藏');
     CREATE TABLE inventory_units(id TEXT PRIMARY KEY, material_id, unit_type, label, position_code, active);
     INSERT INTO inventory_units VALUES ('hidden','c','lot','隐藏','',1), ('inactive','b','lot','停用','',0);
@@ -35,6 +35,9 @@ test('warehouse lookups need no history, credentials or other members’ private
   assert.deepEqual(warehouseMembers(db).map(row => [row.id, row.cardBound, row.groupName]), [['u', 1, '测试组']]);
   const lookup = (options = {}) => warehouseCatalog(db, { userId: 'u', ...options }).items;
   const scan = (id, type = 'unit') => lookup({ target: { type, id } });
+  db.exec("UPDATE materials SET storage_location='302 室', material_note='整盒取用' WHERE id='a'");
+  assert.equal(lookup({ query: '302 室' })[0].materialNote, '整盒取用');
+  assert.equal(scan('a', 'material')[0].storageLocation, '302 室');
   assert.equal(lookup().length, 30);
   assert.deepEqual(warehouseCatalog(db, { categories: true }).categories, ['耗材', '试剂']);
   assert.deepEqual(warehouseCatalog(db, { categories: true, quantityOnly: true }).categories, ['耗材']);
@@ -59,10 +62,10 @@ test('旧耗材码只定位已核对的数量档案，不能重定向、匹配�
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(`CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active);
+    CREATE TABLE materials(id TEXT PRIMARY KEY, name, spec, unit, quantity, tracking_mode, active, storage_location, material_note);
     CREATE TABLE inventory_units(id TEXT PRIMARY KEY);`);
   const [id, other, old, unit] = Array.from({ length: 4 }, () => randomUUID());
-  const insert = db.prepare("INSERT INTO materials VALUES (?, ?, '', '瓶', 0, 'quantity', 1)");
+  const insert = db.prepare("INSERT INTO materials(id,name,spec,unit,quantity,tracking_mode,active) VALUES (?, ?, '', '瓶', 0, 'quantity', 1)");
   insert.run(id, '试剂');
   insert.run(other, '其他');
   db.prepare('INSERT INTO inventory_units VALUES (?)').run(unit);

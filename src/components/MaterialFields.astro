@@ -1,0 +1,25 @@
+---
+interface Props { prefix: 'edit' | 'entry' }
+const { prefix } = Astro.props;
+---
+<div class="field full" data-catalog-fields={prefix} hidden={prefix === 'entry'}>
+  <div class="catalog-fields">
+    <div class="field">
+      <label for={prefix + '-storage-location'}>存放位置</label>
+      <input id={prefix + '-storage-location'} maxlength="120" placeholder="如 302 室 · B 柜 · 第 2 层" autocomplete="off" />
+    </div>
+    <div class="field">
+      <label for={prefix + '-material-note'}>耗材备注</label>
+      <textarea id={prefix + '-material-note'} rows="1" maxlength="400" placeholder="选填，所有成员可见"></textarea>
+    </div>
+  </div>
+</div>
+<style>
+  .catalog-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .catalog-fields .field { min-width: 0; }
+  .catalog-fields textarea { min-height: 44px; height: 44px; field-sizing: content; resize: vertical; }
+  .catalog-fields textarea:focus { height: auto; max-height: 9rem; }
+  @media (max-width: 600px) {
+    .catalog-fields { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  }
+</style>

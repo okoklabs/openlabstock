@@ -13,7 +13,7 @@ import { warehouseSyncReader, warehouseSyncWriter } from './src/storage/warehous
 
 const DATABASE_FILE = 'labstock.sqlite';
 const LEGACY_FILE = 'store.json';
-export const CURRENT_SCHEMA_VERSION = 22;
+export const CURRENT_SCHEMA_VERSION = 23;
 const REQUIRED_TABLES = ['metadata', 'settings', 'groups', 'users', 'materials', 'transactions', 'sessions'];
 const ENHANCED_INVENTORY_TABLES = ['inventory_statuses', 'inventory_units', 'inventory_unit_balances', 'inventory_events'];
 
@@ -55,6 +55,10 @@ export function validateBackupDatabase(databasePath, { clearSessions = false, al
     const schemaVersion = Number(database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get()?.value);
     if (!Number.isInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > CURRENT_SCHEMA_VERSION) {
       throw new Error(`数据库结构版本不受支持：${Number.isFinite(schemaVersion) ? schemaVersion : '未知'}`);
+    }
+    if (schemaVersion >= 23) {
+      const fields = database.prepare('PRAGMA table_info(materials)').all().map(row => row.name);
+      if (!fields.includes('storage_location') || !fields.includes('material_note')) throw new Error('数据库缺少存放位置或耗材备注字段');
     }
     if (schemaVersion >= 22) {
       if (!tables.has('equipment') || !tables.has('equipment_events')) throw new Error('数据库缺少设备档案或记录');
@@ -166,7 +170,7 @@ function rowsToStore(database, { includeHistory = true } = {}) {
       lastLoginAt: row.last_login_at,
       isOwner: row.id === ownerUserId,
     })),
-    materials: database.prepare('SELECT id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, active, updated_at FROM materials').all().map((row) => ({
+    materials: database.prepare('SELECT id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, storage_location, material_note, active, updated_at FROM materials').all().map((row) => ({
       id: row.id,
       name: row.name,
       category: row.category,
@@ -178,6 +182,7 @@ function rowsToStore(database, { includeHistory = true } = {}) {
       trackingMode: row.tracking_mode,
       positionCodeHelp: row.position_code_help,
       usageContextHelp: row.usage_context_help,
+      storageLocation: row.storage_location, materialNote: row.material_note,
       active: Boolean(row.active),
       updatedAt: row.updated_at,
     })),
@@ -265,13 +270,14 @@ function materialFromRow(row) {
     trackingMode: row.tracking_mode,
     positionCodeHelp: row.position_code_help,
     usageContextHelp: row.usage_context_help,
+    storageLocation: row.storage_location, materialNote: row.material_note,
     active: Boolean(row.active),
     updatedAt: row.updated_at,
   };
 }
 
 const materialSelect = `SELECT id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode,
-  position_code_help, usage_context_help, active, updated_at FROM materials`;
+  position_code_help, usage_context_help, storage_location, material_note, active, updated_at FROM materials`;
 
 function rowsToMaterials(database) {
   return database.prepare(materialSelect).all().map(materialFromRow);
@@ -439,19 +445,19 @@ function recordQuantityTransaction(database, mutation) {
     database.prepare(`
       INSERT INTO materials (
         id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode,
-        position_code_help, usage_context_help, active, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        position_code_help, usage_context_help, storage_location, material_note, active, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       material.id, material.name, material.category, material.quantity, material.safetyStock, material.expiryWarningDays ?? 30,
       material.unit, material.spec, material.trackingMode, material.positionCodeHelp ?? '',
-      material.usageContextHelp ?? '', Number(material.active !== false), material.updatedAt,
+      material.usageContextHelp ?? '', material.storageLocation ?? '', material.materialNote ?? '', Number(material.active !== false), material.updatedAt,
     );
   } else {
     const result = database.prepare(`
       UPDATE materials
-      SET quantity = ?, updated_at = ?
+      SET quantity = ?, updated_at = ?, storage_location = ?, material_note = ?
       WHERE id = ? AND active = 1 AND tracking_mode = 'quantity'
-    `).run(material.quantity, material.updatedAt, material.id);
+    `).run(material.quantity, material.updatedAt, material.storageLocation ?? '', material.materialNote ?? '', material.id);
     if (result.changes !== 1) throw new Error('Quantity-tracked material changed before it could be recorded');
   }
 
@@ -467,12 +473,13 @@ function recordQuantityImport(database, mutation) {
   const upsertMaterial = database.prepare(`
     INSERT INTO materials (
       id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode,
-      position_code_help, usage_context_help, active, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      position_code_help, usage_context_help, storage_location, material_note, active, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name, category = excluded.category, quantity = excluded.quantity,
       safety_stock = excluded.safety_stock, expiry_warning_days = excluded.expiry_warning_days, unit = excluded.unit, spec = excluded.spec,
       position_code_help = excluded.position_code_help, usage_context_help = excluded.usage_context_help,
+      storage_location = excluded.storage_location, material_note = excluded.material_note,
       updated_at = excluded.updated_at
     WHERE materials.active = 1 AND materials.tracking_mode = 'quantity'
   `);
@@ -484,7 +491,7 @@ function recordQuantityImport(database, mutation) {
     const result = upsertMaterial.run(
       material.id, material.name, material.category, material.quantity, material.safetyStock, material.expiryWarningDays ?? 30,
       material.unit, material.spec, material.trackingMode, material.positionCodeHelp ?? '',
-      material.usageContextHelp ?? '', Number(material.active !== false), material.updatedAt,
+      material.usageContextHelp ?? '', material.storageLocation ?? '', material.materialNote ?? '', Number(material.active !== false), material.updatedAt,
     );
     if (result.changes !== 1) throw new Error('Quantity import material changed before it could be recorded');
   }
@@ -1050,13 +1057,13 @@ function replaceStore(database, store) {
   }
 
   const insertMaterial = database.prepare(`
-    INSERT INTO materials (id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, active, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO materials (id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, storage_location, material_note, active, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const material of store.materials) {
     insertMaterial.run(
       material.id, material.name, material.category, material.quantity, material.safetyStock, material.expiryWarningDays ?? 30, material.unit,
-      material.spec, material.trackingMode, material.positionCodeHelp ?? '', material.usageContextHelp ?? '',
+      material.spec, material.trackingMode, material.positionCodeHelp ?? '', material.usageContextHelp ?? '', material.storageLocation ?? '', material.materialNote ?? '',
       Number(material.active !== false), material.updatedAt,
     );
   }
@@ -1274,8 +1281,8 @@ function syncStore(database, before, after) {
   const oldMaterials = new Map(before.materials.map((material) => [material.id, material]));
   const nextMaterials = new Map(after.materials.map((material) => [material.id, material]));
   const upsertMaterial = database.prepare(`
-    INSERT INTO materials (id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, active, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO materials (id, name, category, quantity, safety_stock, expiry_warning_days, unit, spec, tracking_mode, position_code_help, usage_context_help, storage_location, material_note, active, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       category = excluded.category,
@@ -1287,15 +1294,16 @@ function syncStore(database, before, after) {
       tracking_mode = excluded.tracking_mode,
       position_code_help = excluded.position_code_help,
       usage_context_help = excluded.usage_context_help,
+      storage_location = excluded.storage_location, material_note = excluded.material_note,
       active = excluded.active,
       updated_at = excluded.updated_at
   `);
-  const materialFields = ['name', 'category', 'quantity', 'safetyStock', 'expiryWarningDays', 'unit', 'spec', 'trackingMode', 'positionCodeHelp', 'usageContextHelp', 'active', 'updatedAt'];
+  const materialFields = ['name', 'category', 'quantity', 'safetyStock', 'expiryWarningDays', 'unit', 'spec', 'trackingMode', 'positionCodeHelp', 'usageContextHelp', 'storageLocation', 'materialNote', 'active', 'updatedAt'];
   for (const material of after.materials) {
     if (!changed(oldMaterials.get(material.id), material, materialFields)) continue;
     upsertMaterial.run(
       material.id, material.name, material.category, material.quantity, material.safetyStock, material.expiryWarningDays ?? 30,
-      material.unit, material.spec, material.trackingMode, material.positionCodeHelp ?? '', material.usageContextHelp ?? '',
+      material.unit, material.spec, material.trackingMode, material.positionCodeHelp ?? '', material.usageContextHelp ?? '', material.storageLocation ?? '', material.materialNote ?? '',
       Number(material.active !== false), material.updatedAt,
     );
   }

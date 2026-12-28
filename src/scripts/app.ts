@@ -242,6 +242,7 @@ const inventoryMoreButton = $<HTMLButtonElement>('[data-inventory-more]');
 const inventoryCommandMenu = $('[data-inventory-command-menu]');
 let memberActionTargetId = '';
 let materialActionTargetId = '';
+let editingDetails: CatalogDetails;
 let materialInfoTargetId = '';
 // Each opening owns its detail, anomaly and event requests, including a
 // second opening of the same item after closing the dialog.
@@ -650,7 +651,7 @@ function recordWarehouseName(id?: string) {
 const stockFilter = $<HTMLSelectElement>('[data-filter-select="stock"]')!;
 const globalStockOptions = [...stockFilter.options];
 const stockSummary = $<HTMLElement>('[data-stock-summary]')!;
-type WarehouseStock = { materialId: string; quantity: number; total: number };
+type WarehouseStock = { storageLocation?: string; materialId: string; quantity: number; total: number };
 let warehouseLoad = 0;
 let warehouseOwner = '';
 let warehouseRows: Map<string, WarehouseStock> | null = null;
@@ -748,7 +749,8 @@ function renderInventoryRows() {
         : status === 'expired' || status === 'expiring' ? (summary?.[status] ?? 0) > 0
           : status === stockStatus(material);
     if (!matchesStatus || !query) return matchesStatus;
-    return match(material.name, material.category, material.spec, material.unit, materialTrackingLabel(material),
+    return match(material.name, material.category, material.spec, material.unit,
+      warehouseRows?.get(material.id)?.storageLocation ?? material.storageLocation ?? '', material.materialNote ?? '', materialTrackingLabel(material),
       formatNumber(local?.quantity ?? material.availableQuantity), formatNumber(local?.total ?? material.safetyStock),
       formatNumber(material.quantity));
   });
@@ -781,6 +783,9 @@ function renderInventoryRows() {
       $('[data-inventory-initial]', row)!.textContent = initial(material.name);
       $('[data-inventory-name]', row)!.textContent = material.name;
       $('[data-spec-value]', row)!.textContent = material.spec || '未填写';
+      const place = $<HTMLElement>('[data-inventory-place]', row)!;
+      place.textContent = (local ? local.storageLocation : material.storageLocation) || '';
+      place.hidden = !place.textContent;
       const trackingLabel = $<HTMLElement>('[data-inventory-tracking]', row)!;
       trackingLabel.hidden = material.trackingMode === 'quantity';
       trackingLabel.textContent = material.trackingMode === 'tracked' ? '按库存单元追踪' : '按状态统计';
@@ -841,6 +846,14 @@ function openMaterialInfo(materialId: string) {
   if (!material || !state) return;
   materialInfoTargetId = material.id;
   const local = warehouseRows?.get(material.id);
+  for (const [selector, value] of [
+    ['[data-material-info-location]', (local ? local.storageLocation : material.storageLocation) ?? ''],
+    ['[data-material-info-note]', material.materialNote ?? ''],
+  ]) {
+    const element = $<HTMLElement>(selector)!;
+    element.textContent = value;
+    element.parentElement!.hidden = !value;
+  }
   const fields: Array<[string, string]> = [
     ['[data-material-info-title]', material.name],
     ['[data-material-info-category]', material.category || '未填写'],
@@ -1287,8 +1300,8 @@ async function renderInventoryDetail(query: string, generation: number) {
   inventoryDetailTargetId = material.id;
   inventoryAnomalies = anomalies;
   $('[data-inventory-detail-title]')!.textContent = material.name;
-  $('[data-inventory-detail-subtitle]')!.textContent = isTeamWorkspace ? '数量、格位和使用范围'
-    : material.trackingMode === 'tracked' ? '库存单元、状态与使用范围' : '状态与使用范围';
+  $('[data-inventory-detail-subtitle]')!.textContent = [material.storageLocation, material.materialNote].filter(Boolean).join(' · ') || (isTeamWorkspace ? '数量、格位和使用范围'
+    : material.trackingMode === 'tracked' ? '库存单元、状态与使用范围' : '状态与使用范围');
   syncInventoryDetailFormOptions();
   renderInventoryUnits();
   renderInventoryStatuses();
@@ -1598,7 +1611,7 @@ function materialFromInput() {
 }
 
 let scopeRevision = 0;
-let registrationBalances: { materialId: string; byWarehouse: Map<string, number> } | undefined;
+let registrationBalances: { materialId: string; byWarehouse: Map<string, number>; locations: Map<string, string> } | undefined;
 
 function registrationStock(item: Material, inbound: boolean) {
   if (!state?.warehouseSelection) return inbound ? item.quantity : item.availableQuantity;
@@ -1626,14 +1639,15 @@ async function updateWarehouseSelection(material: Material | undefined) {
   }
   hint.textContent = '正在查询各仓余量…';
   try {
-    const rows = await api<{ id: string; name: string; quantity: number }[]>('/api/warehouse-balances?materialId=' + encodeURIComponent(material.id));
+    const rows = await api<{ id: string; name: string; quantity: number; storageLocation?: string }[]>('/api/warehouse-balances?materialId=' + encodeURIComponent(material.id));
     if (revision !== scopeRevision) return;
     if (!rows.length) {
       hint.textContent = '该耗材尚未分仓，请联系所有者。';
       return;
     }
     if (rows.length > 1) select.add(new Option('请选择仓库', ''));
-    registrationBalances = { materialId: material.id, byWarehouse: new Map(rows.map(row => [row.id, row.quantity])) };
+    registrationBalances = { materialId: material.id, byWarehouse: new Map(rows.map(row => [row.id, row.quantity])),
+      locations: new Map(rows.map(row => [row.id, row.storageLocation ?? ''])) };
     for (const row of rows) select.add(new Option(`${row.name} · 余 ${formatNumber(row.quantity)} ${material.unit}`, row.id));
     const total = rows.reduce<number | null>((sum, row) => sum === null ? null : addQuantity(sum, row.quantity), 0);
     hint.textContent = total === null ? '请核对各仓余量' : `各仓合计 ${formatNumber(total)} ${material.unit}`;
@@ -1641,6 +1655,7 @@ async function updateWarehouseSelection(material: Material | undefined) {
     field.hidden = false;
     enhanceM3Select(select);
     refreshM3Select(select);
+    showCatalogDetails(material);
     registration.suggest(material);
   } catch (error) {
     if (revision === scopeRevision) hint.textContent = error instanceof Error ? error.message : '查询失败，请重新选择耗材。';
@@ -1697,11 +1712,50 @@ function updateMaterialSelection() {
       ? '选择已有耗材，或直接填写新耗材名称入库'
       : '请选择已有耗材；新耗材请联系库存管理员建档';
   }
+  showCatalogDetails(material, isNewInbound);
   if (state?.warehouseSelection) {
     if (transactionSubtitle) transactionSubtitle.textContent = '只更新所选仓库的库存。';
     void updateWarehouseSelection(material);
   } else registration.suggest(material);
 }
+
+type CatalogDetails = { storageLocation: string; materialNote: string };
+function catalogValues(material?: Material): CatalogDetails {
+  return { storageLocation: material?.storageLocation ?? '', materialNote: material?.materialNote ?? '' };
+}
+function catalogChanges(prefix: 'entry' | 'edit', initial: CatalogDetails) {
+  const storageLocation = $<HTMLInputElement>('#' + prefix + '-storage-location')!.value.trim();
+  const materialNote = $<HTMLTextAreaElement>('#' + prefix + '-material-note')!.value.trim();
+  if (storageLocation === initial.storageLocation && materialNote === initial.materialNote) return {};
+  return {
+    ...(storageLocation !== initial.storageLocation && { storageLocation }),
+    ...(materialNote !== initial.materialNote && { materialNote }),
+    expectedDetails: initial,
+  };
+}
+let entryDetails: { key: string; initial: CatalogDetails } | undefined;
+function showCatalogDetails(material?: Material, newItem = false) {
+  const fields = $<HTMLElement>('[data-catalog-fields="entry"]')!;
+  const summary = $<HTMLElement>('[data-catalog-summary]')!;
+  const warehouse = state?.warehouseSelection ? $<HTMLSelectElement>('#registration-warehouse')!.value : '';
+  const values = catalogValues(material);
+  if (state?.warehouseSelection) values.storageLocation = registrationBalances?.materialId === material?.id
+    ? registrationBalances?.locations.get(warehouse) ?? '' : '';
+  const editable = state && !state.pairedTerminal && canManageInventory(state.user) && currentTransactionType() === 'in'
+    && (newItem || material?.trackingMode === 'quantity') && (!state.warehouseSelection || warehouse);
+  fields.hidden = !editable;
+  summary.hidden = Boolean(editable || (!values.storageLocation && !values.materialNote));
+  $('[data-entry-place]')!.textContent = values.storageLocation ? '存放在 ' + values.storageLocation : '';
+  $('[data-entry-note]')!.textContent = values.materialNote;
+  const key = JSON.stringify([material?.id, warehouse]);
+  if (!editable) entryDetails = undefined;
+  else if (entryDetails?.key !== key) {
+    entryDetails = { key, initial: values };
+    $<HTMLInputElement>('#entry-storage-location')!.value = values.storageLocation;
+    $<HTMLTextAreaElement>('#entry-material-note')!.value = values.materialNote;
+  }
+}
+$('#registration-warehouse')?.addEventListener('change', () => showCatalogDetails(materialFromInput()));
 
 function routeTrackedMaterialSelection() {
   const material = materialFromInput();
@@ -2421,7 +2475,7 @@ function auditSnapshotRows(snapshot: Record<string, unknown> | null) {
   const fieldLabels: Record<string, string> = {
     appName: '系统显示名称', labName: '实验室名称', customIcon: '自定义图标', name: '名称', username: '登录账号', note: '备注', role: '身份',
     groupId: '组织分组 ID', tagIds: '成员标签 ID', active: '启用状态', isOwner: '系统所有者', category: '分类', safetyStock: '安全库存', expiryWarningDays: '临期提醒天数', unit: '单位', spec: '规格 / 型号',
-    trackingMode: '库存管理方式', positionCodeHelp: '格位填写说明', usageContextHelp: '用途填写说明', isDefault: '默认分组', materialId: '耗材 ID', code: '状态代码',
+    storageLocation: '存放位置', materialNote: '耗材备注', trackingMode: '库存管理方式', positionCodeHelp: '格位填写说明', usageContextHelp: '用途填写说明', isDefault: '默认分组', materialId: '耗材 ID', code: '状态代码',
     usable: '可用', terminal: '终止不可用', sortOrder: '排序', unitType: '单元类型', label: '盒号 / 批次', positionCode: '位置编号', capacity: '容量',
     inventoryUnitId: '库存单元 ID', fromPositionCode: '原位置', toPositionCode: '新位置', resolved: '已修复', eventId: '库存事件 ID', schemaVersion: '数据库结构版本',
     users: '成员数量', materials: '耗材数量', transactions: '流水数量', status: '任务状态', scope: '盘点范围', itemCount: '盘点项目数',
@@ -3312,10 +3366,13 @@ function openMaterialAction(materialId: string) {
   const material = state?.materials.find((candidate) => candidate.id === materialId);
   if (!material || !state || !canManageInventory(state.user)) return;
   materialActionTargetId = material.id;
+  editingDetails = catalogValues(material);
   const fields: Array<[string, string]> = [
     ['#edit-material-name', material.name],
     ['#edit-material-category', material.category],
     ['#edit-material-spec', material.spec],
+    ['#edit-storage-location', material.storageLocation ?? ''],
+    ['#edit-material-note', material.materialNote ?? ''],
     ['#edit-material-unit', material.unit],
     ['#edit-material-safety-stock', String(material.safetyStock)],
     ['#edit-material-expiry-warning-days', String(material.expiryWarningDays)],
@@ -3395,6 +3452,7 @@ function syncMaterialLifecycle(material?: Material) {
 function openNewMaterialAction() {
   if (!state || !canManageInventory(state.user)) return;
   materialActionTargetId = '';
+  editingDetails = catalogValues();
   const form = $<HTMLFormElement>('[data-material-action-form]');
   form?.reset();
   const safetyStock = $<HTMLInputElement>('#edit-material-safety-stock');
@@ -4313,7 +4371,10 @@ transactionForm?.addEventListener('input', () => {
   updateFirstPreview();
   if (!pendingStockRequest?.uncertain) registrationFeedback('');
 });
-transactionForm?.addEventListener('reset', () => registrationFeedback(''));
+transactionForm?.addEventListener('reset', () => {
+  entryDetails = undefined;
+  registrationFeedback('');
+});
 onFormSubmit(transactionForm, async (form) => {
   if (state?.user.role === 'viewer') return toast('只读成员可以查看库存，无法登记出入库');
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
@@ -4351,6 +4412,7 @@ onFormSubmit(transactionForm, async (form) => {
     }
     const transaction = {
       type, warehouseId,
+      ...(type === 'in' && entryDetails && catalogChanges('entry', entryDetails.initial)),
       materialId: material?.id,
       materialName,
       quantity: Number($<HTMLInputElement>('#material-quantity')?.value),
@@ -6529,6 +6591,7 @@ onFormSubmit($<HTMLFormElement>('[data-material-action-form]'), async (form) => 
         name: $<HTMLInputElement>('#edit-material-name')?.value,
         category: $<HTMLInputElement>('#edit-material-category')?.value,
         spec: $<HTMLInputElement>('#edit-material-spec')?.value,
+        ...catalogChanges('edit', editingDetails),
         unit: $<HTMLInputElement>('#edit-material-unit')?.value,
         safetyStock: $<HTMLInputElement>('#edit-material-safety-stock')?.value,
         expiryWarningDays: $<HTMLInputElement>('#edit-material-expiry-warning-days')?.value,
@@ -7029,7 +7092,7 @@ $<HTMLButtonElement>('[data-download-inventory]')?.addEventListener('click', asy
       { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 12 },
     ];
     const importableInventory = XLSX.utils.aoa_to_sheet([
-      ['耗材名称', '分类', '当前库存', '安全库存', '单位', '规格'],
+      ['耗材名称', '分类', '当前库存', '安全库存', '单位', '规格', '存放位置', '耗材备注'],
       ...importableMaterials.map((material) => [
         material.name,
         material.category,
@@ -7037,10 +7100,12 @@ $<HTMLButtonElement>('[data-download-inventory]')?.addEventListener('click', asy
         material.safetyStock,
         material.unit,
         material.spec,
+        material.storageLocation ?? '',
+        material.materialNote ?? '',
       ]),
     ]);
     importableInventory['!cols'] = [
-      { wch: 28 }, { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 24 },
+      { wch: 28 }, { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 24 }, { wch: 30 }, { wch: 40 },
     ];
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, overview, '库存概览');

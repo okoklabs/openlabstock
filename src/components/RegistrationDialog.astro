@@ -1,5 +1,6 @@
 ---
 import { Check, ChevronRight, Minus, Plus, ScanLine } from 'lucide-react';
+import MaterialFields from './MaterialFields.astro';
 import WorkbenchDialog from './WorkbenchDialog.astro';
 import RegistrationDirection from './RegistrationDirection.astro';
 ---
@@ -9,6 +10,9 @@ import RegistrationDirection from './RegistrationDirection.astro';
     <div class="form-grid">
     <div class="field full"><div class="field-heading"><label for="material-name">搜索或填写耗材名称</label><button class="field-inline-action" type="button" data-open-scanner-from-transaction><ScanLine size={14} />扫描二维码</button></div><input id="material-name" list="material-options" data-next-field="material-quantity" placeholder="输入名称或规格选择耗材" autocomplete="off" required /><datalist id="material-options" data-material-options></datalist><span class="field-hint" data-material-hint>选择已有耗材；探针等耗材会进入具体盒子或位置</span></div>
     <div class="field full" data-registration-scope hidden><label for="registration-warehouse">登记仓库</label><select id="registration-warehouse" disabled></select></div>
+    <div class="catalog-summary" data-catalog-summary hidden>
+      <strong data-entry-place></strong><span data-entry-note></span>
+    </div>
     <div class="new-material-fields" data-new-material-fields hidden><p>这是一个新耗材，请补充基础信息</p><div class="field"><label for="material-category">分类</label><input id="material-category" placeholder="例如：化学试剂" /></div><div class="field"><label for="material-spec">规格</label><input id="material-spec" placeholder="例如：500 mL/瓶" /></div><div class="field"><label for="material-safety-stock">安全库存</label><input id="material-safety-stock" type="number" min="0" step="any" inputmode="decimal" value="0" /></div><div class="field"><label for="material-expiry-warning-days">临期提醒（天）</label><input id="material-expiry-warning-days" type="number" min="0" max="3650" step="1" value="30" /><span class="field-hint">仅填写有效期的库存单元会提醒</span></div></div>
     <div class="field" data-transaction-direct-field>
       <label for="material-quantity">数量</label>
@@ -29,13 +33,20 @@ import RegistrationDirection from './RegistrationDirection.astro';
         </div>
         <button type="button" class="text-button" data-first-more aria-expanded="false"><ChevronRight size={16} />分类、规格、来源等（选填）</button>
       </div>
+    <MaterialFields prefix="entry" />
     <div class="field" data-transaction-direct-field data-entry-extra><label for="material-person" data-person-label>去向（房间号 / 领用人 / 项目）</label><input id="material-person" placeholder="填写房间号、领用人或项目" /><span class="field-hint" data-person-hint>记录耗材实际流向，房间号、领用人或项目可任选其一填写。</span></div>
     <button type="button" class="text-button" data-fast-more hidden aria-expanded="false"><ChevronRight size={16} />时间和备注（选填）</button>
     <div class="field" data-transaction-direct-field data-entry-extra data-fast-optional><label for="material-date">发生时间</label><input id="material-date" type="datetime-local" /></div>
-    <div class="field full" data-transaction-direct-field data-entry-extra data-fast-optional><label for="material-note">备注</label><textarea id="material-note" placeholder="可填写采购单号、项目名称等信息"></textarea></div></div>
+    <div class="field full" data-transaction-direct-field data-entry-extra data-fast-optional><label for="material-note">本次备注</label><textarea id="material-note" placeholder="可填写采购单号、项目名称等信息"></textarea></div></div>
     <output data-first-preview for="material-name material-quantity material-unit" hidden></output>
     </div>
     <p class="registration-feedback" role="alert" data-registration-feedback hidden></p>
     <div class="modal-footer"><button class="button" type="button" data-close-modal>取消</button><button class="button primary" type="submit"><span data-transaction-submit-icon><Check size={15} /></span><span data-transaction-submit-label>保存记录</span></button></div>
   </form>
 </WorkbenchDialog>
+<style>
+  .catalog-summary { grid-column: 1 / -1; display: grid; gap: 3px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+  .catalog-summary strong { color: var(--primary, #006852); }
+  .catalog-summary span { white-space: pre-wrap; }
+  .catalog-summary :empty { display: none; }
+</style>
