@@ -2774,7 +2774,8 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     const material = before.materials.find((item) => item.trackingMode === 'quantity' && item.quantity >= 2);
     expect(material).toBeTruthy();
     const added = await request.post(`${center.url}/api/users`, {
-      data: { name: '联网后新增成员', username: 'camera-sync-member', password: 'camera-sync-fixture', role: 'member', groupId: group.id },
+      data: { name: '联网后新增成员', username: 'camera-sync-member', password: 'camera-sync-fixture', role: 'inventory', groupId: group.id,
+        note: '管理试剂耗材', tagIds: [before.tags[0].id] },
     });
     expect(added.ok()).toBeTruthy();
     const { user } = await added.json();
@@ -2786,6 +2787,56 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
 
     await page.context().route('**/*', (route) => new URL(route.request().url()).origin === terminal.url ? route.continue() : route.abort());
     const { show } = await installTestCamera(page);
+    await page.goto(`${terminal.url}/?view=members`);
+    await expect(page.locator('[data-members-page-title]')).toHaveText('成员目录');
+    await expect(page.locator('[data-add-member]')).toBeHidden();
+    await expect(page.locator('[data-member-action]')).toHaveCount(0);
+    const synced = page.locator('[data-directory-row]').filter({ hasText: user.name });
+    await expect(synced).toContainText('库存管理员');
+    await expect(synced).toContainText('管理试剂耗材');
+    await expect(synced).toContainText(before.tags[0].name);
+    await expect(synced).toContainText(group.name);
+    await expect(synced.getByRole('link', { name: `管理${user.name}的卡片` })).toHaveAttribute('href', `/warehouse/?setup=1&member=${user.id}`);
+    await expect(page.locator('[data-directory-description]')).toContainText('上次同步的实验室资料');
+    await expect(page.locator('#member-search')).toHaveAttribute('placeholder', '搜索姓名、职责或分组');
+    await expect(page.locator('.toolbar-select').filter({ has: page.locator('[data-member-tag-filter]') })).toBeVisible();
+    const manager = await page.context().browser().newPage();
+    try {
+      const loginAs = async (username, password) => {
+        const result = await manager.request.post(terminal.url + '/api/login', { data: { username, password } });
+        expect(result.ok(), await result.text()).toBeTruthy();
+        await manager.goto(terminal.url + '/?view=members');
+      };
+      await loginAs('admin', 'admin123');
+      await expect(manager.locator('[data-add-member]')).toBeVisible();
+      const count = await manager.locator('[data-directory-row]').count();
+      await expect(manager.locator('[data-member-filter-count]')).toHaveText(`${count} / ${count} 位`);
+      await manager.screenshot({ path: testInfo.outputPath('paired-management.png') });
+      await manager.locator('[data-add-member]').click();
+      await manager.locator('#member-name').fill('新同事');
+      await manager.locator('#member-username').fill('paired-colleague');
+      await manager.locator('#member-password').fill('colleague-123');
+      await manager.locator('#member-password-confirm').fill('colleague-123');
+      await manager.locator('#member-note').fill('仪器管理');
+      await manager.locator('[data-member-form] button[type="submit"]').click();
+      await expect(manager.locator('[data-directory-row]').filter({ hasText: '新同事' })).toContainText('仪器管理');
+      expect((await centerStock()).members.some(row => row.username === 'paired-colleague')).toBe(true);
+      await manager.request.post(terminal.url + '/api/logout', { data: {} });
+      await loginAs(user.username, 'camera-sync-fixture');
+      await expect(manager.locator('[data-add-member]')).toBeHidden();
+      await expect(manager.locator('[data-directory-body]')).not.toContainText('camera-sync-member');
+      const denied = await manager.request.post(terminal.url + '/api/warehouse/member-management',
+        { data: { method: 'GET', path: '/api/users' } });
+      expect(denied.status()).toBe(403);
+      offline = true;
+      await manager.reload();
+      await expect(manager.locator('[data-directory-body]')).toContainText('管理试剂耗材');
+      await expect(manager.locator('[data-directory-body]')).toContainText('系统所有者');
+    } finally {
+      offline = false;
+      await manager.close();
+    }
+    await page.screenshot({ path: testInfo.outputPath('paired-directory.png') });
     await page.goto(`${terminal.url}/warehouse/?mine=1`);
     await expect(page.locator('#lab-code-help')).toBeVisible();
     await expect(page.locator('#handoff-area')).toBeHidden();
@@ -2794,6 +2845,8 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
     await expect(page.getByRole('button', { name: '退出管理员账号' })).toBeVisible();
     await expect(page.getByRole('link', { name: '管理卡片' })).toBeVisible();
     await expect(page.locator('#sync-review-link')).toBeVisible();
+    await expect(page.locator('#identify-title')).toHaveText('请扫个人码或刷卡');
+    await expect(page.locator('#identify')).not.toContainText('实验室网页');
     if (process.env.WAREHOUSE_QA_SCREENSHOTS) {
       await page.screenshot({ path: testInfo.outputPath('paired-sign-out.png') });
     }
@@ -3947,6 +4000,61 @@ test('个人码与卡片可找同名成员，换人后不会显示上一位的�
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   await page.getByRole('link', { name: '前往成员管理' }).click();
   await expect(members.getByRole('button', { name: '添加成员' })).toBeVisible();
+});
+
+test('无服务器的独立账本可分配管理员，普通成员可查公开备注但不能创建账号', { tag: '@workbench' }, async ({ page }, testInfo) => {
+  const password = 'local-directory-fixture';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: password });
+  try {
+    await page.route('**/*', route => new URL(route.request().url()).origin === app.url ? route.continue() : route.abort());
+    const post = (path, data) => page.request.post(app.url + path, { data, headers: { Origin: app.url } });
+    const openAs = async username => {
+      expect((await post('/api/login', { username, password })).ok()).toBe(true);
+      await page.goto(app.url + '/?view=members');
+      await expect(page.locator('[data-view="members"]')).toBeVisible();
+    };
+    const add = page.locator('[data-add-member]');
+    await openAs('warehouse-admin');
+    await expect(page.locator('[data-members-page-description]')).toContainText('无需联网');
+    for (const [username, name, role] of [['local-admin', '林老师', '系统管理员'], ['local-stock', '王同学', '库存管理员'], ['local-member', '何同学', '普通成员']]) {
+      await add.click();
+      await page.locator('#member-name').fill(name);
+      await page.locator('#member-username').fill(username);
+      await page.locator('#member-password').fill(password);
+      await page.locator('#member-password-confirm').fill(password);
+      const roleField = page.locator('.field').filter({ has: page.locator('#member-role') });
+      await roleField.locator('.m3-select-trigger').click();
+      await roleField.locator('.m3-select-option').filter({ hasText: role }).click();
+      if (username === 'local-stock') await page.locator('#member-note').fill('负责样品柜，周三值班');
+      await page.locator('[data-member-form] button[type=submit]').click();
+      await expect(page.locator('[data-directory-row]').filter({ hasText: name })).toContainText(role);
+    }
+    await post('/api/logout', {});
+    await openAs('local-admin');
+    await expect(add).toBeVisible();
+    await post('/api/logout', {});
+    for (const username of ['local-stock', 'local-member']) {
+      await openAs(username);
+      await expect(add).toBeHidden();
+      await expect(page.locator('[data-member-action]')).toHaveCount(0);
+      await page.locator('#member-search').fill('周三');
+      const row = page.locator('[data-directory-row]:visible');
+      await expect(row).toHaveCount(1);
+      await expect(row).toContainText('库存管理员');
+      await expect(row).toContainText('负责样品柜，周三值班');
+      const data = await readBootstrap(page);
+      expect(data.members).toEqual([]);
+      expect(data.directory.every(member => !('username' in member) && !('lastLoginAt' in member))).toBe(true);
+      expect((await post('/api/users', { name: '越权创建', username: 'denied', password })).status()).toBe(403);
+      if (username === 'local-member') await page.screenshot({ path: testInfo.outputPath('offline-directory.png') });
+      await post('/api/logout', {});
+    }
+    await page.goto(app.url + '/warehouse/');
+    await expect(page.locator('#identify-title')).toHaveText('请扫个人码或刷卡');
+    await expect(page.locator('#identify')).not.toContainText('实验室网页');
+  } finally {
+    await app.stop();
+  }
 });
 
 test('独立账本离线修改与重置密码，确认一致才会提交，成员按角色登录', { tag: '@flow-password' }, async ({ page }, testInfo) => {

@@ -1,3 +1,4 @@
+import { publicProfiles } from './terminal-directory.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { materialIdPattern } from '../../packages/core/src/domain/inventory/qr.mjs';
 import { reductionDifference } from '../../packages/core/src/domain/inventory/quantity.mjs';
@@ -201,6 +202,7 @@ export async function checkWarehouseConnection(config, { initialize = false, aft
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2' });
   if (initialize) url.searchParams.set('initialize', '1');
   if (initialize) url.searchParams.set('memberBadges', '1');
+  if (initialize) url.searchParams.set('memberProfiles', '1');
   if (initialize && history) url.searchParams.set('history', '1');
   if (initialize && history && reviewHistory) url.searchParams.set('historyIndex', '1');
   if (initialize && mergeAttempt) url.searchParams.set('mergeAttempt', mergeAttempt);
@@ -535,16 +537,13 @@ export function warehouseBaselineEnvelope(config, query, afterOperation, baselin
 export function commitWarehouseBaseline(sync, update) {
   if (update.directoryOnly) {
     if (!sync.applyPendingDirectory(update)) return false;
-    if (update.memberBadges) sync.saveBadgeDirectory(update.memberBadges);
-    if (update.memberAccess) sync.reconcileLogins(update.memberAccess);
-    sync.saveCapabilities(update);
-    return true;
-  }
-  if (!sync.applyBaseline(update)) return false;
+  } else if (!sync.applyBaseline(update)) return false;
+  if (update.memberProfiles) sync.saveMemberProfiles(update.binding, publicProfiles(update.memberProfiles));
   if (update.memberBadges) sync.saveBadgeDirectory(update.memberBadges);
   if (update.memberAccess) sync.reconcileLogins(update.memberAccess);
-  if (update.baseline) sync.saveCheckpoint?.(update.checkpoint);
   sync.saveCapabilities(update);
+  if (update.directoryOnly) return true;
+  if (update.baseline) sync.saveCheckpoint?.(update.checkpoint);
   sync.markSyncSuccess(new Date().toISOString());
   return true;
 }
@@ -569,6 +568,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
   const url = new URL(warehouseSyncBaselinePath, config.destination);
   url.search = new URLSearchParams({ warehouseId: config.warehouseId, deviceId: config.deviceId, afterOperation, reviewVersion: '2', accounts: '1' });
   url.searchParams.set('memberAccess', '1');
+  url.searchParams.set('memberProfiles', '1');
   url.searchParams.set('memberBadges', '1');
   if (!refreshDirectory) restoreCheckpoint(view.warehouseSync, config, revision);
   const previous = baselineCache.get(config);
@@ -604,6 +604,7 @@ export async function pullWarehouseBaseline(view, config, apply) {
   const update = {
     afterOperation, expectedRevision: revision, revision: payload.revision, baseline, directoryOnly,
     memberAccess: payload.memberAccess, memberBadges: payload.memberBadges ?? {},
+    memberProfiles: payload.memberProfiles, binding: { deviceId: config.deviceId, warehouseId: config.warehouseId },
     reviewVersion: payload.reviewVersion, inventoryUnitSync, mixedBatchSync: payload.mixedBatchSync === true,
     deltaChanges: payload.delta?.changes ?? null, baseBaseline: payload.delta ? previous.baseline : null,
   };

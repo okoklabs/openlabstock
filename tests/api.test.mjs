@@ -1094,6 +1094,32 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
       send(terminalOrigin, session, '/api/warehouse/personal-code', { memberId });
     assert.equal((await personal(terminalOwner)).response.status, 403);
     const personalSession = await login(mirrored.username, 'central-password-only', terminalOrigin);
+    const manage = (session, method = 'GET', path = '/api/users', body, revision) =>
+      send(terminalOrigin, session, '/api/warehouse/member-management', { method, path, body, revision });
+    assert.equal((await manage(terminalOwner)).response.status, 403);
+    const profiles = (await send(terminalOrigin, personalSession, '/api/bootstrap')).payload.labDirectory;
+    assert.equal(profiles.directory.find(row => row.id === mirrored.id).role, 'admin');
+    assert.ok(!profiles.directory.some(row => 'username' in row || 'lastLoginAt' in row || row.id === member.id));
+    const list = await manage(personalSession);
+    assert.equal(list.response.status, 200, JSON.stringify(list.payload));
+    assert.equal(list.payload.members.find(row => row.id === mirrored.id).username, mirrored.username);
+    const revision = list.payload.revision;
+    const draft = { username: 'by-terminal', password: 'only-at-center', name: '登记机创建', role: 'inventory',
+      groupId: mirrored.groupId, note: '负责设备' };
+    assert.equal((await manage(personalSession, 'POST', '/api/owner/transfer', {}, revision)).response.status, 400);
+    assert.equal((await manage(personalSession, 'POST', '/api/users', { ...draft, role: 'admin' }, revision)).response.status, 403);
+    const createdRemotely = await manage(personalSession, 'POST', '/api/users', draft, revision);
+    assert.equal(createdRemotely.response.status, 200, JSON.stringify(createdRemotely.payload));
+    const userPath = '/api/users/' + createdRemotely.payload.user.id;
+    assert.equal((await manage(personalSession, 'PATCH', userPath, draft, revision)).response.status, 409);
+    const change = (method, path, input) => manage(personalSession).then(({ payload }) =>
+      manage(personalSession, method, path, input, payload.revision));
+    assert.equal((await change('PATCH', userPath, { ...draft, note: '公开职责' })).response.status, 200);
+    const web = (await send(centerOrigin, centerOwner, '/api/bootstrap')).payload;
+    assert.equal(web.members.find(row => row.id === createdRemotely.payload.user.id).note, '公开职责');
+    assert.equal((await change('POST', userPath + '/reset-password', { newPassword: 'new-at-center' })).response.status, 200);
+    assert.equal((await change('PATCH', userPath + '/status', { active: false })).response.status, 200);
+    assert.equal((await change('DELETE', userPath, {})).response.status, 200);
     assert.equal((await personal(personalSession, 'other')).response.status, 403);
     const display = await personal(personalSession);
     assert.equal(display.response.status, 200, display.payload.error);
@@ -1121,6 +1147,10 @@ test('所有者在界面配对并初始化空白登记机，断线登记后自�
     const lateSession = await login(mirrored.username, 'central-password-only', terminalOrigin);
     assert.equal((await personal(personalSession)).response.status, 503);
     assert.equal((await personal(lateSession)).response.status, 403);
+    assert.equal((await manage(lateSession)).response.status, 403);
+    assert.equal((await manage(personalSession)).response.status, 503);
+    const offlineProfiles = (await send(terminalOrigin, lateSession, '/api/bootstrap')).payload.labDirectory;
+    assert.equal(offlineProfiles.directory.find(row => row.id === mirrored.id).role, 'admin');
     await send(terminalOrigin, personalSession, '/api/logout', {});
     assert.equal((await personal(personalSession)).response.status, 401);
     const lateMove = await send(terminalOrigin, lateSession, '/api/transactions', {

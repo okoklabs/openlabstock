@@ -708,24 +708,49 @@ test('托管扫码枪支持入库，库存搜索框可识别标签，库存不�
   expect(writes).toEqual([]);
 });
 
-test('工作台前后摄像头按方向预览，翻转不改变识别和写入', { tag: '@workbench' }, async ({ page }, testInfo) => {
+test('工作台手机扫码启动时取景区和按钮不跳动，桌面按画幅预览，翻转不改变识别和写入', { tag: '@workbench' }, async ({ page }, testInfo) => {
   const camera = await installTestCamera(page);
+  const phone = page.viewportSize().width <= 760;
   const writes = await serveWorkspace(page, { materials: [existingMaterial] });
+  const frame = page.locator('[data-scanner-viewport]');
+  const start = page.locator('[data-start-scanner]');
+  const layout = () => page.locator('.scanner-modal, [data-scanner-viewport], .scanner-source-actions, .scanner-modal .modal-footer')
+    .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+  if (phone) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => { window.warehouseTestCamera.defer = true; });
+  }
   for (const facing of ['user', 'environment']) {
-    await camera.setSize(960, 540, facing);
+    const portrait = phone && facing === 'environment';
+    const [width, height] = portrait ? [540, 960] : [960, 540];
+    await camera.setSize(width, height, facing);
     await page.locator('.mobile-nav [data-open-scanner]:visible, .dashboard-heading [data-open-scanner]:visible').click();
-    await page.locator('[data-start-scanner]').click();
+    await expect(start).toBeVisible();
+    const idle = await layout();
+    await start.click();
+    if (phone) {
+      await page.waitForFunction(() => Boolean(window.warehouseTestCamera.grant));
+      expect(await layout()).toEqual(idle);
+      await page.evaluate(() => {
+        window.warehouseTestCamera.grant();
+        delete window.warehouseTestCamera.grant;
+      });
+    }
     const mirror = page.locator('[data-scan-mirror]');
-    const phone = page.viewportSize().width <= 760;
     const video = page.locator('[data-scanner-video]');
-    await expect.poll(() => video.evaluate(v => v.videoWidth)).toBeGreaterThan(0);
+    await expect(frame).toHaveClass(/camera-active/);
+    await expect.poll(() => video.evaluate(v => v.videoWidth)).toBe(width);
     await expect(mirror).toBeVisible({ visible: !phone });
     await expect(video).toHaveCSS('transform', !phone && facing === 'user' ? 'matrix(-1, 0, 0, 1, 0, 0)' : 'none');
-    const viewport = await page.locator('[data-scanner-viewport]').boundingBox();
-    expect(viewport.width / viewport.height).toBeCloseTo(16/9, 2);
+    const viewport = await frame.boundingBox();
     const guide = await page.locator('.scanner-guide').boundingBox();
-    expect(guide.width).toBeLessThan(viewport.height);
-    if (!phone) {
+    const scale = Math.min(viewport.width / width, viewport.height / height);
+    expect(guide.width).toBeCloseTo(Math.min(width, height) * scale * 0.82, 1);
+    if (phone) {
+      expect(await layout()).toEqual(idle);
+      await expect(page.locator('.scanner-modal .modal-footer button')).toBeInViewport({ ratio: 0.99 });
+    } else {
+      expect(viewport.width / viewport.height).toBeCloseTo(width / height, 2);
       await mirror.click();
       await expect(mirror).toHaveAttribute('aria-pressed', String(facing !== 'user'));
     }

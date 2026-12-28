@@ -332,15 +332,14 @@
   line-height: 1.5;
 }
 
-[data-team-workspace] .scanner-viewport:not(.camera-active) {
-  max-height: 228px;
+[data-team-workspace] .scanner-viewport {
   border-radius: 9px;
   background: var(--team-rail);
 }
 
 [data-team-workspace] .scanner-placeholder { color: var(--team-rail-text); }
 [data-team-workspace] .scanner-placeholder svg { color: var(--team-accent); }
-[data-team-workspace] .scanner-status:empty { min-height: 0; margin: 0; }
+[data-team-workspace] .scanner-modal[data-keyboard-first] .scanner-status:empty { min-height: 0; margin: 0; }
 
 .scanner-source-actions input:focus-visible + .button {
   outline: 2px solid var(--primary);

@@ -1869,7 +1869,6 @@ void run(async () => {
   const status = await initialStatus();
   labCodes = Boolean(status.labCodes);
   if (labCodes) {
-    element('badge-help').textContent = '在实验室网页点「个人码」，对准扫码枪或摄像头。也可以直接刷卡。';
     element('code-section').hidden = true;
     element('badge-settings').textContent = '管理卡片';
     element('setup-title').textContent = '管理卡片';

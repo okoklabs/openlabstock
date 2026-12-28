@@ -1,10 +1,11 @@
+import { managementPurpose } from './terminal-directory.mjs';
 import { randomBytes } from 'node:crypto';
 import { memberVersion, offlineWindow, warehouseLoginPath } from './warehouse-identity.mjs';
 
 export const terminalBadgePath = '/api/warehouse/personal-code';
 export const badgePurpose = 'view-member-code';
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode });
-const signIn = () => fail(403, '请联网后重新登录实验室工作台，再查看个人码。');
+const signIn = () => fail(403, '请联网后重新登录实验室工作台。');
 
 // Server-side only. Neither end persists tickets, QR contents or passwords.
 // An offline login and a kiosk identification never create a ticket.
@@ -30,16 +31,16 @@ function cache() {
 const receiver = cache();
 const terminal = cache();
 
-export function issueBadgeTicket(identity, team) {
+export function issueBadgeTicket(identity, team, purpose = badgePurpose) {
   const ticket = randomBytes(32).toString('hex');
   const { deviceId, warehouseId, memberId, username, stamp } = identity;
-  receiver.set(ticket, { deviceId, warehouseId, memberId, username, stamp, team });
+  receiver.set(ticket, { deviceId, warehouseId, memberId, username, stamp, team, purpose });
   return ticket;
 }
 
 export function lookupBadgeTicket(input, team) {
   const grant = receiver.get(input.ticket);
-  if (grant.team !== team || grant.deviceId !== input.deviceId || grant.warehouseId !== input.warehouseId
+  if (grant.purpose !== (input.purpose ?? badgePurpose) || grant.team !== team || grant.deviceId !== input.deviceId || grant.warehouseId !== input.warehouseId
     || grant.username !== input.username) throw signIn();
   return grant;
 }
@@ -53,11 +54,35 @@ export function rememberBadgeTicket(sessionId, prepared) {
   const result = prepared?.result;
   if (result?.offline || !result?.grant || !/^[0-9a-f]{64}$/.test(result.badgeTicket ?? '')) return;
   terminal.set(sessionId, { config: prepared.config, memberId: result.id,
-    username: result.badgeUsername, ticket: result.badgeTicket });
+    username: result.badgeUsername, memberTicket: result.memberTicket, ticket: result.badgeTicket });
 }
 
 export function forgetBadgeTicket(sessionId) {
   terminal.delete(sessionId);
+}
+
+export async function fetchTerminalMembers(sessionId, actor, config, command) {
+  const expired = () => fail(403, '请联网后重新登录实验室管理员账号。');
+  let grant;
+  try { grant = terminal.get(sessionId); } catch { throw expired(); }
+  if (!actor || grant.memberId !== actor.id || grant.config !== config || !grant.memberTicket) throw expired();
+  const { deviceId, warehouseId, destination } = config;
+  const url = new URL(warehouseLoginPath, destination);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === '127.0.0.1')) throw expired();
+  let response, payload;
+  try {
+    response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: { Authorization: 'Bearer ' + config.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId, warehouseId, username: grant.username, ticket: grant.memberTicket,
+        purpose: managementPurpose, command }) });
+    payload = await response.json();
+  } catch {
+    throw fail(503, command?.method === 'GET' ? '暂时无法连接实验室，请联网后刷新。' : '未收到服务器确认，请联网后刷新并核对结果。');
+  }
+  if (terminal.get(sessionId) !== grant) throw expired();
+  if (response.status === 401) throw expired();
+  if (!response.ok) throw fail(response.status, payload?.error || '成员管理暂不可用。');
+  return payload;
 }
 
 export async function fetchTerminalBadge(sessionId, actor, config) {

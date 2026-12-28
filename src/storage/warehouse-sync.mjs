@@ -304,8 +304,28 @@ function revokeLogin(db, id) {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
 }
 
+const profilesKey = 'warehouse_lab_directory';
+
 export function warehouseSyncReader(database) {
   return {
+    labDirectory(config) {
+      const entry = JSON.parse(database.prepare('SELECT value FROM metadata WHERE key = ?').get(profilesKey)?.value ?? 'null');
+      return entry && entry.deviceId === config.deviceId && entry.warehouseId === config.warehouseId ? entry.profiles : null;
+    },
+    memberProfiles() {
+      const owner = this.ownerId();
+      const tags = new Map();
+      for (const { user_id: id, tag_id: tag } of database.prepare('SELECT user_id, tag_id FROM user_tags ORDER BY tag_id').all()) {
+        if (!tags.has(id)) tags.set(id, []);
+        tags.get(id).push(tag);
+      }
+      return {
+        groups: database.prepare('SELECT id, name, is_default AS isDefault FROM groups ORDER BY is_default DESC, name').all(),
+        tags: database.prepare('SELECT id, name FROM tags ORDER BY name').all(),
+        directory: database.prepare('SELECT id, name, role, group_id AS groupId, note FROM users WHERE active = 1 ORDER BY name')
+          .all().map(row => ({ ...row, tagIds: tags.get(row.id) ?? [], isOwner: row.id === owner })),
+      };
+    },
     memberBadge: id => JSON.parse(database.prepare('SELECT value FROM metadata WHERE key = ?').get(badgePrefix + id)?.value ?? 'null'),
     memberBadgeDirectory: () => Object.fromEntries(database.prepare(`SELECT u.id, json_extract(m.value, '$.hash') AS hash
       FROM metadata m JOIN users u ON m.key = 'member_badge:' || u.id
@@ -417,6 +437,12 @@ export function warehouseSyncWriter(database, clearSnapshot, dataDir) {
   const savedDirectory = () => database.prepare('SELECT value FROM metadata WHERE key = ?').get(badgeDirectory)?.value;
   return {
     ...warehouseSyncReader(database),
+    saveMemberProfiles({ deviceId, warehouseId }, profiles) {
+      const value = JSON.stringify({ deviceId, warehouseId, profiles });
+      if (database.prepare('SELECT value FROM metadata WHERE key = ?').get(profilesKey)?.value !== value) {
+        database.prepare('INSERT OR REPLACE INTO metadata (key,value) VALUES (?,?)').run(profilesKey, value);
+      }
+    },
     saveMemberBadge(id, record) {
       database.prepare('INSERT OR REPLACE INTO metadata (key,value) VALUES (?,?)').run(badgePrefix + id, JSON.stringify(record));
     },
@@ -458,7 +484,10 @@ export function warehouseSyncWriter(database, clearSnapshot, dataDir) {
       if (current?.stamp === grant.stamp && current.checkedAt === grant.checkedAt) revokeLogin(database, grant.id);
     },
     reconcileLogins(versions) {
-      if (!Object.keys(versions).length) this.saveBadgeDirectory({});
+      if (!Object.keys(versions).length) {
+        this.saveBadgeDirectory({});
+        database.prepare('DELETE FROM metadata WHERE key = ?').run(profilesKey);
+      }
       const epoch = createHash('sha256').update(JSON.stringify(versions)).digest('hex');
       if (this.accessEpoch() !== epoch) {
         database.prepare('INSERT OR REPLACE INTO metadata (key,value) VALUES (?,?)').run(accessKey, epoch);

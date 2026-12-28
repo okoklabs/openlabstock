@@ -579,13 +579,21 @@ import '../styles/team-workspace.css';
       .scanner-modal { width: min(620px, 100%); }
       .scanner-code-form { display: grid; gap: 6px; margin: 16px 0; }
       .scanner-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-      .scanner-viewport { position: relative; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 8px; color: white; background: #17201c; }
-      .scanner-viewport.camera-active {
+      /* On phones the slot stays put from the permission prompt through the first frame.
+         Keep the entire frame visible since the decoder can read codes near either edge. */
+      .scanner-viewport {
+        position: relative; container-type: size; margin-inline: auto; overflow: hidden;
+        width: min(100%, 360px); aspect-ratio: 1; max-height: max(156px, 100dvh - 380px);
+        border-radius: 8px; color: white; background: #17201c;
+      }
+      .scanner-modal[data-keyboard-first] .scanner-viewport {
         width: min(100%, calc(min(45dvh, 360px) * var(--camera-ratio, 1.333)));
-        aspect-ratio: var(--camera-ratio, 4 / 3); container-type: size; margin-inline: auto;
+        aspect-ratio: var(--camera-ratio, 4 / 3); max-height: none;
       }
       .scanner-viewport video { width: 100%; height: 100%; display: block; object-fit: contain; }
-      .scanner-viewport.camera-active .scanner-guide { width: 82cqmin; }
+      .scanner-viewport.camera-active .scanner-guide {
+        width: min(82cqmin, 82cqh * var(--camera-ratio, 1), 82cqw / var(--camera-ratio, 1));
+      }
       .scanner-guidance { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
       .scanner-guidance button { flex: none; }
       .scanner-placeholder { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; color: #d6ded9; text-align: center; }
@@ -598,6 +606,16 @@ import '../styles/team-workspace.css';
       .scanner-status.error { color: var(--danger); }
       .scanner-source-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
       .scanner-source-actions input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+      .scanner-modal:not([data-keyboard-first]) .scanner-source-actions { display: grid; grid-template-columns: 1fr 1fr; }
+      .scanner-modal:not([data-keyboard-first]) .scanner-source-actions .button { min-height: 44px; min-width: 0; gap: 5px; padding-inline: 5px; white-space: normal; }
+      @media (min-width: 560px) and (max-height: 500px) {
+        .scanner-modal:not([data-keyboard-first]) .modal-body {
+          display: grid; grid-template-columns: 1fr minmax(262px, 1.15fr); gap: 8px 16px; align-items: center; padding-block: 12px;
+        }
+        .scanner-modal:not([data-keyboard-first]) .scanner-viewport { grid-area: 1 / 1 / 5 / 2; max-height: max(156px, 100dvh - 144px); }
+        .scanner-modal:not([data-keyboard-first]) :is(.segmented, .scanner-status, .scanner-source-actions) { margin: 0; }
+        .scanner-modal:not([data-keyboard-first]) .modal-footer { padding-top: 0; }
+      }
       .qr-modal { width: min(660px, 100%); }
       .qr-label-preview-shell { display: grid; place-items: center; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
       .qr-label-preview { width: min(100%, var(--label-preview-natural-width, 540px)); aspect-ratio: var(--label-aspect, 86 / 54); display: grid; place-items: center; overflow: hidden; background: white; box-shadow: var(--shadow-1); }
@@ -1444,9 +1462,6 @@ import '../styles/team-workspace.css';
         .qr-output-actions { display: grid; grid-template-columns: 1fr 1fr; }
         .qr-output-actions .button { min-width: 0; padding-inline: 10px; }
         .qr-output-actions [data-print-material-qr] { grid-column: 1 / -1; }
-        .scanner-source-actions { display: grid; grid-template-columns: 1fr 1fr; }
-        .scanner-source-actions .button { min-height: 44px; min-width: 0; gap: 5px; padding-inline: 5px; white-space: normal; }
-        .scanner-viewport:not(.camera-active) { max-height: 28dvh; }
         .scanner-modal .modal-header p { margin-top: 4px; }
         .material-qr-action { align-items: stretch; flex-direction: column; }
         .material-qr-action .button { width: 100%; }
@@ -1681,7 +1696,7 @@ import '../styles/team-workspace.css';
           <button class="nav-item active" type="button" data-view-target="dashboard"><LayoutDashboard size={17} />总览</button>
           <button class="nav-item" type="button" data-view-target="inventory"><Package size={17} />库存管理<span class="nav-badge" data-low-stock-count>0</span></button>
           <button class="nav-item" type="button" data-view-target="transactions"><ClipboardList size={17} />库存活动</button>
-          <button class="nav-item" type="button" data-view-target="members"><Users size={17} />成员管理</button>
+          <button class="nav-item" type="button" data-view-target="members"><Users size={17} /><span data-members-nav-label>成员管理</span></button>
         </nav>
         <div class="nav-label" style="margin-top:24px">系统</div>
           <nav class="nav">
@@ -1822,6 +1837,9 @@ import '../styles/team-workspace.css';
                 </a>
                 <button class="button tonal" type="button" data-open-permissions aria-label="身份与权限" title="身份与权限">
                   <ShieldCheck size={16} /><span><span class="action-detail">身份与</span>权限</span>
+                </button>
+                <button class="button tonal" type="button" data-refresh-members hidden aria-label="刷新成员" title="刷新成员">
+                  <RefreshCw size={16} /><span>刷新</span>
                 </button>
                 <button class="button primary" type="button" data-add-member aria-label="添加成员">
                   <Plus size={16} /><span>添加<span class="action-detail">成员</span></span>
