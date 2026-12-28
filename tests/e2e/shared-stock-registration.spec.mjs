@@ -29,7 +29,7 @@ const existingMaterial = {
 test.use({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai' });
 
 // Serve the real build while isolating the shared API from any deployed workspace.
-async function serveWorkspace(page, { role = 'member', materials = [], recentlyUsedMaterialIds = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [], pairedTerminal = false, origin = workspaceUrl, labelOrigin, warehouseSelection = false }) {
+async function serveWorkspace(page, { role = 'member', materials = [], memberCount = 0, recentlyUsedMaterialIds = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [], pairedTerminal = false, origin = workspaceUrl, labelOrigin, warehouseSelection = false }) {
   const user = {
     id: userId ?? '6af51843-e527-4dee-9e03-11aa91f54b33',
     username: 'stock-regression',
@@ -61,7 +61,9 @@ async function serveWorkspace(page, { role = 'member', materials = [], recentlyU
     groups: [],
     tags: [],
     directory: [],
-    members: [],
+    members: Array.from({ length: memberCount }, (_, index) => ({
+      ...user, id: String(index), name: '实验员 ' + index, username: 'staff-' + index,
+    })),
     materials,
     materialStats: [],
     inventorySummaries: [],
@@ -361,6 +363,83 @@ test('库存明细切换时旧请求不能覆盖当前耗材，只读成员可�
   expect(writes).toHaveLength(0);
 });
 
+test('首页不创建隐藏库存、成员卡与审计选项，进入后显示完整数据', { tag: '@workbench' }, async ({ page }) => {
+  const writes = await serveWorkspace(page, { role: 'admin', build: local, memberCount: 120, materials: [existingMaterial] });
+  await expect(page.locator('.dashboard-heading')).toBeVisible();
+  const rows = page.locator('[data-inventory-body] tr');
+  const people = page.locator('[data-directory-row]');
+  const actors = page.locator('[data-audit-actor] option');
+  await expect(rows).toHaveCount(0);
+  await expect(people).toHaveCount(0);
+  await expect(actors).toHaveCount(1);
+  const visit = view => page.locator('.sidebar [data-view-target=' + view + ']').evaluate(el => el.click());
+  await visit('inventory');
+  await expect(rows).toContainText([existingMaterial.name]);
+  await visit('members');
+  await expect(people).toHaveCount(120);
+  await page.locator('#member-search').fill('staff-119');
+  await expect(page.locator('[data-directory-row]:visible')).toContainText(['实验员 119']);
+  await visit('inventory');
+  await visit('members');
+  await expect(page.locator('#member-search')).toHaveValue('staff-119');
+  await expect(actors).toHaveCount(1);
+  await page.route('**/api/audit-logs**', route => route.fulfill({ json: { items: [], total: 0, hasMore: false } }));
+  await visit('audit');
+  await expect(actors).toHaveCount(121);
+  expect(writes).toEqual([]);
+});
+
+test('记录与登记共用等距切换，等待流水时不报空，预填不串单', { tag: '@workbench' }, async ({ page }, testInfo) => {
+  const writes = await serveWorkspace(page, { materials: [existingMaterial] });
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/transactions?*', async route => {
+    await waiting;
+    await route.fulfill({ json: { items: [], total: 0, hasMore: false, nextCursor: '' } });
+  });
+  await page.locator('[data-view-target=transactions]:visible').first().click();
+  await expect(page.locator('[data-records-loading]')).toBeVisible();
+  await expect(page.locator('[data-record-empty]')).toHaveCount(0);
+  release();
+  await expect(page.locator('[data-record-empty]')).toBeVisible();
+  const verifyPair = async (pair) => {
+    // Wait for the opening scale animation before measuring the actual click targets.
+    await pair.evaluate(async group => {
+      const dialog = group.closest('.modal');
+      if (dialog) await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished));
+    });
+    const [track, ...buttons] = await pair.evaluate(group => [group, ...group.querySelectorAll('button')].map(el => {
+      const rect = el.getBoundingClientRect();
+      return { w: rect.width, h: rect.height, r: parseFloat(getComputedStyle(el).borderRadius) };
+    }));
+    expect(buttons).toHaveLength(2);
+    expect(Math.abs(buttons[0].w - buttons[1].w)).toBeLessThan(1);
+    for (const b of buttons) {
+      expect(b.h).toBeGreaterThanOrEqual(44);
+      expect(b.w).toBeGreaterThanOrEqual(44);
+      expect(track.r - b.r).toBe(4);
+    }
+    await expect(pair.locator('[aria-pressed=true]')).toHaveCount(1);
+  };
+  const scope = page.locator('.record-scope');
+  if (testInfo.project.name.startsWith('mobile')) await page.setViewportSize({ width: 320, height: 640 });
+  await verifyPair(scope);
+  await scope.locator('[data-record-scope=mine]').click();
+  await expect(scope.locator('[data-record-scope=mine]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#global-search').fill(existingMaterial.id);
+  await page.locator('#global-search').press('Enter');
+  const form = page.locator('[data-transaction-form]');
+  await expect(form).toBeVisible();
+  await verifyPair(form.locator('.workbench-switch'));
+  await expect(form.locator('#material-name')).toHaveValue(existingMaterial.name);
+  await form.locator('#material-person').fill('实验室 B');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-open-modal=out]:visible').first().click();
+  await expect(form.locator('#material-person')).toHaveValue('');
+  await expect(form.locator('#material-name')).toHaveValue('');
+  expect(writes).toEqual([]);
+});
+
 test('大目录按需显示登记建议，保留最近领用、规格搜索和去向焦点', { tag: '@workbench' }, async ({ page }, testInfo) => {
   const materials = Array.from({ length: 3000 }, (_, i) => ({ ...existingMaterial,
     id: '17c8971b-caf2-4d27-a0a8-' + String(i).padStart(12, '0'),
@@ -614,8 +693,12 @@ test('配对机使用本人最近领用、默认数量和本机余量，提交�
   });
   await expect(page.locator('.sidebar nav [data-open-settings] + [data-open-warehouse]')).toHaveAttribute('href', '/warehouse/?handoff=1');
   await expect(page.locator('[data-inventory-action=import]')).toHaveClass(/is-hidden/);
-  await expect(page.locator('[data-recent-item]')).toHaveText([existingMaterial.name]);
-  await page.locator('[data-recent-item]').click();
+  await expect(page.locator('[data-recent-item]')).toHaveText([existingMaterial.name, fractional.name]);
+  await page.locator('[data-recent-item="low"]').click();
+  await expect(page.locator('#material-quantity')).toHaveValue('');
+  await expect(page.locator('[data-amount-step="1"]')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-recent-item]').first().click();
   const amount = page.locator('#material-quantity');
   const preview = page.locator('[data-out-balance]');
   await expect(amount).toHaveValue('1');

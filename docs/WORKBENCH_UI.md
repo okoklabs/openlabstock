@@ -10,6 +10,12 @@
 | 外观 | [stock-tools.css](../src/styles/stock-tools.css) | 继承已有主题、间距和按钮样式。主操作用 button primary，行内操作用 text-button。按状态显示文字，颜色只作辅助。 |
 | 个人偏好 | [member-preference.ts](../src/scripts/member-preference.ts) | 限当前浏览器和当前账号。仅保存界面偏好，无法持久化时仍可操作。权限、账本、凭证和共享设置均由服务端管理。 |
 
+## 切换与登记
+
+- 「全部 / 我的」和「入库 / 领用」使用 [WorkbenchSwitch](../src/components/WorkbenchSwitch.astro)。保留原生按钮和可读组名，选中效果与辅助技术都读 `aria-pressed`。轨道圆角 12 px，选中块内缩 4 px、圆角 8 px，点击区至少 44 px 高。工具栏只分配宽度，不另改选中块形状。面板导航仍用 tablist。
+- 首页、我的记录、库存详情、预警和扫码通过 [registration.open](../src/scripts/registration.ts) 进入同一登记表单。已选耗材使用当前库存，不复制历史数量、去向和备注。表单内扫码保留正在编辑的内容。提交结果未确认时优先核对原记录。普通数量可用加减或直接填写，追踪库存进入明细。
+- 工作台启动时先显示首页。库存行、成员卡和审计人员选项在首次打开相应页面时生成。切换账号时清理旧内容，数据刷新后从最新快照渲染。
+
 ## 表单和详情
 
 - [成员管理](../src/components/MemberDialogs.astro)中，添加成员只有一个表单，用 layout 插槽让表单包住滚动正文和固定操作区。编辑成员有多项独立操作，每个提交按钮紧跟对应的字段，底部只放关闭按钮。

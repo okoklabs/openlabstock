@@ -19,8 +19,40 @@
 .view .toolbar-select .m3-select-trigger { background-color: var(--surface); }
 .view .view-toolbar .search input, .view .eq-tools .search input { background: var(--surface); border: 1px solid var(--line); }
 .view .view-toolbar .search input:focus, .view .eq-tools .search input:focus { border-color: var(--primary); }
-.view .record-scope { border-radius: var(--control-radius); }
-.segmented .segment, .view .record-scope .segment { border-radius: 9px; }
+/* A binary switch has a full-height hit area. Its inset surface has the
+   same centre of curvature as the track, even in a narrow toolbar. */
+.segmented:not(.workbench-switch) .segment { border-radius: 9px; }
+.segmented.workbench-switch {
+  --switch-inset: 4px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 0 var(--switch-inset);
+  border-radius: var(--control-radius);
+}
+.workbench-switch .segment {
+  height: auto;
+  min-height: 44px;
+  min-width: 0;
+  padding: 0 2px;
+  font-size: 14px;
+  border-radius: calc(var(--control-radius) - var(--switch-inset));
+}
+.workbench-switch .segment::before,
+.workbench-switch .segment::after { inset-block: var(--switch-inset); }
+.workbench-switch .segment[aria-pressed="true"] { color: var(--primary-deep); }
+.workbench-switch .segment[aria-pressed="true"]::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset-inline: 0;
+  z-index: -2;
+  border-radius: inherit;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(24 32 28 / 10%);
+}
+/* Avoid sticky touch hover washing out the selected surface. */
+.workbench-switch .segment[aria-pressed="true"]:enabled:hover:not(:active)::before { opacity: 0; }
+.workbench-switch .segment:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.workbench-switch .segment:disabled { opacity: .5; }
 .view .panel, .equipment [data-eq-list]:not(:empty) { border-color: var(--line); border-radius: var(--list-radius); }
 .view .panel-header { border-color: var(--row-rule); }
 .view .data-table td, .view .stock-table td, .view .transaction-table td { border-color: var(--row-rule); }
@@ -176,4 +208,10 @@
   .inventory-panel .material-row-actions { gap: 3px; }
   .inventory-panel :is([data-inventory-quantity],[data-inventory-safety])::after { content: ' ' attr(data-unit); font-size: 12px; font-weight: 500; }
   .inventory-panel .stock-item > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+}
+
+/* Keep the complete directory searchable without laying out off-screen rows. */
+[data-directory-body] .directory-person {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 96px;
 }

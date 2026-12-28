@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import '../styles/touch-feedback.css';
 import '../styles/daily-stock.css';
+import WorkbenchSwitch from '../components/WorkbenchSwitch.astro';
 import Equipment from '../components/Equipment.astro';
 import MemberDialogs from '../components/MemberDialogs.astro';
 import MaterialInfoDialog from '../components/MaterialInfoDialog.astro';
@@ -493,10 +494,10 @@ import '../styles/workbench.css';
       .segment.active { color: var(--primary-deep); background: var(--surface); box-shadow: var(--shadow-1); }
       [data-view="transactions"] .view-toolbar { --record-control: 44px; align-items: center; }
       [data-view="transactions"] .view-toolbar :is(.record-scope, .search input, .toolbar-select .m3-select-trigger) {
-        height: var(--record-control); min-height: var(--record-control); border-radius: 22px;
+        min-height: var(--record-control); border-radius: var(--control-radius);
         margin-block: 0; font-size: 14px;
       }
-      .record-scope .segment { height: calc(var(--record-control) - 8px); gap: 0; font-size: 14px; }
+      .record-scope .segment { gap: 0; }
       .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
       .field { display: grid; gap: 6px; }
       .field.full { grid-column: 1 / -1; }
@@ -1367,11 +1368,7 @@ import '../styles/workbench.css';
         [data-view="inventory"] .warehouse-picker { grid-column: 1 / -1; }
         [data-open-material-guide] { width: 44px; height: 44px; }
         #inventory-search, #member-search { padding-inline: 34px 8px; min-width: 0; }
-        .record-scope { flex-basis: clamp(104px, 34%, 154px); padding-block: 0; }
-        .record-scope .segment {
-          height: var(--record-control); border-block: 4px solid transparent; border-radius: 22px;
-          background-clip: padding-box; box-shadow: none;
-        }
+        .record-scope { flex-basis: clamp(104px, 34%, 154px); }
         [data-view="transactions"] .view-toolbar .search { flex: 1 1 55%; min-width: 0; }
         #record-search { padding-inline: 36px 10px; text-overflow: ellipsis; }
         [data-view="transactions"] .view-toolbar > .toolbar-select { flex-basis: 46%; min-width: 0; }
@@ -1821,10 +1818,12 @@ import '../styles/workbench.css';
               </div>
             </div>
             <div class="view-toolbar">
-              <div class="segmented record-scope" role="group" aria-label="记录范围">
-                <button class="segment active" type="button" data-record-scope="all" aria-label="全部记录" aria-pressed="true">全部<span class="record-suffix">记录</span></button>
-                <button class="segment" type="button" data-record-scope="mine" aria-label="我的记录" aria-pressed="false">我的<span class="record-suffix">记录</span></button>
-              </div>
+              <WorkbenchSwitch label="记录范围" class="record-scope"
+                first={{ 'data-record-scope': 'all', 'aria-label': '全部记录' }}
+                second={{ 'data-record-scope': 'mine', 'aria-label': '我的记录' }}>
+                <Fragment slot="first">全部<span class="record-suffix">记录</span></Fragment>
+                <Fragment slot="second">我的<span class="record-suffix">记录</span></Fragment>
+              </WorkbenchSwitch>
               <WorkbenchSearch id="record-search" label="搜索记录" placeholder="搜索耗材、操作人等" title="搜索耗材、操作人、盒号、位置或备注" data-filter="records" />
               <select class="filter-select" data-record-type aria-label="记录类型">
                 <option value="all">全部类型</option>
@@ -1912,10 +1911,11 @@ import '../styles/workbench.css';
           <button type="button" class="icon-button" data-close-modal aria-label="关闭"><X size={18} /></button>
         </div>
         <div class="modal-body">
-          <div class="segmented" role="group" aria-label="调拨操作" data-transfer-tabs>
-            <button type="button" class="segment" data-create-transfer><ArrowRightLeft size={16} />登记调拨</button>
-            <button type="button" class="segment" data-transfer-history><ClipboardList size={16} />调拨记录</button>
-          </div>
+          <WorkbenchSwitch label="调拨操作" data-transfer-tabs
+            first={{ 'data-create-transfer': '' }} second={{ 'data-transfer-history': '' }}>
+            <Fragment slot="first"><ArrowRightLeft size={16} aria-hidden="true" />登记调拨</Fragment>
+            <Fragment slot="second"><ClipboardList size={16} aria-hidden="true" />调拨记录</Fragment>
+          </WorkbenchSwitch>
           <form data-transfer-form hidden>
             <div class="form-grid">
               <div class="field full"><label for="transfer-item">耗材名称</label>
