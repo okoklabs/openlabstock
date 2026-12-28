@@ -1,3 +1,4 @@
+import { readBootstrapActivity } from './src/storage/bootstrap-activity.mjs';
 import { createHash } from 'node:crypto';
 import { access, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -816,20 +817,6 @@ function cancelStocktake(database, mutation) {
 
 // Only the first page needs complete audit snapshots. Keep all movements for
 // the shared statistics and correction rules, inside the same read transaction.
-function readBootstrapHistory(database) {
-  const transactions = database.prepare(`
-    SELECT id, type, material_id AS materialId, quantity, unit, user_id AS userId,
-      source_type AS sourceType, occurred_at AS occurredAt, operation, correction_of_id AS correctionOfId
-    FROM transactions
-  `).all();
-  const inventoryEvents = database.prepare(`
-    SELECT id, material_id AS materialId, event_type AS eventType, user_id AS userId,
-      occurred_at AS occurredAt, correction_of_id AS correctionOfId
-    FROM inventory_events
-  `).all();
-  return { transactions, inventoryEvents };
-}
-
 function readSnapshot(database, read) {
   database.exec('BEGIN');
   let transactionActive = true;
@@ -866,10 +853,10 @@ function readStoreSnapshot(database, options = {}) {
     const store = rowsToStore(database, options);
     const snapshot = { store, exportedAt };
     if (options.bootstrap) {
-      const { limit, scope } = options.bootstrap;
+      const { limit, scope, actorId } = options.bootstrap;
       const userId = scope(store.users);
       store.transactions = queryTransactions(database, { userId, limit });
-      snapshot.history = readBootstrapHistory(database);
+      snapshot.activity = readBootstrapActivity(database, store.materials, actorId, userId, Date.parse(exportedAt));
       const labels = readMaterialLabels(database);
       if (labels.length) {
         const materials = new Map(store.materials.map(item => [item.id, item]));
@@ -1489,7 +1476,7 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       readStore: () => readStoreSnapshot(readDatabase).store,
       readCurrentInventoryStore: () => readStoreSnapshot(readDatabase, { includeHistory: false }).store,
       readStoreSnapshot: () => readStoreSnapshot(readDatabase, { warehouseHistory: warehouseBalancePilot }),
-      readBootstrapSnapshot: (limit, scope) => readStoreSnapshot(readDatabase, { includeHistory: false, bootstrap: { limit, scope }, warehouseHistory: warehouseBalancePilot }),
+      readBootstrapSnapshot: (limit, scope, actorId) => readStoreSnapshot(readDatabase, { includeHistory: false, bootstrap: { limit, scope, actorId }, warehouseHistory: warehouseBalancePilot }),
       healthCheck: () => healthCheck(readDatabase),
       readSettings: () => rowsToSettings(readDatabase),
       readMaterials: () => rowsToMaterials(readDatabase),

@@ -81,6 +81,65 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await demoApp?.stop(); });
 
+test('统一搜索 · 设备精确命中优先于耗材前缀，支持键盘取消、直达与过期响应', { tag: ['@flow-equipment', '@workbench'] }, async ({ page }, testInfo) => {
+  const center = await startApp();
+  try {
+    await page.request.post(center.url + '/api/login', { data: { username: 'student', password: 'demo123' } });
+    await page.goto(center.url);
+    await page.locator('[data-go-view="equipment"]').click();
+    await page.locator('[data-eq-add]').click();
+    await page.locator('#eq-name').fill('移液枪');
+    await page.locator('#eq-location').fill('302 · B 柜');
+    await page.locator('[data-modal=equipment] button[type=submit]').click();
+    await expect(page.locator('.eq-detail').first()).toBeVisible();
+    await page.goto(center.url);
+    const field = page.locator('#global-search');
+    const dialog = page.locator('[data-modal=search-results]');
+    const choose = async query => { await field.fill(query); await field.press('Enter'); };
+    await choose('移液枪');
+    const choices = dialog.locator('button[data-result]:visible');
+    await expect(choices.first()).toContainText('302 · B 柜');
+    await expect(choices.nth(1)).toContainText('移液枪头');
+    await expect(dialog.locator('.modal')).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath('search-choices.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(field).toHaveValue('移液枪');
+    await expect(field).toBeFocused();
+    await choose('移液枪');
+    await dialog.locator('[data-result=equipment]').click();
+    await expect(page.locator('[data-eq-list]')).toContainText('302 · B 柜');
+    await expect(page.locator('.view.active h1')).toBeFocused();
+    await choose('移液枪');
+    await dialog.locator('[data-result=stock]').click();
+    await expect(page.locator('#inventory-search')).toHaveValue('移液枪');
+    await expect(page.locator('[data-inventory-body]')).toContainText('移液枪头');
+    await choose('移液枪');
+    await dialog.locator('[data-result=records]').click();
+    await expect(page.locator('#record-search')).toHaveValue('移液枪');
+    await expect(page.locator('select[data-record-range]')).toHaveValue('all');
+    await expect(page.locator('[data-records-body]')).toContainText('移液枪头');
+    await choose('302');
+    await expect(page.locator('[data-eq-search]')).toHaveValue('302');
+    await expect(field).not.toBeFocused();
+    let release;
+    const paused = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/equipment?*', async route => {
+      await paused;
+      await route.fulfill({ json: { items: [{ name: '移液枪', location: '旧结果' }] } });
+    });
+    const pending = page.waitForRequest('**/api/equipment?*');
+    await choose('移液枪');
+    await pending;
+    await field.fill('新查询');
+    release();
+    await expect(field).not.toHaveAttribute('aria-busy', 'true');
+    await expect(dialog).toBeHidden();
+    await expect(field).toHaveValue('新查询');
+  } finally { await center.stop(); }
+});
+
 test('找设备 · 成员添加照片与备注，更新位置，管理员停用和报废', { tag: ['@flow-equipment', '@workbench'] }, async ({ page, browser }, testInfo) => {
   const center = await startApp();
   const admin = await browser.newContext({ viewport: page.viewportSize() });

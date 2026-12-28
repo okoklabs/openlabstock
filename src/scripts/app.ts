@@ -1,3 +1,5 @@
+import { materialSuggestions } from './material-suggestions';
+import { setupWorkspaceSearch } from './workspace-search';
 import { $, $$, onFormSubmit, initial, escapeHtml, formatNumber } from './ui';
 import { bindTabNavigation, refreshM3Select, enhanceM3Select, enhanceM3Selects, enhanceM3Autocomplete, enhanceM3Autocompletes, closeM3Menus } from './ui-controls';
 import { downloadImportTemplate, setupInventoryImport } from './inventory-import';
@@ -318,7 +320,7 @@ function updateNavSelection(name: string) {
   }
 }
 
-let searchRevision = 0;
+
 const memberTools = $<HTMLDetailsElement>('[data-member-tools]')!;
 const memberToolsTrigger = $('summary', memberTools)!;
 function closeMemberTools() {
@@ -345,7 +347,7 @@ memberTools.addEventListener('click', (event) => {
 
 const switchView = (name = 'dashboard', equipmentQuery = '') => {
   closeMemberTools();
-  searchRevision++;
+  workspaceSearch.cancel();
   clearDailyReceipt();
   if (name === 'equipment' && state?.localMaintenance) name = 'dashboard';
   if (name === 'audit' && state?.user.role !== 'admin') name = 'dashboard';
@@ -381,6 +383,7 @@ $$('[data-terminal-code]').forEach(button => button.addEventListener('click', ()
 }));
 
 const closeModals = () => {
+  workspaceSearch.clear();
   terminalCode.close();
   const openEntry = transactionModal?.classList.contains('open');
   const suggestionOnly = openEntry && entryQuantity.dataset.suggested && $('#material-date')?.dataset.suggestedTime
@@ -416,8 +419,7 @@ const closeModals = () => {
   inventoryOperationBalance = null;
   inventoryOperationReturnFocus = null;
   pendingInventoryStatusRequest = null;
-  [transactionModal, importModal, memberModal, memberActionModal, materialActionModal, materialInfoModal, inventoryDetailModal, inventoryOperationModal, settingsModal, warehouseSyncModal, notificationsModal, permissionsModal, materialGuideModal, scannerModal, materialQrModal, batchLabelModal, correctionModal, auditDetailModal, stocktakeModal, stocktakeCreateModal, stocktakeCountModal, stocktakeCancelModal, confirmModal].forEach((modal) => modal?.classList.remove('open'));
-  $('[data-modal="inventory-anomaly-fix"]')?.classList.remove('open');
+  $$('.modal-backdrop.open').forEach(modal => modal.classList.remove('open'));
   document.body.classList.remove('modal-open');
   unlockModalPage();
   if (hadOpenModal && modalReturnFocus?.isConnected) modalReturnFocus.focus();
@@ -485,7 +487,7 @@ function scheduleMobileViewportUpdates() {
 }
 
 const openModal = (modal: Element | null, initialFocus?: HTMLElement | null) => {
-  searchRevision++;
+  workspaceSearch.cancel();
   if (workspaceSessionExpired) return;
   // A receipt from the previous action must not cover the next dialog's buttons.
   $('[data-toast]')?.classList.remove('show');
@@ -618,29 +620,6 @@ function expiryDescription(expiry: ExpiryInfo) {
   if (expiry.status === 'expired') return `已于 ${expiry.expiryDate} 过期`;
   if (expiry.status === 'expiring') return expiry.daysRemaining === 0 ? `今日到期（${expiry.expiryDate}）` : `${expiry.expiryDate} 到期（剩 ${expiry.daysRemaining} 天）`;
   return expiry.expiryDate ? `${expiry.expiryDate} 到期` : '未设置有效期';
-}
-
-const materialCollator = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true, sensitivity: 'base' });
-
-function renderMaterialOptions(type: 'in' | 'out' = currentTransactionType()) {
-  if (!state) return;
-  const options = $('[data-material-options]');
-  if (!options) return;
-  const recentRanks = new Map((state.recentlyUsedMaterialIds ?? []).map((materialId, index) => [materialId, index]));
-  const materials = state.materials.filter((material) => material.active).sort((left, right) => {
-    if (type === 'out') {
-      const leftRank = recentRanks.get(left.id) ?? Number.POSITIVE_INFINITY;
-      const rightRank = recentRanks.get(right.id) ?? Number.POSITIVE_INFINITY;
-      if (leftRank !== rightRank) return leftRank - rightRank;
-    }
-    return materialCollator.compare(left.name, right.name);
-  });
-  options.innerHTML = materials.map((material) => {
-    const recent = type === 'out' && recentRanks.has(material.id);
-    const label = [recent && '最近使用', material.spec, material.category,
-      `开放可用 ${formatNumber(material.availableQuantity)} ${material.unit}`].filter(Boolean).join(' · ');
-    return `<option value="${escapeHtml(material.name)}" label="${escapeHtml(label)}"></option>`;
-  }).join('');
 }
 
 const stockWarehouse = $<HTMLSelectElement>('[data-stock-warehouse]')!;
@@ -1939,7 +1918,7 @@ async function startCameraScanner() {
 
 function openScanner(returnToTransaction = false) {
   if (!state || pendingRegistration()) return;
-  searchRevision++;
+  workspaceSearch.cancel();
   stopScanner();
   scannerResultHandled = false;
   scannerReturnToTransaction = returnToTransaction;
@@ -3616,7 +3595,6 @@ function renderApp() {
   renderGroups();
   renderTags();
   configureWarehouseStock();
-  renderMaterialOptions();
   renderTransactions();
   renderDirectory();
   renderDashboard();
@@ -3668,7 +3646,7 @@ async function updateLoginStatus() {
 
 function showLogin(message = '', { notice = '', username = '' } = {}) {
   equipment.reset();
-  searchRevision++;
+  workspaceSearch.clear();
   for (const field of $$<HTMLInputElement>('#global-search, #inventory-search')) field.value = '';
   resetProtection();
   bootstrapGeneration++;
@@ -3905,7 +3883,6 @@ inventoryCommandMenu?.addEventListener('click', (event) => {
   if (!item || item.classList.contains('is-hidden')) return;
   if (item.dataset.inventoryAction === 'transfer' && state?.warehouseSelection) {
     inventoryMoreButton?.focus();
-    renderMaterialOptions('in');
     openTransfers(state.user.id, canManageInventory(state.user), state.materials);
     return;
   }
@@ -4334,7 +4311,6 @@ function setTransactionType(type: 'in' | 'out', first = false) {
   if (person) person.textContent = type === 'out' ? '去向（房间号 / 领用人 / 项目）' : '来源（供应商）';
   if (input) input.placeholder = type === 'out' ? '填写房间号、领用人或项目' : '填写供应商名称';
   if (hint) hint.textContent = type === 'out' ? '记录耗材实际流向，房间号、领用人或项目可任选其一填写。' : '记录采购或补货来源，通常填写供应商名称。';
-  renderMaterialOptions(type);
   updateMaterialSelection();
   updateFirstPreview();
 }
@@ -6817,66 +6793,60 @@ $<HTMLInputElement>('#inventory-search')?.addEventListener('keydown', function (
   }
 });
 
-$<HTMLInputElement>('[data-global-search]')?.addEventListener('input', () => { searchRevision++; });
-$<HTMLInputElement>('[data-global-search]')?.addEventListener('keydown', async function (event) {
-  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
-  event.preventDefault();
-  const revision = ++searchRevision;
-  const query = this.value.trim();
-  if (!query || !state) return;
-  if (openSearchLabel(query)) { this.value = ''; return; }
-  const match = materialSearch(query);
-  const matches = (m: Material) => match(m.name, m.category, m.spec, m.unit);
-  const materialMatch = state.materials.find(m => m.active && matches(m))
-    ?? (canManageInventory(state.user) ? state.materials.find(matches) : undefined);
-  if (materialMatch) {
+const workspaceSearch = setupWorkspaceSearch({
+  context: () => state && !workspaceSessionExpired ? {
+    materials: state.materials, archived: canManageInventory(state.user), devices: !state.localMaintenance,
+  } : null,
+  label: openSearchLabel,
+  devices: equipment.search,
+  units: async (q, signal) => (await api<{ units: InventoryUnit[] }>(
+    '/api/inventory-units?q=' + encodeURIComponent(q), { signal })).units,
+  records: async (q, signal) => (await api<RecordPageResponse>(currentRecordPageUrl({
+    cursor: '', pageSize: 1, queryOverride: q, typeOverride: 'all', scopeOverride: 'all',
+  }), { signal })).total,
+  showStock(query, active) {
     resetWarehouseStock();
     switchView('inventory');
-    const filter = $<HTMLSelectElement>('[data-filter-select="stock"]');
-    if (filter) { filter.value = materialMatch.active ? 'active' : 'archived'; refreshM3Select(filter); }
-    const search = $<HTMLInputElement>('[data-filter="inventory"]');
-    if (search) { search.value = query; this.value = ''; applyInventoryFilters(); }
-    return;
-  }
-  try {
-    const inventoryMatch = await api<{ units: InventoryUnit[] }>(`/api/inventory-units?q=${encodeURIComponent(query)}`);
-    if (revision !== searchRevision) return;
-    if (inventoryMatch.units.length) {
-      switchView('inventory');
-      await openInventoryDetail('', inventoryMatch.units[0].id);
-      if (!inventoryDetailData?.units.some(unit => unit.id === inventoryMatch.units[0].id)) return;
-      const trackingSearch = $<HTMLInputElement>('[data-tracking-search]');
-      if (trackingSearch) {
-        trackingSearch.value = query;
-        renderInventoryUnits();
-      }
-      if (inventoryMatch.units.length > 1) toast(`找到 ${inventoryMatch.units.length} 个库存单元，已打开首个结果`);
-      return;
+    const filter = $<HTMLSelectElement>('[data-filter-select="stock"]')!;
+    filter.value = active ? 'active' : 'archived';
+    refreshM3Select(filter);
+    $<HTMLInputElement>('[data-filter="inventory"]')!.value = query;
+    applyInventoryFilters();
+  },
+  showDevices: q => switchView('equipment', q),
+  async showUnit(query, unit, count) {
+    switchView('inventory');
+    await openInventoryDetail('', unit.id);
+    if (!inventoryDetailData?.units.some(candidate => candidate.id === unit.id)) return;
+    const search = $<HTMLInputElement>('[data-tracking-search]');
+    if (search) {
+      search.value = query;
+      renderInventoryUnits();
     }
-  } catch (failure) {
-    console.warn('Inventory unit search failed', failure);
-  }
-  if (revision !== searchRevision) return;
-  if (!state.localMaintenance && query.length <= 120) {
-    const found = await equipment.match(query).catch(() => false);
-    if (revision !== searchRevision) return;
-    if (found) { this.value = ''; switchView('equipment', query); return; }
-  }
-  try {
-    const recordMatch = await api<RecordPageResponse>(currentRecordPageUrl({ pageSize: 1, queryOverride: query, typeOverride: 'all', scopeOverride: 'all' }));
-    if (revision !== searchRevision) return;
-    if (recordMatch.total) {
-      recordWarehouse.value = '';
-      refreshM3Select(recordWarehouse);
-      switchView('transactions');
-      const search = $<HTMLInputElement>('[data-filter="records"]');
-      if (search) { search.value = query; applyRecordFilters(); }
-      return;
+    if (count > 1) toast(`找到 ${count} 个库存单元，已打开最匹配的结果`);
+  },
+  showRecords(query) {
+    window.clearTimeout(recordSearchTimer);
+    recordWarehouse.value = '';
+    refreshM3Select(recordWarehouse);
+    for (const select of $$<HTMLSelectElement>('select[data-record-type], select[data-record-range]')) {
+      select.value = 'all';
+      refreshM3Select(select);
     }
-  } catch (failure) {
-    console.warn('Record search failed', failure);
-  }
-  if (revision === searchRevision) toast('没有找到匹配的库存或记录');
+    recordPager.setScope('all');
+    syncRecordScopeButtons();
+    syncCustomRecordRange();
+    $<HTMLInputElement>('[data-filter="records"]')!.value = query;
+    recordPager.reset({ from: '', to: '' });
+    switchView('transactions');
+  },
+  open: openModal,
+  close() {
+    // Selecting a result goes to its destination. Only cancelling should reopen the field.
+    modalReturnFocus = null;
+    closeModals();
+  },
+  notify: toast,
 });
 
 $<HTMLButtonElement>('[data-open-notifications]')?.addEventListener('click', () => openModal(notificationsModal));
@@ -7251,6 +7221,9 @@ document.addEventListener('keydown', (event) => {
   closeModals();
 });
 enhanceM3Selects();
+enhanceM3Autocomplete(entryName, () => materialSuggestions(state, currentTransactionType()));
+const transferItem = $<HTMLInputElement>('#transfer-item');
+if (transferItem) enhanceM3Autocomplete(transferItem, () => materialSuggestions(state, 'in'));
 enhanceM3Autocompletes();
 beginWorkspaceLoading();
 $<HTMLButtonElement>('[data-retry-startup]')?.addEventListener('click', () => window.location.reload());
