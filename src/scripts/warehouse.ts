@@ -7,7 +7,7 @@ import { announceLogout, onOtherTabLogout } from './workbench-session';
 
 type Direction = 'in' | 'out';
 type Choice = { statusId: string; statusName: string; accessScope: 'shared' | 'user'; positionCode: string; quantity: number };
-type BaseItem = { id: string; name: string; spec: string; unit: string };
+type BaseItem = { storageLocation?: string; materialNote?: string; id: string; name: string; spec: string; unit: string };
 type Item = BaseItem & ({ kind: 'material'; quantity: number } | { kind: 'unit'; choices: Choice[]; statuses: { id: string; name: string }[] });
 type Line = { item: Item; quantity: number; choice: string; counterparty?: string };
 type Identity = { sessionId: string; receiptScope: string; name: string; group: string; expiresInMs: number; canExtend: boolean };
@@ -629,7 +629,7 @@ function drawCart() {
     const name = document.createElement('strong');
     name.textContent = item.name;
     const spec = document.createElement('small');
-    spec.textContent = [item.spec, item.kind === 'material' ? `现有 ${item.quantity} ${item.unit}` : item.unit].filter(Boolean).join(' · ');
+    spec.textContent = [item.storageLocation, item.spec, item.materialNote, item.kind === 'material' ? `现有 ${item.quantity} ${item.unit}` : item.unit].filter(Boolean).join(' · ');
     title.append(name, spec);
     const controls = element<HTMLTemplateElement>('quantity-controls').content.cloneNode(true) as DocumentFragment;
     const quantity = controls.querySelector('input')!;

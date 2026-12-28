@@ -1,5 +1,5 @@
 export type TrackingMode = 'quantity' | 'stateful' | 'tracked';
-export type Material = { id: string; previousLabels?: string[]; name: string; category: string; quantity: number; availableQuantity: number; safetyStock: number; expiryWarningDays: number; unit: string; spec: string; trackingMode: TrackingMode; positionCodeHelp: string; usageContextHelp: string; active: boolean; updatedAt: string };
+export type Material = { id: string; previousLabels?: string[]; name: string; category: string; quantity: number; availableQuantity: number; safetyStock: number; expiryWarningDays: number; unit: string; spec: string; storageLocation?: string; materialNote?: string; trackingMode: TrackingMode; positionCodeHelp: string; usageContextHelp: string; active: boolean; updatedAt: string };
 export type InventoryStatus = { id: string; materialId: string; code: string; name: string; usable: boolean; terminal: boolean; active: boolean; sortOrder: number; quantity?: number };
 export type ExpiryInfo = { status: 'none' | 'normal' | 'expiring' | 'expired'; daysRemaining: number | null; expiryDate: string };
 export type ExpiryAlert = { materialId: string; materialName: string; inventoryUnitId: string; inventoryUnitLabel: string; expiryDate: string; status: 'expiring' | 'expired'; daysRemaining: number; quantity: number; unit: string };

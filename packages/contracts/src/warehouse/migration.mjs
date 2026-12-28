@@ -1,6 +1,6 @@
 // Explicit projections keep storage-only columns out of the transfer.
 export const inventoryTables = [
-  ['materials', 'id,name,category,quantity,safety_stock,expiry_warning_days,unit,spec,tracking_mode,position_code_help,usage_context_help,active,updated_at', 'id'],
+  ['materials', 'id,name,category,quantity,safety_stock,expiry_warning_days,unit,spec,tracking_mode,position_code_help,usage_context_help,storage_location,material_note,active,updated_at', 'id'],
   ['inventory_statuses', 'id,material_id,code,name,usable,terminal,active,sort_order', 'id'],
   ['inventory_units', 'id,material_id,unit_type,label,position_code,capacity,expiry_date,note,active,created_at,updated_at', 'id'],
   ['inventory_unit_balances', 'inventory_unit_id,status_id,access_scope,owner_user_id,position_code,quantity', 'inventory_unit_id,status_id,access_scope,owner_user_id,position_code'],

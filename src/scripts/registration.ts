@@ -106,8 +106,9 @@ export function setupRegistration(host: RegistrationHost) {
     $('[data-transaction-submit-label]')!.textContent = host.uncertain()
       ? '保存记录' : left !== null && left >= 0 && label.length <= 16 ? label : action;
     const scope = host.context()?.pairedTerminal ? '按本机记录，' : host.context()?.warehouseSelection ? '所选仓库' : '';
+    tools.hidden = !(amount > 0);
     balance.classList.toggle('insufficient', left !== null && left < 0);
-    balance.textContent = left === null ? (amount > 0 ? '请核对数量精度' : `单位：${item.unit}`)
+    balance.textContent = left === null ? '请核对数量精度'
       : inbound ? `${scope}入库后共 ${formatNumber(left)} ${item.unit}`
       : left < 0 ? `${scope}库存不足，最多可领 ${formatNumber(stock)} ${item.unit}`
         : `${scope}领用后还剩 ${formatNumber(left)} ${item.unit}`;

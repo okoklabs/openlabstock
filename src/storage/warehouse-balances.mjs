@@ -9,6 +9,9 @@ export function migrateWarehouseBalances(db, { initialize = false } = {}) {
     validateWarehouseBackup(db);
     if (current.value === '1') migrateDevices(db);
     if (current.value !== '3') migrateTransfers(db);
+    if (!db.prepare('PRAGMA table_info(warehouse_balances)').all().some(column => column.name === 'storage_location')) {
+      db.exec("ALTER TABLE warehouse_balances ADD COLUMN storage_location TEXT NOT NULL DEFAULT ''");
+    }
     return;
   }
   if (!initialize) throw new Error('缺少分仓接收端配置，不能使用普通单机库存。');
@@ -20,6 +23,7 @@ export function migrateWarehouseBalances(db, { initialize = false } = {}) {
     CREATE TABLE IF NOT EXISTS warehouse_balances (
       warehouse_id TEXT NOT NULL CHECK(length(trim(warehouse_id)) > 0),
       material_id TEXT NOT NULL REFERENCES materials(id),
+      storage_location TEXT NOT NULL DEFAULT '',
       quantity REAL NOT NULL CHECK(quantity >= 0),
       PRIMARY KEY (warehouse_id, material_id)
     ) STRICT;
@@ -91,14 +95,16 @@ export function warehouseDeviceReader(db) {
       return { items: rows.slice(0, limit), next: rows.length > limit ? rows[limit - 1].sequence : null };
     },
     warehouseStock(warehouseId) {
-      return db.prepare(`SELECT b.material_id AS materialId, b.quantity, m.quantity AS total
+      return db.prepare(`SELECT b.material_id AS materialId, b.quantity, m.quantity AS total, b.storage_location AS storageLocation
         FROM warehouse_balances b JOIN materials m ON m.id=b.material_id
-        WHERE b.warehouse_id=? AND m.active=1 ORDER BY b.material_id`).all(warehouseId);
+        WHERE b.warehouse_id=? AND m.active=1 ORDER BY b.material_id`).all(warehouseId)
+        .map(({ storageLocation, ...row }) => ({ ...row, ...(storageLocation && { storageLocation }) }));
     },
     materialWarehouses(materialId) {
       const names = this.warehouseNames();
-      return db.prepare('SELECT warehouse_id AS id, quantity FROM warehouse_balances WHERE material_id=? ORDER BY warehouse_id')
-        .all(materialId).map(row => ({ ...row, name: names[row.id] ?? row.id }));
+      return db.prepare('SELECT warehouse_id AS id, quantity, storage_location AS storageLocation FROM warehouse_balances WHERE material_id=? ORDER BY warehouse_id')
+        .all(materialId).map(row => ({ id: row.id, quantity: row.quantity, name: names[row.id] ?? row.id,
+          ...(row.storageLocation && { storageLocation: row.storageLocation }) }));
     },
     listAllocatedWarehouses() {
       return db.prepare('SELECT DISTINCT warehouse_id FROM warehouse_balances ORDER BY warehouse_id').all().map(row => row.warehouse_id);
@@ -247,5 +253,15 @@ export function warehouseBalanceWriter(db, requireWrite, readMaterial, record) {
   }
 
   return { ...warehouseDeviceReader(db), initializeWarehouseBalances, addWarehouseDevice, disableWarehouseDevice,
+    updateWarehouseDetails(warehouseId, materialId, details) {
+      requireWrite();
+      if (details.storageLocation !== undefined) {
+        db.prepare('UPDATE warehouse_balances SET storage_location=? WHERE warehouse_id=? AND material_id=?')
+          .run(details.storageLocation, warehouseId, materialId);
+      }
+      if (details.materialNote !== undefined) {
+        db.prepare('UPDATE materials SET material_note=? WHERE id=?').run(details.materialNote, materialId);
+      }
+    },
     readBalanceForUpdate, writeWarehouseMovement, readWarehouseConflictBalances, transferWarehouseStock };
 }

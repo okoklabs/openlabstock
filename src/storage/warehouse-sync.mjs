@@ -17,7 +17,7 @@ const historyProof = database => historyEvidence(historyReader(database)).histor
 
 function scopedInventory(database, warehouseId) {
   const [, columns] = inventoryTables.find(([table]) => table === 'materials');
-  const projection = columns.split(',').map(field => field === 'quantity' ? 'b.quantity' : 'm.' + field).join(',');
+  const projection = columns.split(',').map(field => ['quantity', 'storage_location'].includes(field) ? 'b.' + field : 'm.' + field).join(',');
   const materials = database.prepare(`SELECT ${projection} FROM warehouse_balances b
     JOIN materials m ON m.id=b.material_id
     WHERE b.warehouse_id=? AND m.tracking_mode='quantity' ORDER BY m.id`).all(warehouseId);
@@ -56,7 +56,7 @@ function inventoryMatches(database, inventory) {
     let index = 0;
     for (const row of database.prepare(`SELECT ${columns} FROM ${table} ORDER BY ${order}`).iterate()) {
       const target = expected[index++];
-      if (!target || fields.some(field => row[field] !== target[field])) return false;
+      if (!target || fields.some(field => row[field] !== (target[field] ?? (['storage_location', 'material_note'].includes(field) ? '' : undefined)))) return false;
     }
     if (index !== expected.length) return false;
   }
@@ -119,7 +119,8 @@ function replaceWarehouseInventory(database, inventory) {
   for (const [table, columns] of inventoryTables) {
     const fields = columns.split(',');
     const insert = database.prepare(`INSERT INTO ${table} (${columns}) VALUES (${fields.map(() => '?').join(',')})`);
-    for (const row of inventory[table]) insert.run(...fields.map((field) => row[field]));
+    for (const row of inventory[table]) insert.run(...fields.map((field) =>
+      ['storage_location', 'material_note'].includes(field) ? row[field] ?? '' : row[field]));
   }
 }
 

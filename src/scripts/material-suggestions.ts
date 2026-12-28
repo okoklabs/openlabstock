@@ -19,7 +19,7 @@ export function materialSuggestions(catalog: Catalog | null, type: Direction) {
     || collator.compare(a.name, b.name));
   const options = materials.map(m => ({
     value: m.name,
-    label: [ranks.has(m.id) && '最近使用', m.spec, m.category, `开放可用 ${formatNumber(m.availableQuantity)} ${m.unit}`]
+    label: [ranks.has(m.id) && '最近使用', m.storageLocation, m.spec, m.category, `开放可用 ${formatNumber(m.availableQuantity)} ${m.unit}`]
       .filter(Boolean).join(' · '),
   }));
   lists[type] = options;

@@ -1,3 +1,4 @@
+import { planMaterialDetails } from '../../domain/inventory/material-details.mjs';
 import { addQuantity } from '../../domain/inventory/quantity.mjs';
 import { DEFAULT_EXPIRY_WARNING_DAYS } from '../../domain/inventory/expiry.mjs';
 import { normalizedMaterialName } from '../../domain/materials/name.mjs';
@@ -63,7 +64,9 @@ export function reviewQuantityImport(rows, materials) {
       : expected !== null)) {
       issue(`“${name}”在预览后有变化，未导入任何行。请重新核对库存`, 'conflict');
     }
-    entries.push({ number, existing, delta, name, quantity, safetyStock,
+    const details = planMaterialDetails(row, existing, { importRow: true });
+    if (details.error) issue(details.error);
+    entries.push({ number, details: details.fields, existing, delta, name, quantity, safetyStock,
       category: category || existing?.category || '未分类', unit: unit || existing?.unit, spec: spec || existing?.spec || '' });
   }
   const first = errors[0];
@@ -96,6 +99,7 @@ export function planQuantityImport({ rows, materials, user, group, occurredAt = 
       unit: raw.unit, spec: raw.spec, trackingMode: 'quantity',
       positionCodeHelp: '', usageContextHelp: '', active: true, updatedAt: occurredAt,
     };
+    Object.assign(material, raw.details);
     materialChanges.push(material);
     if (delta === 0) continue;
     transactions.push({

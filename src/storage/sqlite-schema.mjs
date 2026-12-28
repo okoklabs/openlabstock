@@ -56,6 +56,8 @@ export function createSchema(database) {
       tracking_mode TEXT NOT NULL DEFAULT 'quantity' CHECK (tracking_mode IN ('quantity', 'stateful', 'tracked')),
       position_code_help TEXT NOT NULL DEFAULT '',
       usage_context_help TEXT NOT NULL DEFAULT '',
+      storage_location TEXT NOT NULL DEFAULT '',
+      material_note TEXT NOT NULL DEFAULT '',
       active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
       updated_at TEXT NOT NULL
     ) STRICT;
@@ -327,6 +329,11 @@ export function migrateSchema(database, schemaVersion) {
   }
   if (!materialColumns.some((column) => column.name === 'position_code_help')) {
     database.exec("ALTER TABLE materials ADD COLUMN position_code_help TEXT NOT NULL DEFAULT ''");
+  }
+  for (const name of ['storage_location', 'material_note']) {
+    if (!materialColumns.some((column) => column.name === name)) {
+      database.exec(`ALTER TABLE materials ADD COLUMN ${name} TEXT NOT NULL DEFAULT ''`);
+    }
   }
   if (!materialColumns.some((column) => column.name === 'usage_context_help')) {
     database.exec("ALTER TABLE materials ADD COLUMN usage_context_help TEXT NOT NULL DEFAULT ''");

@@ -1071,3 +1071,29 @@ test('共享库存的普通成员只能选择已有耗材登记入库', { tag: '
     type: 'in', materialId: existingMaterial.id, quantity: 1, unit: existingMaterial.unit,
   });
 });
+
+for (const [label, build] of [['云端', hosted], ['单机', local]]) {
+  test(label + '手机登记展示存放位置，只有管理员入库可改资料', { tag: '@workbench' }, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 375, height: 740 });
+    const material = { ...existingMaterial, storageLocation: '302 室 · B 柜 · 第 2 层', materialNote: '取用后请封好袋口' };
+    await serveWorkspace(page, { build, role: build === hosted ? 'member' : 'inventory', materials: [material] });
+    await page.goto(workspaceUrl);
+    await page.locator('[data-open-modal=out]:visible').first().click();
+    await page.locator('#material-name').fill(material.name);
+    await page.locator('.m3-autocomplete-option:visible').first().click();
+    await expect(page.locator('[data-entry-place]')).toContainText(material.storageLocation);
+    await expect(page.locator('[data-entry-note]')).toHaveText(material.materialNote);
+    await expect(page.locator('#entry-storage-location')).toBeHidden();
+    await expect(page.locator('[data-transaction-form] button[type=submit]')).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath('out.png'), animations: 'disabled' });
+    await page.locator('[data-transaction-type=in]').click();
+    if (build === hosted) {
+      await expect(page.locator('#entry-storage-location')).toBeHidden();
+      await expect(page.locator('[data-entry-place]')).toBeVisible();
+    } else {
+      await expect(page.locator('#entry-storage-location')).toHaveValue(material.storageLocation);
+      await expect(page.locator('#entry-material-note')).toHaveValue(material.materialNote);
+      await page.screenshot({ path: testInfo.outputPath('intake.png'), animations: 'disabled' });
+    }
+  });
+}
