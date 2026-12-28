@@ -383,6 +383,9 @@ import '../styles/workbench.css';
       .member-info-grid > .field.full { grid-column: 1 / -1; }
       .member-info-grid .field:last-child { grid-column: 1 / -1; }
       .modal.permission-modal { width: min(680px, 100%); }
+      .permission-grid.role-guide { grid-template-columns: minmax(0, 1fr); gap: 0; }
+      .role-guide .permission-role { border: none; background: transparent; padding: 14px 0; border-radius: 0; }
+      .role-guide .permission-role + .permission-role { border-top: 1px solid var(--line); }
       .permission-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
       .permission-role { min-width: 0; padding: 15px; border: 1px solid #dce4df; border-radius: 8px; background: var(--surface); }
       .permission-role-heading { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
@@ -420,8 +423,15 @@ import '../styles/workbench.css';
       .directory-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
       .member-tag { display: inline-flex; align-items: center; min-height: 24px; max-width: 100%; padding: 3px 9px; border: 1px solid #b9c9c1; border-radius: 12px; color: var(--primary-deep); background: var(--surface-tint); font-size: 10px; font-weight: 650; overflow-wrap: anywhere; }
       .directory-person p { min-height: 34px; margin: 12px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
-      .owner-transfer-section { border-top-color: #efccc7; }
-      .owner-transfer-section > p { color: #7b4642; }
+      .owner-transfer-section { padding: 0 0 8px; }
+      .owner-transfer-section summary { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--primary-deep); cursor: pointer; font-weight: 650; font-size: 14px; }
+      .owner-transfer-section summary::-webkit-details-marker { display: none; }
+      .owner-transfer-section summary::after { content: ''; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; margin: 0 8px 4px auto; transform: rotate(45deg); }
+      .owner-transfer-section[open] summary::after { transform: rotate(225deg); margin-bottom: -4px; }
+      .owner-transfer-section summary:hover { text-decoration: underline; }
+      .owner-transfer-section > p { margin: 0 0 12px; line-height: 1.65; font-size: 14px; }
+      .owner-transfer-section form { display: grid; gap: 12px; margin-bottom: 8px; }
+      .role-guide .permission-role :is(strong,p) { font-size: 14px; }
       .record-row { transition: background-color 160ms ease; }
       .record-row:hover { background: color-mix(in srgb, var(--primary) 5%, var(--surface)); }
       .record-time, .record-context, .record-note { color: var(--muted); }
@@ -1670,7 +1680,7 @@ import '../styles/workbench.css';
           <p data-login-recovery>组内账号忘记密码，请联系实验室管理员重置。</p>
           <div data-local-password-recovery hidden>
             <h3>重置本机管理员密码</h3>
-            <p>仅供维护这台电脑的系统所有者操作。</p>
+            <p>仅供维护这台电脑的系统管理员操作。</p>
             <ol>
               <li>先保存登记，使用平时启动软件的 Windows 账号。</li>
               <li>便携版右键点击任务栏通知区的 OpenLabStock 图标，选择「重置本机管理员密码」。安装版从开始菜单打开同名工具。</li>
@@ -1875,7 +1885,7 @@ import '../styles/workbench.css';
                 </details>
               </div>
             </div>
-            <div class="view-toolbar member-directory-toolbar"><WorkbenchSearch id="member-search" label="搜索成员" placeholder="搜索姓名、职责或分组" title="搜索姓名、职责、分组或标签" data-filter="members" /><select class="filter-select" data-member-role-filter aria-label="按身份筛选"><option value="all">全部身份</option><option value="admin">系统所有者 / 系统管理员</option><option value="inventory">库存管理员</option><option value="member">普通成员</option></select><select class="filter-select" data-member-group-filter aria-label="按组织分组筛选"><option value="all">全部分组</option></select><select class="filter-select" data-member-tag-filter aria-label="按成员标签筛选"><option value="all">全部标签</option></select><span class="toolbar-spacer"></span><span class="toolbar-count" data-member-filter-count>0 / 0 位</span></div>
+            <div class="view-toolbar member-directory-toolbar"><WorkbenchSearch id="member-search" label="搜索成员" placeholder="搜索姓名、职责或分组" title="搜索姓名、职责、分组或标签" data-filter="members" /><select class="filter-select" data-member-role-filter aria-label="按身份筛选"><option value="all">全部身份</option><option value="admin">系统管理员</option><option value="inventory">库存管理员</option><option value="member">成员</option></select><select class="filter-select" data-member-group-filter aria-label="按组织分组筛选"><option value="all">全部分组</option></select><select class="filter-select" data-member-tag-filter aria-label="按成员标签筛选"><option value="all">全部标签</option></select><span class="toolbar-spacer"></span><span class="toolbar-count" data-member-filter-count>0 / 0 位</span></div>
             <section class="panel directory-panel"><div class="panel-header"><div><h2>成员目录</h2><p data-directory-description>所有启用中的成员都可以查看负责范围和联系方式。</p></div><span class="toolbar-count" data-directory-count></span></div><div class="directory-grid" data-directory-body></div><p class="empty-note is-hidden" data-directory-empty>没有符合条件的成员</p></section>
           </section>
 
@@ -2050,9 +2060,16 @@ import '../styles/workbench.css';
       </div>
     </WorkbenchDialog>
 
-    <div class="modal-backdrop" data-modal="permissions"><section class="modal permission-modal" role="dialog" aria-modal="true" aria-labelledby="permission-guide-title"><div class="modal-header"><div><h2 id="permission-guide-title">身份与权限</h2><p>不同身份可按实验室分工设置</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div><div class="modal-body"><div class="permission-grid"><article class="permission-role owner"><div class="permission-role-heading"><span class="permission-role-icon"><Star size={16} /></span><strong>系统所有者</strong></div><p data-permission-owner-description>唯一身份。任命和管理系统管理员、转移所有权，并拥有全部系统与库存权限。</p></article><article class="permission-role admin"><div class="permission-role-heading"><span class="permission-role-icon"><ShieldCheck size={16} /></span><strong>系统管理员</strong></div><p>可设置多人。管理品牌、分组、库存管理员和普通成员，并拥有完整库存权限。</p></article><article class="permission-role inventory"><div class="permission-role-heading"><span class="permission-role-icon"><Package size={16} /></span><strong>库存管理员</strong></div><p>可设置多人。维护耗材与安全库存、批量导入，并查看和导出完整库存与流水。</p></article><article class="permission-role member"><div class="permission-role-heading"><span class="permission-role-icon"><Users size={16} /></span><strong>普通成员</strong></div><p>登记入库和领用 / 使用，并查看和导出完整库存与库存活动流水。</p></article></div><div class="modal-footer"><button class="button primary" type="button" data-close-modal>知道了</button></div></div></section></div>
+    <div class="modal-backdrop" data-modal="permissions"><section class="modal permission-modal" role="dialog" aria-modal="true" aria-labelledby="permission-guide-title"><div class="modal-header"><div><h2 id="permission-guide-title">身份与权限</h2><p>每个工作台只有一位系统管理员</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div>
+      <div class="modal-body">
+        <div class="permission-grid role-guide">
+          <article class="permission-role owner"><div class="permission-role-heading"><span class="permission-role-icon"><Star size={16} /></span><strong>系统管理员</strong></div><p>管理系统设置和所有账号，任命库存管理员，交接系统管理权限。</p></article>
+          <article class="permission-role inventory"><div class="permission-role-heading"><span class="permission-role-icon"><Package size={16} /></span><strong>库存管理员</strong></div><p>维护库存、导入数据，添加和停用普通成员，修改资料或重置密码。</p></article>
+          <article class="permission-role member"><div class="permission-role-heading"><span class="permission-role-icon"><Users size={16} /></span><strong>成员</strong></div><p>登记入库、领用和使用情况，查看库存、流水与成员目录。</p></article>
+        </div>
+        <div class="modal-footer"><button class="button primary" type="button" data-close-modal>知道了</button></div></div></section></div>
 
-    <div class="modal-backdrop" data-modal="material-guide"><section class="modal permission-modal" role="dialog" aria-modal="true" aria-labelledby="material-guide-title"><div class="modal-header"><div><h2 id="material-guide-title">耗材状态说明</h2><p>耗材档案的使用、归档与清理规则</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div><div class="modal-body"><div class="permission-grid"><article class="permission-role inventory"><div class="permission-role-heading"><span class="permission-role-icon"><Package size={16} /></span><strong>使用中</strong></div><p>正常参与库存统计、库存预警和出入库登记。</p></article><article class="permission-role member"><div class="permission-role-heading"><span class="permission-role-icon"><Archive size={16} /></span><strong>已归档</strong></div><p>默认隐藏，可由库存管理员筛选查看和恢复，不参与日常库存。</p></article><article class="permission-role admin"><div class="permission-role-heading"><span class="permission-role-icon"><Trash2 size={16} /></span><strong>永久删除</strong></div><p>系统所有者或系统管理员可对库存为 0 的耗材执行；档案不可恢复，但历史流水保留。</p></article></div><div class="modal-footer"><button class="button primary" type="button" data-close-modal>知道了</button></div></div></section></div>
+    <div class="modal-backdrop" data-modal="material-guide"><section class="modal permission-modal" role="dialog" aria-modal="true" aria-labelledby="material-guide-title"><div class="modal-header"><div><h2 id="material-guide-title">耗材状态说明</h2><p>耗材档案的使用、归档与清理规则</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div><div class="modal-body"><div class="permission-grid"><article class="permission-role inventory"><div class="permission-role-heading"><span class="permission-role-icon"><Package size={16} /></span><strong>使用中</strong></div><p>正常参与库存统计、库存预警和出入库登记。</p></article><article class="permission-role member"><div class="permission-role-heading"><span class="permission-role-icon"><Archive size={16} /></span><strong>已归档</strong></div><p>默认隐藏，可由库存管理员筛选查看和恢复，不参与日常库存。</p></article><article class="permission-role admin"><div class="permission-role-heading"><span class="permission-role-icon"><Trash2 size={16} /></span><strong>永久删除</strong></div><p>系统管理员可对库存为 0 的耗材执行；档案不可恢复，但历史流水保留。</p></article></div><div class="modal-footer"><button class="button primary" type="button" data-close-modal>知道了</button></div></div></section></div>
 
     <div class="modal-backdrop" data-modal="transaction-correction"><section class="modal correction-modal" role="dialog" aria-modal="true" aria-labelledby="correction-title" aria-describedby="correction-impact"><div class="modal-header"><div><h2 id="correction-title">更正登记</h2><p>原记录会保留，并单独记录本次更正。</p></div><button class="icon-button" type="button" data-close-modal title="关闭"><X size={18} /></button></div><div class="modal-body"><div class="correction-summary" data-correction-summary><strong>原登记</strong><span>请选择要更正的记录</span></div><form data-correction-form><div class="form-grid"><div class="field full"><label for="correction-quantity">冲销数量</label><input id="correction-quantity" type="number" min="0" step="any" inputmode="decimal" required /><button type="button" class="text-button" data-reverse-all hidden><RotateCcwKey size={16} />整笔撤回</button>
                 <span class="field-hint" data-correction-quantity-hint></span></div><div class="field full"><label for="correction-reason">更正原因</label><div class="daily-reasons" role="group" aria-label="常用更正原因">

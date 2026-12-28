@@ -13,7 +13,7 @@ import { warehouseSyncReader, warehouseSyncWriter } from './src/storage/warehous
 
 const DATABASE_FILE = 'labstock.sqlite';
 const LEGACY_FILE = 'store.json';
-export const CURRENT_SCHEMA_VERSION = 23;
+export const CURRENT_SCHEMA_VERSION = 24;
 const REQUIRED_TABLES = ['metadata', 'settings', 'groups', 'users', 'materials', 'transactions', 'sessions'];
 const ENHANCED_INVENTORY_TABLES = ['inventory_statuses', 'inventory_units', 'inventory_unit_balances', 'inventory_events'];
 
@@ -1254,7 +1254,7 @@ function syncStore(database, before, after) {
   }
   const previousOwnerId = before.users.find((user) => user.isOwner)?.id ?? '';
   const nextOwners = after.users.filter((user) => user.isOwner);
-  if (nextOwners.length !== 1 || nextOwners[0].role !== 'admin' || !nextOwners[0].active) throw new Error('Store must have exactly one active system owner role');
+  if (after.users.some(user => !user.isOwner && user.role === 'admin') || nextOwners.length !== 1 || nextOwners[0].role !== 'admin' || !nextOwners[0].active) throw new Error('Store must have exactly one active system owner role');
   if (previousOwnerId !== nextOwners[0].id) {
     database.prepare("INSERT INTO metadata (key, value) VALUES ('owner_user_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(nextOwners[0].id);
@@ -1433,6 +1433,12 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
       `).get();
       if (owner) writeDatabase.prepare("INSERT INTO metadata (key, value) VALUES ('owner_user_id', ?)").run(owner.id);
     }
+    // Keep the recorded owner, including on restore and legacy JSON import.
+    // Run inside the upgrade transaction and never infer authority from a login name.
+    if (!writeDatabase.prepare(`SELECT 1 FROM users WHERE active AND role='admin' AND id =
+        (SELECT value FROM metadata WHERE key='owner_user_id')`).get()) throw new Error('缺少有效的系统管理员，请检查备份。');
+    writeDatabase.exec(`UPDATE users SET role='inventory' WHERE role='admin'
+      AND id <> (SELECT value FROM metadata WHERE key='owner_user_id')`);
     writeDatabase.exec('COMMIT');
     writeTransactionActive = false;
 

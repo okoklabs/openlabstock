@@ -19,7 +19,25 @@ export function publicProfiles({ groups, tags, directory }) {
 }
 
 export function requireMemberAdmin(actor) {
-  if (!actor || actor.active === false || actor.role !== 'admin') throw fail(403, '只有实验室系统所有者或系统管理员可以管理成员。');
+  if (!actor || actor.active === false || !(actor.isOwner || actor.is_owner || actor.role === 'inventory')) throw fail(403, '请用系统管理员或库存管理员账号管理成员。');
+}
+
+// Keep the public directory intact. Account details are for the account
+// holder and managers who may actually edit that account.
+export function managementDirectory(members, actorId, role) {
+  if (role === 'owner') return members;
+  if (role !== 'inventory') return [];
+  return members.flatMap(row => {
+    if (row.id === actorId || row.role === 'member') return [row];
+    const { username, lastLoginAt, ...profile } = row;
+    return row.active ? [profile] : [];
+  });
+}
+
+export function mayAssignRole(owner, role, target) {
+  if (target?.isOwner || target?.is_owner) return owner && role === 'admin';
+  if (role === 'viewer') return owner && target?.role === 'viewer';
+  return role === 'member' || (owner && role === 'inventory');
 }
 
 export function memberCommand(input, { members, groups, tags }, viewerSupported = false, versions = []) {

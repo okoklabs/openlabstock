@@ -701,7 +701,7 @@ export async function receiveWarehouseOperation(view, config, input, register, r
 // Isolated multi-warehouse receiver. Bindings come from the receiver, never the upload.
 function requireReceiverOwner(view, actorId) {
   const actor = view.readActiveUser(actorId);
-  if (!actor?.isOwner || actor.role !== 'admin') throw failure(403, '仅系统所有者可以管理仓库登记机。');
+  if (!actor?.isOwner || actor.role !== 'admin') throw failure(403, '仅系统管理员可以管理仓库登记机。');
 }
 
 export function pairWarehouseDevice(view, actorId, { warehouseId, name }, origin) {

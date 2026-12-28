@@ -54,10 +54,6 @@ function applyWorkspaceProfile({ build, warehouseEntry }: WorkspaceInfo) {
   monitorOwnerSession();
   document.documentElement.setAttribute('data-team-workspace', '');
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#edefe6');
-  for (const select of document.querySelectorAll<HTMLSelectElement>('#member-role, #member-action-role, [data-member-role-filter]')) {
-    select.add(new Option('只读成员', 'viewer'));
-    refreshM3Select(select);
-  }
   const scanActionLabel = '扫码';
   for (const button of document.querySelectorAll<HTMLButtonElement>('.heading-actions [data-open-scanner]')) {
     button.title = scanActionLabel;
@@ -118,20 +114,16 @@ const formatExportTime = (value: string | null) => {
 };
 const localDateTimeValue = (date = new Date()) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 const currentTransactionType = () => $('[data-transaction-type][aria-pressed="true"]')?.getAttribute('data-transaction-type') === 'out' ? 'out' : 'in';
-const roleLabel = (user: Pick<User, 'role' | 'isOwner'>) => user.isOwner
-  ? '系统所有者'
-  : user.role === 'admin'
-    ? '系统管理员'
-    : user.role === 'inventory'
-      ? '库存管理员'
-      : user.role === 'viewer' ? '只读成员' : '普通成员';
+const roleLabel = (user: Pick<User, 'role' | 'isOwner'>) => user.isOwner ? '系统管理员'
+  : user.role === 'inventory' || user.role === 'admin' ? '库存管理员'
+    : user.role === 'viewer' ? '只读成员' : '成员';
 const canManageInventory = (user: User) => user.isOwner || user.role === 'admin' || user.role === 'inventory';
 const canCreateInventoryMaterial = (user: User | undefined) => !state?.pairedTerminal && !state?.warehouseSelection
   && (!isTeamWorkspace || Boolean(user && canManageInventory(user)));
 const canEditCatalog = (workspace: Bootstrap) => !workspace.pairedTerminal && !workspace.warehouseSelection && canManageInventory(workspace.user);
-const canManageMembers = (user: User) => user.isOwner || user.role === 'admin';
+const canManageSystem = (user: User) => user.isOwner || user.role === 'admin';
 // A paired device can manage local cards, but the receiver owns its account list.
-const canEditMembers = (workspace: Bootstrap) => workspace.pairedTerminal ? Boolean(workspace.memberAdmin) : canManageMembers(workspace.user);
+const canEditMembers = (workspace: Bootstrap) => workspace.pairedTerminal ? Boolean(workspace.memberAdmin) : canManageInventory(workspace.user);
 const accounts = (workspace: Bootstrap) => workspace.memberAdmin?.members ?? workspace.members;
 const memberOwner = (workspace: Bootstrap) => workspace.pairedTerminal
   ? Boolean(workspace.memberAdmin?.members.some(member => member.id === workspace.user.id && member.isOwner))
@@ -1030,7 +1022,7 @@ function renderInventoryUnits() {
         return `<article class="inventory-anomaly-item"><div><strong>${escapeHtml(anomaly.inventoryUnitLabel)} · 超出容量</strong><p>当前 ${formatNumber(anomaly.totalQuantity)} ${escapeHtml(anomaly.materialUnit)}，容量 ${formatNumber(anomaly.capacity ?? 0)}。请核对实物和入库记录后，使用正常出库或更正流程处理。</p></div><div class="inventory-anomaly-actions"><span>仅提示，不自动改库存</span></div></article>`;
       }
       if (anomaly.type === 'material_quantity_mismatch') {
-        return `<article class="inventory-anomaly-item"><div><strong>${escapeHtml(anomaly.materialName)} · 库存汇总不一致</strong><p>耗材总数为 ${formatNumber(anomaly.storedQuantity ?? 0)} ${escapeHtml(anomaly.materialUnit)}，明细汇总为 ${formatNumber(anomaly.totalQuantity)} ${escapeHtml(anomaly.materialUnit)}。请联系系统所有者核对数据库备份。</p></div><div class="inventory-anomaly-actions"><span>仅提示，不自动改库存</span></div></article>`;
+        return `<article class="inventory-anomaly-item"><div><strong>${escapeHtml(anomaly.materialName)} · 库存汇总不一致</strong><p>耗材总数为 ${formatNumber(anomaly.storedQuantity ?? 0)} ${escapeHtml(anomaly.materialUnit)}，明细汇总为 ${formatNumber(anomaly.totalQuantity)} ${escapeHtml(anomaly.materialUnit)}。请联系系统管理员核对数据库备份。</p></div><div class="inventory-anomaly-actions"><span>仅提示，不自动改库存</span></div></article>`;
       }
       const entryText = anomaly.entries.map((entry) => `${entry.displayCode} · ${entry.statusName} · ${entry.accessScope === 'user' ? `自用 · ${entry.ownerName}` : '开放使用'}`).join('；');
       const actionIcon = document.querySelector('[data-inventory-settings-icon-template]')?.innerHTML ?? '';
@@ -1401,7 +1393,7 @@ function openStocktakeInventoryDetail(unitId: string, reopenCount: boolean) {
 }
 
 function openInventoryAnomalyFix(anomaly: InventoryAnomaly, entry: InventoryAnomalyEntry | undefined) {
-  if (!entry) return toast('该异常数量不是单件，暂不能自动调整；请先联系系统所有者处理');
+  if (!entry) return toast('该异常数量不是单件，暂不能自动调整；请先联系系统管理员处理');
   inventoryAnomalyTarget = { anomaly, entry };
   const summary = $('[data-anomaly-fix-summary]');
   if (summary) summary.innerHTML = `<strong>${escapeHtml(anomaly.inventoryUnitLabel)} · ${escapeHtml(anomaly.positionCode)}</strong><span>${escapeHtml(anomaly.entries.map((item) => `${item.statusName} · ${item.accessScope === 'user' ? `自用 · ${item.ownerName}` : '开放使用'} · ${formatNumber(item.quantity)} ${anomaly.materialUnit}`).join('；'))}</span>`;
@@ -1642,7 +1634,7 @@ async function updateWarehouseSelection(material: Material | undefined) {
     const rows = await api<{ id: string; name: string; quantity: number; storageLocation?: string }[]>('/api/warehouse-balances?materialId=' + encodeURIComponent(material.id));
     if (revision !== scopeRevision) return;
     if (!rows.length) {
-      hint.textContent = '该耗材尚未分仓，请联系所有者。';
+      hint.textContent = '该耗材尚未分仓，请联系系统管理员。';
       return;
     }
     if (rows.length > 1) select.add(new Option('请选择仓库', ''));
@@ -2361,11 +2353,11 @@ const auditActionLabel: Record<string, string> = {
   'inventory_status.create': '新增库存状态', 'inventory_status.update': '修改库存状态', 'inventory_unit.create': '新增库存单元', 'inventory_unit.archive': '归档库存单元', 'inventory_unit.restore': '恢复库存单元',
   'inventory_anomaly.resolve': '修复库存位置异常', 'user.create': '新增成员账号', 'user.update': '修改成员账号', 'user.delete': '删除成员账号',
   'user.password_reset': '重置成员密码', 'user.enable': '启用成员账号', 'user.disable': '停用成员账号', 'user.group_change': '调整成员分组', 'user.profile_update': '修改个人资料',
-  'owner.transfer': '转移系统所有权', 'account.password_change': '修改自己的密码', 'database.backup_download': '下载数据库备份', 'database.restore_authorize': '授权数据库恢复', 'database.restore': '恢复主数据库',
+  'owner.transfer': '交接系统管理权限', 'account.password_change': '修改自己的密码', 'database.backup_download': '下载数据库备份', 'database.restore_authorize': '授权数据库恢复', 'database.restore': '恢复主数据库',
   'stocktake.create': '创建盘点任务', 'stocktake.count_update': '登记盘点数量', 'stocktake.complete': '完成盘点任务', 'stocktake.cancel': '取消盘点任务',
 };
 const auditTypeLabel: Record<string, string> = { settings: '实验室设置', group: '组织分组', tag: '成员标签', user: '成员与权限', material: '耗材档案', inventory_status: '库存状态', inventory_unit: '库存单元', inventory_anomaly: '异常修复', stocktake: '盘点任务', database: '数据库' };
-const auditRoleLabel: Record<string, string> = { owner: '系统所有者', admin: '系统管理员', inventory: '库存管理员', member: '普通成员', system: '系统' };
+const auditRoleLabel: Record<string, string> = { owner: '系统管理员', admin: '原系统管理员', inventory: '库存管理员', member: '成员', system: '系统' };
 
 function auditOperationDetails({ action, actionLabel, summary }: AuditLog) {
   const fallback = Object.hasOwn(auditActionLabel, action) ? auditActionLabel[action] : action;
@@ -2474,7 +2466,7 @@ function auditSnapshotRows(snapshot: Record<string, unknown> | null) {
   if (!snapshot || !Object.keys(snapshot).length) return '<p class="empty-note">未保存内容快照</p>';
   const fieldLabels: Record<string, string> = {
     appName: '系统显示名称', labName: '实验室名称', customIcon: '自定义图标', name: '名称', username: '登录账号', note: '备注', role: '身份',
-    groupId: '组织分组 ID', tagIds: '成员标签 ID', active: '启用状态', isOwner: '系统所有者', category: '分类', safetyStock: '安全库存', expiryWarningDays: '临期提醒天数', unit: '单位', spec: '规格 / 型号',
+    groupId: '组织分组 ID', tagIds: '成员标签 ID', active: '启用状态', isOwner: '系统管理员', category: '分类', safetyStock: '安全库存', expiryWarningDays: '临期提醒天数', unit: '单位', spec: '规格 / 型号',
     storageLocation: '存放位置', materialNote: '耗材备注', trackingMode: '库存管理方式', positionCodeHelp: '格位填写说明', usageContextHelp: '用途填写说明', isDefault: '默认分组', materialId: '耗材 ID', code: '状态代码',
     usable: '可用', terminal: '终止不可用', sortOrder: '排序', unitType: '单元类型', label: '盒号 / 批次', positionCode: '位置编号', capacity: '容量',
     inventoryUnitId: '库存单元 ID', fromPositionCode: '原位置', toPositionCode: '新位置', resolved: '已修复', eventId: '库存事件 ID', schemaVersion: '数据库结构版本',
@@ -3126,7 +3118,7 @@ function renderTags() {
 let memberRequest = 0;
 const memberEndpoint = '/api/warehouse/member-management';
 const labAdmin = (workspace: Bootstrap) => workspace.pairedTerminal && !workspace.localMaintenance
-  && workspace.labDirectory?.directory.some(row => row.id === workspace.user.id && row.role === 'admin');
+  && workspace.labDirectory?.directory.some(row => row.id === workspace.user.id && (row.isOwner || row.role === 'inventory'));
 
 async function refreshMemberAdmin() {
   const current = state;
@@ -3197,15 +3189,12 @@ function renderDirectory() {
   const refresh = $<HTMLButtonElement>('[data-refresh-members]')!;
   refresh.hidden = !paired;
   refresh.disabled = false;
-  if (paired) {
-    for (const select of $$<HTMLSelectElement>('#member-role, #member-action-role, [data-member-role-filter]')) {
-      const supported = select.hasAttribute('data-member-role-filter') ? members.some(row => row.role === 'viewer') || state.memberAdmin?.viewerSupported : state.memberAdmin?.viewerSupported;
-      const option = select.querySelector('option[value="viewer"]');
-      if (supported && !option) select.add(new Option('只读成员', 'viewer'));
-      if (!supported) option?.remove();
-      refreshM3Select(select);
-    }
-  }
+  const filter = $<HTMLSelectElement>('[data-member-role-filter]')!;
+  const viewer = filter.querySelector('option[value="viewer"]');
+  if (members.some(row => row.role === 'viewer')) {
+    if (!viewer) filter.add(new Option('只读成员', 'viewer'));
+  } else viewer?.remove();
+  refreshM3Select(filter);
   const searchField = $<HTMLInputElement>('#member-search')!;
   searchField.placeholder = '搜索姓名、职责或分组';
   searchField.title = '搜索姓名、职责、分组或标签';
@@ -3214,11 +3203,9 @@ function renderDirectory() {
   if (description) description.textContent = state.pairedTerminal
     ? state.memberMessage || (state.labDirectory ? '显示上次同步的实验室资料。' : '正在等待实验室同步成员资料。')
     : isAdminDirectory
-      ? state.user.isOwner && !isTeamWorkspace
-        ? '交接时，点接任人的「管理成员」，先设为系统管理员，再转移所有权。'
-        : isTeamWorkspace && state.user.isOwner
-          ? '离组可停用账号。交接日常管理可添加系统管理员，团队所有权由平台管理。'
-          : '成员离组时可停用账号，保留历史记录。'
+      ? state.user.accountManagedBy ? '请用系统管理员的组内账号交接管理权限。' : state.user.isOwner
+        ? '如需交接，请打开接任人的「管理成员」。'
+        : '可管理普通成员。成员离组时请停用账号，保留历史记录。'
       : '所有启用中的成员都可以查看负责范围和联系方式。';
   const count = $('[data-directory-count]');
   if (count) {
@@ -3234,9 +3221,9 @@ function renderDirectory() {
     const groupName = groups.get(member.groupId) ?? '默认组';
     const memberTags = data.tags.filter((tag) => member.tagIds.includes(tag.id));
     const account = 'username' in member ? member : null;
-    const canManage = account ? memberOwner(state!) || member.role !== 'admin' : false;
+    const canManage = account && (memberOwner(state!) || member.role === 'member');
     const status = account && !account.active ? '<span class="status-chip low">停用</span>' : '';
-    const edit = account && isAdminDirectory ? `<button class="icon-button member-action-button" type="button" data-member-action="${escapeHtml(member.id)}" aria-label="管理成员 ${escapeHtml(member.name)}" title="${canManage ? '管理成员' : '系统管理员不能管理系统所有者或其他系统管理员'}" ${canManage ? '' : 'disabled'}>${memberActionIcon}</button>` : '';
+    const edit = canManage && isAdminDirectory ? `<button class="icon-button member-action-button" type="button" data-member-action="${escapeHtml(member.id)}" aria-label="管理成员 ${escapeHtml(member.name)}" title="管理成员">${memberActionIcon}</button>` : '';
     const action = cardMembers?.has(member.id) && member.id !== state!.user.id
       ? `<a class="button text" href="/warehouse/?setup=1&amp;member=${encodeURIComponent(member.id)}" aria-label="管理${escapeHtml(member.name)}的卡片">卡片</a>`
       : edit;
@@ -3269,10 +3256,21 @@ function applyMemberFilters() {
   if (filterCount) filterCount.textContent = `${visibleDirectory} / ${directoryRows.length} 位`;
 }
 
+function configureMemberRole(select: HTMLSelectElement, owner: boolean, member?: User) {
+  const canChoose = owner && !member?.isOwner;
+  select.replaceChildren(new Option('成员', 'member'));
+  if (canChoose) select.add(new Option('库存管理员', 'inventory'));
+  if (member?.isOwner || member?.role === 'viewer') select.add(new Option(roleLabel(member), member.role));
+  select.value = member?.role ?? 'member';
+  select.disabled = !canChoose;
+  select.closest<HTMLElement>('.field')!.hidden = !canChoose;
+  refreshM3Select(select);
+}
+
 function openMemberAction(memberId: string) {
   const member = state && accounts(state).find((candidate) => candidate.id === memberId);
   if (!member || !state || !canEditMembers(state)) return;
-  if (!memberOwner(state) && member.role === 'admin') return;
+  if (!memberOwner(state) && member.role !== 'member') return;
   memberActionTargetId = member.id;
   const avatar = $('[data-member-action-avatar]');
   const name = $('[data-member-action-name]');
@@ -3297,39 +3295,31 @@ function openMemberAction(memberId: string) {
   if (toggleButton) {
     toggleButton.classList.toggle('tonal', !member.active);
     toggleButton.disabled = isCurrentUser || member.isOwner;
-    toggleButton.title = member.isOwner ? '系统所有者账号不能停用' : isCurrentUser ? '当前登录账号不能停用' : '';
+    toggleButton.title = member.isOwner ? '系统管理员账号不能停用' : isCurrentUser ? '当前登录账号不能停用' : '';
   }
   if (deleteButton) {
+    deleteButton.hidden = !memberOwner(state);
     deleteButton.disabled = isCurrentUser || member.isOwner;
-    deleteButton.title = member.isOwner ? '系统所有者账号不能删除' : isCurrentUser ? '当前登录账号不能删除' : '';
+    deleteButton.title = member.isOwner ? '系统管理员账号不能删除' : isCurrentUser ? '当前登录账号不能删除' : '';
   }
   if (resetInput && resetButton) {
     resetInput.closest('.member-action-section')?.toggleAttribute('hidden', !canEditMembers(state));
     resetInput.disabled = isCurrentUser || member.isOwner;
     $<HTMLInputElement>('#member-reset-password-confirm')!.disabled = resetInput.disabled;
     resetButton.disabled = isCurrentUser || member.isOwner;
-    resetButton.title = member.isOwner ? '系统所有者密码只能由本人修改' : isCurrentUser ? '请在系统设置中修改当前账号密码' : '';
+    resetButton.title = member.isOwner ? '系统管理员密码只能由本人修改' : isCurrentUser ? '请在系统设置中修改当前账号密码' : '';
   }
   if (memberUsernameInput) memberUsernameInput.value = member.username;
   if (memberNameInput) memberNameInput.value = member.name;
   if (memberNoteInput) memberNoteInput.value = member.note;
-  if (roleSelect) {
-    roleSelect.value = member.role;
-    roleSelect.disabled = isCurrentUser || member.isOwner;
-    roleSelect.title = member.isOwner
-      ? isTeamWorkspace ? '系统所有者的身份由平台管理' : '请先转移所有权，再修改角色'
-      : isCurrentUser ? '当前登录账号不能修改角色' : '';
-    const adminOption = [...roleSelect.options].find((option) => option.value === 'admin');
-    if (adminOption) adminOption.disabled = !memberOwner(state) && member.role !== 'admin';
-    refreshM3Select(roleSelect);
-  }
+  if (roleSelect) configureMemberRole(roleSelect, memberOwner(state), member);
   if (groupSelect) {
     groupSelect.value = member.groupId;
     refreshM3Select(groupSelect);
   }
   renderTagPicker('member-action', member.tagIds);
   const credentials = $('[data-member-warehouse-credentials]')!;
-  credentials.hidden = Boolean(state.pairedTerminal) || !state.warehouseCredentials || !member.active;
+  credentials.hidden = !memberOwner(state) || Boolean(state.pairedTerminal) || !state.warehouseCredentials || !member.active;
   if (!credentials.hidden) {
     const status = $('[data-member-warehouse-status]', credentials)!;
     const editor = $<HTMLAnchorElement>('[data-edit-member-warehouse]', credentials)!;
@@ -3350,13 +3340,15 @@ function openMemberAction(memberId: string) {
         if (memberActionTargetId === member.id) status.textContent = '暂时无法读取凭证状态。';
       });
   }
-  const transferSection = $<HTMLElement>('[data-owner-transfer-section]');
-  const canTransfer = !state.pairedTerminal && !isTeamWorkspace && state.user.isOwner && !member.isOwner;
-  if (transferSection) transferSection.hidden = !canTransfer || member.role !== 'admin' || !member.active;
+  const transferSection = $<HTMLDetailsElement>('[data-owner-transfer-section]');
+  if (transferSection) transferSection.open = false;
+  const canTransfer = !state.pairedTerminal && !state.user.accountManagedBy && state.user.isOwner && !member.isOwner && member.role !== 'viewer';
+  if (transferSection) transferSection.hidden = !canTransfer || !member.active;
+  $('[data-handover-description]')!.textContent = '确认对方能登录自己的账号。交接后，你将变为成员。'
+    + (isTeamWorkspace ? '团队订阅和付款归属不变。' : '');
   const handover = $('[data-handover-hint]')!;
-  handover.hidden = !canTransfer || (member.active && member.role === 'admin');
-  handover.textContent = !member.active ? '如需交接，请先启用接任人的账号。'
-    : '需要交接系统所有权？先将接任人设为系统管理员，保存后再打开这里。';
+  handover.hidden = !canTransfer || member.active;
+  handover.textContent = '如需交接，请先启用接任人的账号。';
   $<HTMLFormElement>('[data-owner-transfer-form]')?.reset();
   $<HTMLFormElement>('[data-reset-member-password]')?.reset();
   openModal(memberActionModal);
@@ -3544,7 +3536,7 @@ function renderApp() {
   const memberEditing = canEditMembers(state);
   $('[data-add-member]')?.classList.toggle('is-hidden', !memberEditing);
   $('[data-view="members"] [data-open-permissions]')?.toggleAttribute('hidden', Boolean(state.pairedTerminal));
-  $$('[data-system-admin-only]').forEach((node) => node.classList.toggle('is-hidden', !canManageMembers(state!.user)));
+  $$('[data-system-admin-only]').forEach((node) => node.classList.toggle('is-hidden', !canManageSystem(state!.user)));
   renderBranding(state.settings);
   renderVersion(state.version);
   const memberHelp = $('[data-members-page-description]')!;
@@ -3552,12 +3544,8 @@ function renderApp() {
   else if (!memberEditing) memberHelp.textContent = '查找成员的分组、职责和公开备注。';
   else if (state.warehouseSettings === 'terminal') memberHelp.textContent = '独立账本。可在本机添加成员、分配权限和编辑公开备注，无需联网。';
   else memberHelp.textContent = '查看成员目录并管理账号、身份、组织分组和职责标签。';
-  const teamOwnerPermissions = $('[data-permission-owner-description]');
-  if (isTeamWorkspace && teamOwnerPermissions) {
-    teamOwnerPermissions.textContent = '唯一身份。任命和管理系统管理员，拥有完整的系统与库存权限。所有权由平台管理。';
-  }
   syncSettingsPanels();
-  const viewer = canManageMembers(state.user) ? state.user.id + ':' + state.user.isOwner : '';
+  const viewer = canManageSystem(state.user) ? state.user.id + ':' + state.user.isOwner : '';
   if (protectionViewer !== viewer) {
     resetProtection();
     protectionViewer = viewer;
@@ -3590,7 +3578,7 @@ function renderAuditActors() {
   if (!state) return;
   auditActorsPending = false;
   const actorSelect = $<HTMLSelectElement>('[data-audit-actor]');
-  if (actorSelect && canManageMembers(state.user)) {
+  if (actorSelect && canManageSystem(state.user)) {
     const selected = actorSelect.value;
     actorSelect.innerHTML = `<option value="all">全部操作者</option>${state.members.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`).join('')}`;
     actorSelect.value = state.members.some((member) => member.id === selected) ? selected : 'all';
@@ -4502,12 +4490,7 @@ $$<HTMLButtonElement>('[data-add-member], [data-first-member]').forEach((button)
   if (!state || !canEditMembers(state)) return;
   $<HTMLFormElement>('[data-member-form]')?.reset();
   const roleSelect = $<HTMLSelectElement>('#member-role');
-  const adminOption = roleSelect ? [...roleSelect.options].find((option) => option.value === 'admin') : null;
-  if (adminOption) adminOption.disabled = !memberOwner(state);
-  if (roleSelect) {
-    roleSelect.value = 'member';
-    refreshM3Select(roleSelect);
-  }
+  if (roleSelect) configureMemberRole(roleSelect, memberOwner(state));
   renderTagPicker('member');
   openModal(memberModal);
 }));
@@ -5042,7 +5025,7 @@ const settingsBack = $('[data-settings-back]')!;
 const settingsButtons = $$<HTMLButtonElement>('[data-settings-tab]', settingsTabs);
 
 function selectSettingsPanel(panel: SettingsPanel) {
-  const isManager = Boolean(state && canManageMembers(state.user));
+  const isManager = Boolean(state && canManageSystem(state.user));
   const panelAccess: Record<SettingsPanel, boolean> = {
     lab: isManager,
     groups: isManager,
@@ -5433,7 +5416,7 @@ function ensureWarehouseSyncModal() {
         };
         const issueCode = async (migration: boolean) => {
           if (migration && !await askConfirmation({ title: '允许迁入一份本机库存？',
-            message: '持码电脑可在 10 分钟内迁入库存、流水和成员。服务器所有者保持不变。', confirmLabel: '生成迁入码' })) return;
+            message: '持码电脑可在 10 分钟内迁入库存、流水和成员。服务器系统管理员保持不变。', confirmLabel: '生成迁入码' })) return;
           if (request !== generation) return;
           const result = await api<{ code: string }>(endpoint, { method: 'POST', body: JSON.stringify({
             action: migration ? 'migration-code' : 'pairing-code', origin: window.location.origin }) });
@@ -5586,8 +5569,8 @@ function ensureWarehouseSyncModal() {
         showScope(result.inventoryUnitSync);
         if (!plan || !confirmation || plan.mode === 'review') {
           if (plan?.differences) {
-            const next = plan.migrationHint === 'renew' ? '迁入码已失效，请让服务器所有者重新生成迁入码。'
-              : plan.migrationHint === 'request' ? '普通配对码不能上传本机库存。请让服务器所有者在「仓库同步」生成迁入码。'
+            const next = plan.migrationHint === 'renew' ? '迁入码已失效，请让服务器系统管理员重新生成迁入码。'
+              : plan.migrationHint === 'request' ? '普通配对码不能上传本机库存。请让服务器系统管理员在「仓库同步」生成迁入码。'
               : '请核对服务器地址和数据来源。';
             status.textContent = `未开启同步，原库存不变。${next}\n${result.origin}\n本机 ${plan.localMaterials} 项耗材 · 服务器 ${result.materials} 项耗材`;
             renderPairingDifferences(review, plan.differences, { api, formatNumber, formatExportTime, eventTypeLabel, cloneButtonIcon,
@@ -5671,7 +5654,7 @@ function cloneButtonIcon(sourceSelector: string) {
 }
 
 onFormSubmit($<HTMLFormElement>('[data-alert-settings-form]'), async (form) => {
-  if (!state || !canManageMembers(state.user)) return;
+  if (!state || !canManageSystem(state.user)) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
@@ -5729,7 +5712,7 @@ function ensureDatabaseBackupPanel() {
           <p class="field-hint">换电脑前请先在旧电脑停止登记，再下载最终备份。恢复会替换当前库存、流水、账号和设置，不会合并。若只误删了一条记录，请先在另一台电脑打开副本核对，以免覆盖之后的登记。</p>
           <div class="field"><label for="database-restore-file">OpenLabStock 备份文件</label><input id="database-restore-file" type="file" accept=".sqlite,.db,application/vnd.sqlite3" /></div>
           <form class="database-restore-authorization">
-            <div class="field"><label for="database-restore-password">当前系统的所有者密码</label><input id="database-restore-password" type="password" autocomplete="current-password" required aria-describedby="database-restore-login-hint" /></div>
+            <div class="field"><label for="database-restore-password">当前系统管理员密码</label><input id="database-restore-password" type="password" autocomplete="current-password" required aria-describedby="database-restore-login-hint" /></div>
             <p class="field-hint" id="database-restore-login-hint">在新电脑上，请输入新电脑刚设置的密码。恢复后则使用备份里的账号和密码登录。</p>
             <div class="database-restore-buttons">
               <button class="button tonal" type="submit" data-authorize-database-restore disabled><span>验证密码</span></button>
@@ -5862,7 +5845,7 @@ function ensureDatabaseBackupPanel() {
         return;
       }
       authorization = { token: result.token, expiresAt: startedAt + result.expiresInSeconds * 1000 };
-      status.textContent = '所有者密码已验证。请核对备份文件，恢复后用备份里的账号和密码登录。';
+      status.textContent = '系统管理员密码已验证。请核对备份文件，恢复后用备份里的账号和密码登录。';
       expiryTimer = window.setTimeout(() => clearAuthorization('验证已过期，请重新输入密码。'), Math.max(0, authorization.expiresAt - Date.now()));
     } catch (failure) {
       if (requestSelection === selection) status.textContent = (failure as Error).message;
@@ -6065,7 +6048,7 @@ function ensureMaintenanceStatusPanel() {
   if (!isTeamWorkspace && state?.settings.workspaceLabel) {
     checkScheduledUpdate = windowsUpdates(panel,
       () => api('/api/admin/maintenance-status?scope=windows-update'),
-      () => state && canManageMembers(state.user) && state.settings.workspaceLabel && !isTeamWorkspace ? state.version : undefined,
+      () => state && canManageSystem(state.user) && state.settings.workspaceLabel && !isTeamWorkspace ? state.version : undefined,
       toast);
   }
 
@@ -6074,7 +6057,7 @@ function ensureMaintenanceStatusPanel() {
 
 async function loadMaintenanceStatus(force = false) {
   const panel = maintenanceStatusPanel;
-  if (!panel || !state || !canManageMembers(state.user)) return;
+  if (!panel || !state || !canManageSystem(state.user)) return;
   $('[data-windows-update]', panel)!.hidden = !state.settings.workspaceLabel || isTeamWorkspace;
   if (!$<HTMLButtonElement>('[data-startup-toggle]', panel)!.disabled) renderStartupPage(panel);
   const refresh = $<HTMLButtonElement>('[data-maintenance-refresh]', panel)!;
@@ -6135,7 +6118,7 @@ function syncSettingsPanels() {
     ? '换机前请先核对待上传和冲突记录。恢复检查不会向服务器补传登记，请勿同时使用新旧两台登记机。'
     : '换机后已保存的个人码仍可扫描。要再次显示原码，须另行安全保管数据目录中的 warehouse-badge.key 文件，否则可换发新码。';
   const manager = $('[data-manage-warehouse-badges]')!;
-  manager.hidden = !state?.warehouseCredentials || !canManageMembers(state.user);
+  manager.hidden = !state?.warehouseCredentials || !canManageSystem(state.user);
   $('span', manager)!.textContent = state?.pairedTerminal || state?.memberBadge ? '管理卡片' : '个人码与卡片';
   const direct = $<HTMLAnchorElement>('[data-open-personal-code]')!;
   const personal = $('[data-my-warehouse-credentials]')!;
@@ -6190,12 +6173,12 @@ function resetProtection() {
 }
 
 async function refreshProtection() {
-  if (!state || !canManageMembers(state.user) || !protectionViewer) return;
+  if (!state || !canManageSystem(state.user) || !protectionViewer) return;
   const request = ++protectionRequest;
   window.clearTimeout(protectionTimer);
   const report = await api<ProtectionStatus>('/api/admin/maintenance-status?scope=protection',
     { signal: AbortSignal.timeout(12000) }).catch(() => null);
-  if (request !== protectionRequest || !state || !canManageMembers(state.user)) return;
+  if (request !== protectionRequest || !state || !canManageSystem(state.user)) return;
   const view = presentProtection(report?.kind ? report : null, isTeamWorkspace, state.user.isOwner, Boolean(state.settings.workspaceLabel));
   const time = (value?: string) => value ? formatExportTime(value) : '暂无记录';
   protectionAlert.hidden = !view.alert;
@@ -6310,7 +6293,7 @@ function openSettings(preferredPanel: 'default' | 'account' | 'restore' | 'data'
     $<HTMLDetailsElement>('.database-restore')!.open = true;
     loadBackupOverview();
   } else {
-    selectSettingsPanel(preferredPanel === 'account' ? 'account' : canManageMembers(state.user) ? 'lab' : 'account');
+    selectSettingsPanel(preferredPanel === 'account' ? 'account' : canManageSystem(state.user) ? 'lab' : 'account');
   }
   openModal(settingsModal);
 }
@@ -6496,13 +6479,16 @@ onFormSubmit($<HTMLFormElement>('[data-reset-member-password]'), async (form) =>
     if (submit) submit.disabled = false;
   }
 });
+$('[data-owner-transfer-section]')?.addEventListener('toggle', event => {
+  if (!(event.currentTarget as HTMLDetailsElement).open) $<HTMLFormElement>('[data-owner-transfer-form]')?.reset();
+});
 onFormSubmit($<HTMLFormElement>('[data-owner-transfer-form]'), async (form) => {
   const target = state?.members.find((candidate) => candidate.id === memberActionTargetId);
-  if (isTeamWorkspace || !target || !state?.user.isOwner) return;
+  if (!target || !state?.user.isOwner || state.pairedTerminal) return;
   if (!await askConfirmation({
-    title: '转移系统所有权？',
-    message: `“${target.name}”将成为唯一系统所有者。你会保留系统管理员身份，但之后不能再任命系统管理员或转移所有权。`,
-    confirmLabel: '确认转移',
+    title: '确认交接系统管理权限？',
+    message: `“${target.name}”（${target.username}）重新登录后将成为唯一系统管理员。你将变为成员，只有接任人能再次交接。`,
+    confirmLabel: '确认交接',
   })) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
@@ -6511,9 +6497,10 @@ onFormSubmit($<HTMLFormElement>('[data-owner-transfer-form]'), async (form) => {
       method: 'POST',
       body: JSON.stringify({ targetUserId: target.id, currentPassword: $<HTMLInputElement>('#owner-transfer-password')?.value }),
     });
+    form.reset();
     closeModals();
     await loadBootstrap();
-    toast(`系统所有权已转移给 ${target.name}`);
+    toast(`已交接给 ${target.name}，你现在是成员`);
   } catch (failure) {
     toast((failure as Error).message);
   } finally {
