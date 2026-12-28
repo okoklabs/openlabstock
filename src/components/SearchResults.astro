@@ -1,0 +1,44 @@
+---
+import { Box, ChevronRight, ClipboardList, MapPin, Package } from 'lucide-react';
+import WorkbenchDialog from './WorkbenchDialog.astro';
+
+const destinations = [
+  { key: 'stock', label: '耗材', icon: Package },
+  { key: 'equipment', label: '设备', icon: MapPin },
+  { key: 'units', label: '库存单元', icon: Box },
+  { key: 'records', label: '库存记录', icon: ClipboardList },
+];
+---
+<WorkbenchDialog name="search-results" title="搜索结果" class="search-results">
+  <div class="results-list" data-results-list>
+    {destinations.map(({ key, label, icon: Icon }) => (
+      <button hidden type="button" data-result={key}>
+        <span class="result-icon"><Icon size={20} aria-hidden="true" /></span>
+        <span class="result-content">
+          <span class="result-label">{label}<span data-count></span></span>
+          <strong data-name></strong>
+          <span data-detail></span>
+        </span>
+        <ChevronRight size={16} aria-hidden="true" />
+      </button>
+    ))}
+  </div>
+  <p hidden data-result-warning></p>
+</WorkbenchDialog>
+
+<style>
+  .results-list { display: grid; }
+  .results-list button:not([hidden]) {
+    display: flex; align-items: center; gap: 14px; text-align: left;
+    width: 100%; min-width: 0; padding: 14px 8px; color: var(--muted);
+    background: transparent; border: 0; border-radius: var(--control-radius);
+  }
+  .results-list button:hover, .results-list button:focus-visible { background: var(--primary-soft); }
+  .results-list button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+  .result-icon { display: grid; place-items: center; flex: 0 0 42px; height: 42px; color: var(--primary); border-radius: 12px; background: var(--primary-soft); }
+  .result-content { display: grid; flex: 1; gap: 3px; min-width: 0; line-height: 1.4; font-size: 13px; }
+  .result-label { color: var(--primary); font-size: 12px; font-weight: 600; }
+  .result-content strong { color: var(--text, #162e28); font-size: 17px; overflow-wrap: anywhere; }
+  [data-detail] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  [data-result-warning] { color: var(--muted); font-size: 14px; }
+</style>

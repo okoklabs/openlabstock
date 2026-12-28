@@ -1,5 +1,6 @@
 ---
-import { Camera, Microscope, Thermometer, Ruler, Scale, Box, MapPin, Pencil, Plus, Search, RefreshCw, Check, ChevronRight, Image as ImageIcon, Wrench, ArrowLeft, Trash2, RotateCcw, CirclePause, CircleCheck, Archive } from 'lucide-react';
+import { Camera, Microscope, Thermometer, Ruler, Scale, Box, MapPin, Pencil, Plus, RefreshCw, Check, ChevronRight, Image as ImageIcon, Wrench, ArrowLeft, Trash2, RotateCcw, CirclePause, CircleCheck, Archive } from 'lucide-react';
+import WorkbenchSearch from './WorkbenchSearch.astro';
 import WorkbenchDialog from './WorkbenchDialog.astro';
 import '../styles/equipment.css';
 interface Props { dialog?: boolean }
@@ -11,7 +12,7 @@ const { dialog = false } = Astro.props;
     <button class="button primary" type="button" data-eq-add hidden><Plus size={17} />添加设备</button>
   </div>
   <div class="eq-tools">
-    <div class="search"><Search size={17} /><input type="search" data-eq-search maxlength="120" aria-label="查找设备" placeholder="搜名称、编号、位置或备注" enterkeyhint="search" autocomplete="off"/></div>
+    <WorkbenchSearch id="equipment-search" data-eq-search maxlength="120" label="查找设备" placeholder="搜名称、编号、位置或备注" />
     <button class="icon-button" type="button" title="刷新设备" aria-label="刷新设备" data-eq-refresh><RefreshCw size={17}/></button>
     <button class="button" type="button" data-eq-archive aria-pressed="false"><Archive size={16}/>已报废</button>
   </div>

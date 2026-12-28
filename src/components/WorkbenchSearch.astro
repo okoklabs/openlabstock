@@ -1,0 +1,24 @@
+---
+import { Search } from 'lucide-react';
+import type { HTMLAttributes } from 'astro/types';
+
+type Props = HTMLAttributes<'input'> & { id: string; label: string; placeholder: string };
+const { id, label, ...attributes } = Astro.props;
+---
+<div class="search">
+  <Search size={16} aria-hidden="true" />
+  <label class="sr-only" for={id}>{label}</label>
+  <input {id} type="search" enterkeyhint="search" autocomplete="off" {...attributes} />
+</div>
+
+<style>
+  .search:has(input[aria-busy="true"])::after {
+    content: ""; position: absolute; top: calc(50% - 8px); left: 12px;
+    width: 16px; height: 16px; border-radius: 50%; pointer-events: none;
+    border: 2px solid var(--line); border-top-color: var(--primary);
+    animation: searching .8s linear infinite;
+  }
+  .search:has(input[aria-busy="true"]) :global(svg) { visibility: hidden; }
+  @keyframes searching { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { .search:has(input[aria-busy="true"])::after { animation: none; } }
+</style>

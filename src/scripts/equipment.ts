@@ -80,13 +80,13 @@ export function setupEquipment(props: Props) {
   let generation = 0, listing = 0, offset = 0, timer = 0;
   let saving = false;
   const archived = () => archive.getAttribute('aria-pressed') === 'true';
-  function request<T>(payload: Record<string, string>, method?: 'GET'): Promise<T>;
+  function request<T>(payload: Record<string, string>, method?: 'GET', signal?: AbortSignal): Promise<T>;
   function request<T>(payload: object, method: 'POST'): Promise<T>;
-  function request<T>(payload: object, method = 'GET'): Promise<T> {
+  function request<T>(payload: object, method = 'GET', signal?: AbortSignal): Promise<T> {
     if (props.paired()) return props.api('/api/warehouse/member-management', {
-      method: 'POST', body: JSON.stringify({ resource: 'equipment', method, payload }),
+      method: 'POST', signal, body: JSON.stringify({ resource: 'equipment', method, payload }),
     });
-    if (method === 'GET') return props.api('/api/equipment?' + new URLSearchParams(payload as Record<string,string>));
+    if (method === 'GET') return props.api('/api/equipment?' + new URLSearchParams(payload as Record<string,string>), { signal });
     return props.api('/api/equipment', { method, body: JSON.stringify(payload) });
   }
 
@@ -352,8 +352,8 @@ export function setupEquipment(props: Props) {
       search.value = ''; archive.setAttribute('aria-pressed','false');
       list.replaceChildren(); message.textContent = ''; more.hidden = add.hidden = true;
     },
-    async match(q: string) {
-      return (await request<Page>({ q })).items.length > 0;
+    search(q: string, signal: AbortSignal) {
+      return request<Page>({ q }, 'GET', signal);
     },
     enter(q = '') {
       search.value = q; archive.setAttribute('aria-pressed','false');

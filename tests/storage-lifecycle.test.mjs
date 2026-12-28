@@ -164,7 +164,7 @@ test('a torn restore, orphaned journal or zero-byte database cannot silently sta
   }
 });
 
-test('bootstrap keeps detail only for the latest rows and preserves slim history at tied timestamps', async (t) => {
+test('bootstrap keeps detail only for the latest rows and summarizes history at tied timestamps', async (t) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'openlabstock-bootstrap-'));
   const storage = await open(dataDir);
   t.after(async () => {
@@ -180,11 +180,12 @@ test('bootstrap keeps detail only for the latest rows and preserves slim history
   }));
   storage.writeView.writeStore({ operation: 'syncStore', store: current });
   storage.commitWrite();
-  const { store, history } = storage.readView.readBootstrapSnapshot(2, () => '');
-  assert.deepEqual(storage.readView.readBootstrapSnapshot(2, () => 'other').store.transactions, []);
+  const { store, activity } = storage.readView.readBootstrapSnapshot(2, () => '', 'owner-1');
+  assert.deepEqual(storage.readView.readBootstrapSnapshot(2, () => 'other', 'other').store.transactions, []);
   assert.deepEqual(store.transactions.map(({ note }) => note), ['c', 'b']);
-  assert.equal(history.transactions.length, 3);
-  assert.ok(history.transactions.every((row) => !('note' in row) && !('userName' in row)));
+  assert.equal(activity.transactionTotal, 3);
+  assert.equal(storage.readView.readBootstrapSnapshot(2, () => 'other', 'other').activity.transactionTotal, 0);
+  assert.equal('transactions' in activity, false);
   assert.equal(storage.readView.readStoreSnapshot().store.transactions.length, 3);
 });
 

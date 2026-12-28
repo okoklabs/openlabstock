@@ -361,6 +361,31 @@ test('库存明细切换时旧请求不能覆盖当前耗材，只读成员可�
   expect(writes).toHaveLength(0);
 });
 
+test('大目录按需显示登记建议，保留最近领用、规格搜索和去向焦点', { tag: '@workbench' }, async ({ page }, testInfo) => {
+  const materials = Array.from({ length: 3000 }, (_, i) => ({ ...existingMaterial,
+    id: '17c8971b-caf2-4d27-a0a8-' + String(i).padStart(12, '0'),
+    name: '移液管 ' + i, spec: i === 2678 ? '37 mL' : '12 mL',
+  }));
+  const last = materials.at(-1);
+  const writes = await serveWorkspace(page, {
+    build: testInfo.project.name === 'desktop' ? local : hosted, materials, recentlyUsedMaterialIds: [last.id],
+  });
+  await expect(page.locator('.dashboard-heading')).toBeVisible();
+  await expect(page.locator('#material-options option')).toHaveCount(0);
+  await page.locator('[data-open-modal="out"]:visible').first().click();
+  const input = page.locator('#material-name');
+  await input.click();
+  const choices = page.locator('.m3-autocomplete-option:visible');
+  await expect(choices).toHaveCount(8);
+  await expect(choices.first()).toContainText(last.name);
+  await input.fill('３７ｍＬ 移液管');
+  await expect(choices).toHaveCount(1);
+  await choices.first().click();
+  await expect(input).toHaveValue('移液管 2678');
+  await expect(page.locator('#material-person')).toBeFocused();
+  expect(writes).toHaveLength(0);
+});
+
 test('库存搜索按名称和规格找同一项，名称和信息按钮打开同一个详情，确认前不写入', async ({ page }, testInfo) => {
   const item = { ...existingMaterial, spec: '20 mL/支' };
   const other = { ...item, id: '17c8971b-caf2-4d27-a0a8-d9843e91477d', name: '移液管架', spec: '10 mL' };

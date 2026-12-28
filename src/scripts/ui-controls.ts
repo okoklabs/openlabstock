@@ -165,7 +165,10 @@ export function enhanceM3Selects() {
   $$<HTMLSelectElement>('select').forEach(enhanceM3Select);
 }
 
-function renderM3Autocomplete(input: HTMLInputElement, open = true) {
+type Suggestion = { value: string; label: string };
+type SuggestionSource = () => Suggestion[];
+
+function renderM3Autocomplete(input: HTMLInputElement, source?: SuggestionSource) {
   const root = input.closest<HTMLElement>('.m3-autocomplete');
   const menu = root ? $<HTMLElement>('.m3-autocomplete-menu', root) : null;
   const sourceId = input.dataset.listSource;
@@ -177,8 +180,9 @@ function renderM3Autocomplete(input: HTMLInputElement, open = true) {
   }
   const query = input.value.trim().toLowerCase();
   const match = sourceId === 'material-options' ? materialSearch(query) : null;
-  const options: HTMLOptionElement[] = [];
-  for (const option of datalist.options) {
+  const options: Suggestion[] = [];
+  const candidates = source ? source() : datalist.options;
+  for (const option of candidates) {
     if (query && !(match ? match(option.value, option.label) : `${option.value} ${option.label}`.toLowerCase().includes(query))) continue;
     options.push(option);
     if (options.length === 8) break;
@@ -229,15 +233,15 @@ function renderM3Autocomplete(input: HTMLInputElement, open = true) {
     });
     menu.append(item);
   });
-  const exactMatch = input.hasAttribute('data-collapse-exact') && [...datalist.options].some(option => option.value === input.value.trim());
-  const shouldOpen = open && options.length > 0 && !exactMatch;
+  const exactMatch = input.hasAttribute('data-collapse-exact') && Array.prototype.some.call(candidates, (option: Suggestion) => option.value === input.value.trim());
+  const shouldOpen = options.length > 0 && !exactMatch;
   closeM3Menus(shouldOpen ? root : undefined);
   root.classList.toggle('open', shouldOpen);
   input.setAttribute('aria-expanded', String(shouldOpen));
   if (shouldOpen) revealMenu(menu);
 }
 
-export function enhanceM3Autocomplete(input: HTMLInputElement) {
+export function enhanceM3Autocomplete(input: HTMLInputElement, source?: SuggestionSource) {
   if (input.dataset.listSource || !input.list?.id) return;
   const sourceId = input.list.id;
   const root = document.createElement('div');
@@ -255,13 +259,13 @@ export function enhanceM3Autocomplete(input: HTMLInputElement) {
   input.setAttribute('aria-autocomplete', 'list');
   input.setAttribute('aria-controls', menu.id);
   input.setAttribute('aria-expanded', 'false');
-  input.addEventListener('focus', () => renderM3Autocomplete(input));
-  input.addEventListener('input', () => renderM3Autocomplete(input));
+  input.addEventListener('focus', () => renderM3Autocomplete(input, source));
+  input.addEventListener('input', () => renderM3Autocomplete(input, source));
   input.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      renderM3Autocomplete(input);
+      renderM3Autocomplete(input, source);
       requestAnimationFrame(() => $<HTMLButtonElement>('.m3-autocomplete-option', menu)?.focus());
     } else if (event.key === 'Escape' && root.classList.contains('open')) {
       event.preventDefault();
@@ -272,7 +276,7 @@ export function enhanceM3Autocomplete(input: HTMLInputElement) {
 }
 
 export function enhanceM3Autocompletes() {
-  $$<HTMLInputElement>('input[list]').forEach(enhanceM3Autocomplete);
+  $$<HTMLInputElement>('input[list]').forEach(input => enhanceM3Autocomplete(input));
 }
 
 const materialRippleSelector = '.button, .icon-button, .text-button, .material-info-trigger, .nav-item, .quick-action, .segment, .m3-select-trigger, .m3-select-option, .inventory-command-item, .stocktake-batch-row, .mobile-nav button';
