@@ -1,6 +1,34 @@
-.eq-title, .eq-tools, .eq-inline, .eq-options { display: flex; align-items: center; gap: 10px; }
-.eq-title { gap: 16px; }
-.eq-title .button { min-height: 36px; padding: 0 14px; }
+.eq-tools, .eq-inline, .eq-options { display: flex; align-items: center; gap: 10px; }
+.equipment-shortcut {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  gap: 14px;
+  margin: 0 0 24px;
+  padding: 14px 20px;
+  text-align: start;
+  color: var(--primary-deep);
+  background: var(--surface-tint);
+  border: 0;
+  border-radius: max(14px, var(--radius));
+}
+.equipment-shortcut-pin {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: white;
+  background: var(--primary);
+  border-radius: 13px;
+}
+.equipment-shortcut strong { display: block; font-size: 17px; line-height: 1.4; }
+#equipment-shortcut-hint { display: block; font-size: 13px; line-height: 1.5; color: var(--muted); }
+@media (hover: hover) {
+  .equipment-shortcut:hover { background: var(--primary-soft); }
+}
+.equipment-shortcut:active { background: var(--primary-soft); }
+
 .equipment .page-heading { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 .equipment .page-heading .button { width: auto; }
 .eq-tools { margin: 0 0 16px; gap: 8px; }
@@ -30,7 +58,7 @@
 .eq-name .eq-badge { margin-left: 6px; }
 .eq-paused, .eq-reason { color: #884508; background: #fff2d9; }
 .eq-retired { background: var(--surface-container); color: var(--muted); }
-.eq-message { display: grid; justify-items: center; padding: 36px 10px; font-size: 14px; color: var(--muted); gap: 12px; }
+.eq-message { display: grid; justify-items: center; padding: 26px 14px; font-size: 14px; color: var(--muted); gap: 12px; line-height: 1.6; text-align: center; text-wrap: balance; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .eq-message:empty, .eq-dialog .modal-footer:empty { display: none; }
 [data-eq-more] { margin: 18px auto; }
 .eq-dialog svg:not(.modal-header svg), .eq-row svg:not(.eq-thumb svg) { flex: none; width: 17px; height: 17px; }
@@ -63,9 +91,8 @@
 .eq-photo { width: 100%; display: block; padding: 0; border: none; background: none; margin-bottom: 10px; cursor: zoom-in; }
 .eq-full { width: 100%; height: auto; }
 @media(max-width: 760px) {
-  .eq-dashboard { width: 100%; }
-  .eq-title { justify-content: space-between; gap: 6px; }
-  .eq-title .button { min-height: 40px; }
+  .equipment-shortcut { margin-bottom: 16px; gap: 12px; padding: 12px 16px; }
+  .equipment-shortcut-pin { width: 38px; height: 38px; border-radius: 11px; }
   .equipment .page-heading { margin-bottom: 12px; gap: 8px; }
   .eq-row { padding: 5px 9px; gap: 4px; }
   .eq-detail { grid-template-columns: 42px minmax(0,1fr); gap: 4px 11px; padding: 9px 2px; font-size: 15px; }
