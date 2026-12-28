@@ -298,3 +298,10 @@ document.addEventListener('pointerdown', (event) => {
   target.append(ripple);
   ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
 });
+
+/** Binary commands use pressed state for both rendering and accessibility. */
+export function setSwitchValue(attribute: string, value: string) {
+  for (const button of $$<HTMLButtonElement>('[' + attribute + ']')) {
+    button.setAttribute('aria-pressed', String(button.getAttribute(attribute) === value));
+  }
+}

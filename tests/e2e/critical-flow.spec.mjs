@@ -3125,6 +3125,8 @@ test('服务器新增成员断网刷卡扫码，恢复后丢回执仍只入账�
       expect(denied.status()).toBe(403);
       offline = true;
       await manager.reload();
+      await expect(manager.locator('[data-directory-body]')).toBeVisible();
+      await expect(manager.locator('[data-member-action]')).toHaveCount(0);
       await expect(manager.locator('[data-directory-body]')).toContainText('管理试剂耗材');
       await expect(manager.locator('[data-directory-body]')).toContainText('系统所有者');
     } finally {

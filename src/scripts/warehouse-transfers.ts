@@ -144,7 +144,6 @@ export function setupTransfers({ api, openModal, askConfirmation, refreshM3Selec
     list.hidden = edit;
     for (const button of [create, history]) {
       const selected = (button === create) === edit;
-      button.classList.toggle('active', selected);
       button.setAttribute('aria-pressed', String(selected));
     }
     if (edit) void selectItem();

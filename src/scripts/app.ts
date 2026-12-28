@@ -1,7 +1,8 @@
 import { materialSuggestions } from './material-suggestions';
 import { setupWorkspaceSearch } from './workspace-search';
 import { $, $$, onFormSubmit, initial, escapeHtml, formatNumber } from './ui';
-import { bindTabNavigation, refreshM3Select, enhanceM3Select, enhanceM3Selects, enhanceM3Autocomplete, enhanceM3Autocompletes, closeM3Menus } from './ui-controls';
+import { setupRegistration, materialForLabel } from './registration';
+import { setSwitchValue, bindTabNavigation, refreshM3Select, enhanceM3Select, enhanceM3Selects, enhanceM3Autocomplete, enhanceM3Autocompletes, closeM3Menus } from './ui-controls';
 import { downloadImportTemplate, setupInventoryImport } from './inventory-import';
 import { materialSearch } from './material-search.mjs';
 import type { TrackingMode, Material, InventoryStatus, ExpiryInfo, ExpiryAlert, InventoryBalance, InventoryUnit } from './inventory-types';
@@ -116,7 +117,7 @@ const formatExportTime = (value: string | null) => {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(date);
 };
 const localDateTimeValue = (date = new Date()) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-const currentTransactionType = () => $('[data-transaction-type].active')?.getAttribute('data-transaction-type') === 'out' ? 'out' : 'in';
+const currentTransactionType = () => $('[data-transaction-type][aria-pressed="true"]')?.getAttribute('data-transaction-type') === 'out' ? 'out' : 'in';
 const roleLabel = (user: Pick<User, 'role' | 'isOwner'>) => user.isOwner
   ? '系统所有者'
   : user.role === 'admin'
@@ -345,6 +346,12 @@ memberTools.addEventListener('click', (event) => {
   memberToolsTrigger.focus({ preventScroll: true });
 }, true);
 
+// A refreshed snapshot invalidates hidden lists. Build them on their first
+// visit, then reuse them until another snapshot or a filter change.
+let inventoryPending = false;
+let directoryPending = false;
+let auditActorsPending = false;
+
 const switchView = (name = 'dashboard', equipmentQuery = '') => {
   closeMemberTools();
   workspaceSearch.cancel();
@@ -355,11 +362,24 @@ const switchView = (name = 'dashboard', equipmentQuery = '') => {
   closeM3Menus();
   views.forEach((view) => view.classList.toggle('active', view.dataset.view === name));
   updateNavSelection(name);
+  // Keep only the view in the URL. Reloading offline must rebuild the
+  // directory from the current user's snapshot, never cached admin markup.
+  const url = new URL(window.location.href);
+  if (name === 'members') url.searchParams.set('view', 'members');
+  else if (url.searchParams.get('view') === 'members') url.searchParams.delete('view');
+  if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (name === 'equipment') equipment.enter(equipmentQuery);
   if (name === 'transactions') void loadRecordPage();
-  if (name === 'audit') void loadAuditPage();
-  if (name === 'members') void refreshMemberAdmin();
+  if (name === 'inventory' && inventoryPending) void refreshWarehouseStock();
+  if (name === 'audit') {
+    if (auditActorsPending) renderAuditActors();
+    void loadAuditPage();
+  }
+  if (name === 'members') {
+    if (directoryPending) renderDirectory();
+    void refreshMemberAdmin();
+  }
   else if (state?.pairedTerminal) {
     memberRequest++;
     if (state.memberAdmin) {
@@ -660,10 +680,17 @@ function configureWarehouseStock() {
   stockWarehouse.value = names.some(([id]) => id === previous) ? previous : '';
   stockWarehouse.closest<HTMLElement>('.warehouse-picker')!.hidden = !names.length;
   refreshM3Select(stockWarehouse);
-  void refreshWarehouseStock();
+  if ($('[data-view="inventory"].active')) void refreshWarehouseStock();
+  else {
+    warehouseLoad++;
+    inventoryPending = true;
+    warehouseRows = null;
+    $('[data-inventory-body]')?.replaceChildren();
+  }
 }
 
 async function refreshWarehouseStock() {
+  inventoryPending = false;
   const request = ++warehouseLoad;
   const id = stockWarehouse.value;
   const scoped = Boolean(id);
@@ -706,6 +733,7 @@ function resetWarehouseStock() {
 
 function renderInventoryRows() {
   if (!state || (stockWarehouse.value && !warehouseRows)) return;
+  inventoryPending = false;
   const query = $<HTMLInputElement>('[data-filter="inventory"]')?.value.trim().toLowerCase() ?? '';
   const match = materialSearch(query);
   const status = stockFilter.value;
@@ -1269,7 +1297,7 @@ async function renderInventoryDetail(query: string, generation: number) {
 async function openInventoryDetail(materialId = '', unitId = '') {
   const material = materialId ? state?.materials.find((candidate) => candidate.id === materialId) : null;
   if (material?.trackingMode === 'quantity') {
-    openTransactionForMaterial(material, 'out');
+    registration.open({ item: material, type: 'out' });
     return;
   }
   const generation = ++detailGeneration;
@@ -1579,22 +1607,6 @@ function registrationStock(item: Material, inbound: boolean) {
   return registrationBalances.byWarehouse.get(selector.value);
 }
 
-function suggestRegistrationAmount(material?: Material) {
-  const outbound = currentTransactionType() === 'out';
-  const available = outbound && material?.trackingMode === 'quantity' ? registrationStock(material, false) : undefined;
-  if (entryQuantity.dataset.suggested && entryQuantity.value === '1') entryQuantity.value = '';
-  delete entryQuantity.dataset.suggested;
-  if (available !== undefined && available >= 1 && !entryQuantity.value && !entryQuantity.validity.badInput) {
-    entryQuantity.value = '1';
-    entryQuantity.dataset.suggested = 'true';
-  }
-  // The autocomplete reads this only when the user commits a selection.
-  // Typing a matching name, scanning and asynchronous balance refreshes never move focus.
-  entryName.dataset.nextField = entryQuantity.dataset.suggested && available !== undefined && available >= 1
-    ? 'material-person' : 'material-quantity';
-  updateQuantityPreview(material);
-}
-
 async function updateWarehouseSelection(material: Material | undefined) {
   const revision = ++scopeRevision;
   const field = $<HTMLElement>('[data-registration-scope]');
@@ -1605,7 +1617,7 @@ async function updateWarehouseSelection(material: Material | undefined) {
   select.disabled = true;
   select.replaceChildren();
   registrationBalances = undefined;
-  suggestRegistrationAmount(material);
+  registration.suggest(material);
   if (!state?.warehouseSelection) return;
   hint.setAttribute('aria-live', 'polite');
   if (!material) {
@@ -1629,7 +1641,7 @@ async function updateWarehouseSelection(material: Material | undefined) {
     field.hidden = false;
     enhanceM3Select(select);
     refreshM3Select(select);
-    suggestRegistrationAmount(material);
+    registration.suggest(material);
   } catch (error) {
     if (revision === scopeRevision) hint.textContent = error instanceof Error ? error.message : '查询失败，请重新选择耗材。';
   }
@@ -1688,7 +1700,7 @@ function updateMaterialSelection() {
   if (state?.warehouseSelection) {
     if (transactionSubtitle) transactionSubtitle.textContent = '只更新所选仓库的库存。';
     void updateWarehouseSelection(material);
-  } else suggestRegistrationAmount(material);
+  } else registration.suggest(material);
 }
 
 function routeTrackedMaterialSelection() {
@@ -1712,15 +1724,11 @@ function setScannerStatus(message: string, error = false) {
 }
 
 function selectedScanTransactionType(): 'in' | 'out' {
-  return $('[data-scan-transaction-type].active')?.getAttribute('data-scan-transaction-type') === 'in' ? 'in' : 'out';
+  return $('[data-scan-transaction-type][aria-pressed="true"]')?.getAttribute('data-scan-transaction-type') === 'in' ? 'in' : 'out';
 }
 
 function setScanTransactionType(type: 'in' | 'out') {
-  $$<HTMLButtonElement>('[data-scan-transaction-type]').forEach((button) => {
-    const active = button.dataset.scanTransactionType === type;
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-pressed', String(active));
-  });
+  setSwitchValue('data-scan-transaction-type', type);
 }
 
 // Match compact navigation even when an embedded browser reports a mouse. Include landscape phones.
@@ -1785,35 +1793,16 @@ function pendingRegistration() {
   return true;
 }
 
-function openTransactionForMaterial(material: Material, type: 'in' | 'out', preserveForm = false) {
-  if (!material.active) {
-    toast(`耗材“${material.name}”已归档，请先由管理员恢复`);
-    return;
-  }
-  if (material.trackingMode !== 'quantity') {
-    transactionModal?.classList.remove('open');
-    void openInventoryDetail(material.id);
-    toast(isTeamWorkspace ? `“${material.name}”的追踪库存可在明细中查看` : `“${material.name}”使用状态化库存，请在明细中登记`);
-    return;
-  }
-  if (state?.user.role === 'viewer') return openMaterialInfo(material.id);
-  if (pendingRegistration()) return;
-  const form = $<HTMLFormElement>('[data-transaction-form]');
-  if (!preserveForm) form?.reset();
-  setTransactionType(type);
-  const materialInput = $<HTMLInputElement>('#material-name');
-  if (materialInput) materialInput.value = material.name;
-  suggestTransactionTime();
-  updateMaterialSelection();
-  // Skip the name autocomplete when the item was selected before opening.
-  openModal(transactionModal, $('#material-quantity'));
-}
-
-function materialForLabel(materials: Material[], id: string) {
-  const label = id.toLowerCase();
-  return materials.find(item => item.id === id || item.id === label)
-    ?? materials.find(item => item.previousLabels?.includes(label));
-}
+const registration = setupRegistration({
+  context: () => state, pending: pendingRegistration, uncertain: () => Boolean(pendingStockRequest?.uncertain),
+  configure: setTransactionType, direction: currentTransactionType, selection: materialFromInput, stock: registrationStock,
+  show(focus) { suggestTransactionTime(); openModal(transactionModal, focus); },
+  message: toast, info: openMaterialInfo,
+  detail(id) {
+    void openInventoryDetail(id);
+    if (!isTeamWorkspace) toast('已定位耗材，请选择库存明细登记');
+  },
+});
 
 async function acceptScannedText(value: string, source: 'code' | 'image' = 'image') {
   if (!state || scannerResultHandled) return;
@@ -1846,15 +1835,7 @@ async function acceptScannedText(value: string, source: 'code' | 'image' = 'imag
   const preserveForm = scannerReturnToTransaction;
   const type = selectedScanTransactionType();
   closeScanner(false);
-  if (material.trackingMode !== 'quantity') {
-    await openInventoryDetail(material.id);
-    if (!isTeamWorkspace) {
-      toast(material.trackingMode === 'tracked' ? '已定位耗材，请选择盒子和位置登记' : '已定位耗材，请选择状态明细登记数量');
-    }
-    return;
-  }
-  openTransactionForMaterial(material, type, preserveForm);
-  if (state.user.role !== 'viewer' && !pendingStockRequest?.uncertain) {
+  if (registration.open({ item: material, type, fromForm: preserveForm })) {
     toast(`已识别“${material.name}”，请确认数量后保存`);
   }
 }
@@ -2007,7 +1988,7 @@ function consumeInventoryLink() {
     return;
   }
   if (material.active) scannedInventoryLink = { parameter: 'material', id: material.id };
-  openTransactionForMaterial(material, 'out');
+  registration.open({ item: material, type: 'out' });
 }
 
 function repeatRegistration(record: Transaction | InventoryEvent) {
@@ -2169,7 +2150,7 @@ function openInventoryEventCorrection(event: InventoryEvent) {
   openModal(correctionModal);
 }
 
-function renderTransactions() {
+function renderTransactions(pageLoaded = false) {
   if (!state) return;
   const recentBody = $('[data-recent-body]');
   const recordsBody = $('[data-records-body]');
@@ -2177,7 +2158,7 @@ function renderTransactions() {
   if (recordsBody) {
     recordsBody.innerHTML = recordPager.total
       ? recordPager.items.map((entry: RecordPageItem) => entry.kind === 'transaction' ? transactionRows([entry.record]) : inventoryEventRows([entry.event])).join('')
-      : '<tr><td colspan="8" class="empty-note">没有匹配的记录，试试更换时间范围或搜索词。</td></tr>';
+      : pageLoaded ? '<tr data-record-empty><td colspan="8" class="empty-note">没有匹配的记录，试试更换时间范围或搜索词。</td></tr>' : '';
     const paginationBar = $<HTMLElement>('[data-record-pagination]');
     const rangeLabel = $('[data-record-page-range]');
     const pageLabel = $('[data-record-page-label]');
@@ -2194,11 +2175,7 @@ function renderTransactions() {
 
 function syncRecordScopeButtons() {
   if ($('[data-view="transactions"].active')) updateNavSelection('transactions');
-  $$<HTMLButtonElement>('[data-record-scope]').forEach((button) => {
-    const active = button.dataset.recordScope === recordPager.scope;
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-pressed', String(active));
-  });
+  setSwitchValue('data-record-scope', recordPager.scope);
 }
 
 function setTransactionLoadingState(status: 'idle' | 'loading' | 'slow' | 'error', message = '') {
@@ -2300,13 +2277,14 @@ async function loadRecordPage(force = false): Promise<boolean> {
   const controller = new AbortController();
   recordPageLoadController?.abort();
   recordPageLoadController = controller;
+  $('[data-record-empty]')?.remove();
   const revealTimer = window.setTimeout(() => setTransactionLoadingState('loading'), 150);
   const slowTimer = window.setTimeout(() => setTransactionLoadingState('slow'), 8000);
   try {
     const result = await api<RecordPageResponse>(currentRecordPageUrl(), { signal: controller.signal });
     if (!state || generation !== bootstrapGeneration || sequence !== recordPageLoadSequence) return false;
     recordPager.applyResult(result);
-    renderTransactions();
+    renderTransactions(true);
     setTransactionLoadingState('idle');
     return true;
   } catch (failure) {
@@ -2848,7 +2826,7 @@ const stockAlerts = setupStockAlerts((id) => {
   const material = state?.materials.find((item) => item.id === id);
   if (!material) return;
   closeModals();
-  openTransactionForMaterial(material, 'in');
+  registration.open({ item: material, type: 'in' });
 });
 
 let lastSaved: Transaction | undefined;
@@ -2880,7 +2858,7 @@ function renderRecentChoices(current: Bootstrap) {
   const byId = new Map(current.materials.map(item => [item.id, item]));
   for (const id of current.recentlyUsedMaterialIds ?? []) {
     const item = byId.get(id);
-    if (!item?.active || (item.trackingMode === 'quantity' && item.availableQuantity < 1)) continue;
+    if (!item?.active || (item.trackingMode === 'quantity' && item.availableQuantity <= 0 && !current.warehouseSelection)) continue;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'button';
@@ -2897,67 +2875,8 @@ function renderRecentChoices(current: Bootstrap) {
 $('[data-recent-choices]')?.addEventListener('click', event => {
   const id = (event.target as Element).closest<HTMLButtonElement>('[data-recent-item]')?.dataset.recentItem;
   const item = state?.materials.find(m => m.id === id);
-  if (!item?.active || state?.user.role === 'viewer' || pendingRegistration()) return;
-  if (item.trackingMode !== 'quantity') return void openInventoryDetail(item.id);
-  if (item.availableQuantity >= 1) openQuickRegistration(item, 'out');
+  if (item) registration.open({ item, type: 'out' });
 });
-
-function openQuickRegistration(item: Material, type: 'in' | 'out') {
-  if (!canRegisterQuantity(item) || pendingRegistration()) return;
-  openTransactionForMaterial(item, type);
-  // Only marks a disposable prefill. All entry points share the same controls.
-  transactionModal?.classList.add('prefilled');
-  if (!mobileDrawerMedia.matches) requestAnimationFrame(() => {
-    if (transactionModal?.matches('.open.prefilled')) entryQuantity.select();
-  });
-}
-
-function steppedAmount(button: HTMLButtonElement, item?: Material) {
-  const value = entryQuantity.value ? entryQuantity.valueAsNumber : 0;
-  if (entryQuantity.disabled || entryQuantity.validity.badInput || value < 0) return null;
-  const next = addQuantity(value, Number(button.dataset.amountStep));
-  if (next === null || next <= 0) return null;
-  if (button.dataset.amountStep === '1' && currentTransactionType() === 'out' && item) {
-    const available = registrationStock(item, false);
-    if (available === undefined || next > available) return null;
-  }
-  return next;
-}
-
-function updateQuantityPreview(item?: Material) {
-  for (const button of $$<HTMLButtonElement>('[data-amount-step]')) {
-    button.disabled = steppedAmount(button, item) === null;
-  }
-  const tools = $('[data-out-tools]')!;
-  const inbound = currentTransactionType() === 'in';
-  const stock = item && registrationStock(item, inbound);
-  tools.hidden = !item || item.trackingMode !== 'quantity' || stock === undefined;
-  if (tools.hidden || !item || stock === undefined) return;
-  const amount = entryQuantity.valueAsNumber;
-  const balance = $('[data-out-balance]', tools)!;
-  const left = amount > 0 ? addQuantity(stock, inbound ? amount : -amount) : null;
-  const action = inbound ? '确认入库' : '确认领用';
-  const label = action + ' ' + formatNumber(amount) + ' ' + item.unit;
-  $('[data-transaction-submit-label]')!.textContent = pendingStockRequest?.uncertain
-    ? '保存记录' : left !== null && left >= 0 && label.length <= 16 ? label : action;
-  const scope = state?.pairedTerminal ? '按本机记录，' : state?.warehouseSelection ? '所选仓库' : '';
-  balance.classList.toggle('insufficient', left !== null && left < 0);
-  balance.textContent = left === null ? (amount > 0 ? '请核对数量精度' : `单位：${item.unit}`)
-    : inbound ? `${scope}入库后共 ${formatNumber(left)} ${item.unit}`
-    : left < 0 ? `${scope}库存不足，最多可领 ${formatNumber(stock)} ${item.unit}`
-      : `${scope}领用后还剩 ${formatNumber(left)} ${item.unit}`;
-}
-$('#registration-warehouse')?.addEventListener('change', () => suggestRegistrationAmount(materialFromInput()));
-$('#material-quantity')?.addEventListener('input', () => {
-  delete entryQuantity.dataset.suggested;
-  updateQuantityPreview(materialFromInput());
-});
-$$<HTMLButtonElement>('[data-amount-step]').forEach(button => button.addEventListener('click', () => {
-  const next = steppedAmount(button, materialFromInput());
-  if (next === null) return;
-  entryQuantity.value = String(next);
-  entryQuantity.dispatchEvent(new Event('input', { bubbles: true }));
-}));
 
 let dismissedLedgerOwner = '';
 let firstInboundOwner = '';
@@ -3214,6 +3133,11 @@ function renderDirectory() {
   const cardAccess = paired && state.warehouseCredentials && state.localMaintenance;
   const title = isAdminDirectory || labAdmin(state) ? '成员管理' : '成员目录';
   $('[data-members-nav-label]')!.textContent = title;
+  directoryPending = !$('[data-view="members"].active');
+  if (directoryPending) {
+    body.replaceChildren();
+    return;
+  }
   $('[data-members-page-title]')!.textContent = title;
   $('[data-add-member]')?.classList.toggle('is-hidden', !isAdminDirectory);
   const refresh = $<HTMLButtonElement>('[data-refresh-members]')!;
@@ -3249,15 +3173,17 @@ function renderDirectory() {
     count.textContent = isAdminDirectory && mobileDrawerMedia.matches ? `${activeCount} / ${members.length} 位` : summary;
     count.title = summary;
   }
+  const groups = new Map(data.groups.map(group => [group.id, group.name]));
+  const cardMembers = cardAccess ? new Set(state.members.filter(local => local.active).map(local => local.id)) : null;
   body.innerHTML = members.length ? members.map((member) => {
     const roleClass = member.isOwner ? 'owner' : member.role === 'admin' ? 'admin' : member.role === 'inventory' ? 'inventory' : 'member';
-    const groupName = data.groups.find((group) => group.id === member.groupId)?.name ?? '默认组';
+    const groupName = groups.get(member.groupId) ?? '默认组';
     const memberTags = data.tags.filter((tag) => member.tagIds.includes(tag.id));
     const account = 'username' in member ? member : null;
     const canManage = account ? memberOwner(state!) || member.role !== 'admin' : false;
     const status = account && !account.active ? '<span class="status-chip low">停用</span>' : '';
     const edit = account && isAdminDirectory ? `<button class="icon-button member-action-button" type="button" data-member-action="${escapeHtml(member.id)}" aria-label="管理成员 ${escapeHtml(member.name)}" title="${canManage ? '管理成员' : '系统管理员不能管理系统所有者或其他系统管理员'}" ${canManage ? '' : 'disabled'}>${memberActionIcon}</button>` : '';
-    const action = cardAccess && state!.members.some(local => local.active && local.id === member.id && local.id !== state!.user.id)
+    const action = cardMembers?.has(member.id) && member.id !== state!.user.id
       ? `<a class="button text" href="/warehouse/?setup=1&amp;member=${encodeURIComponent(member.id)}" aria-label="管理${escapeHtml(member.name)}的卡片">卡片</a>`
       : edit;
     const adminMeta = account ? `<div class="directory-person-admin-meta"><span>账号 ${escapeHtml(account.username)}</span><span>最近登录 ${escapeHtml(formatTime(account.lastLoginAt))}</span></div>` : '';
@@ -3598,6 +3524,13 @@ function renderApp() {
   renderTransactions();
   renderDirectory();
   renderDashboard();
+  auditActorsPending = true;
+  if ($('[data-view="audit"].active')) renderAuditActors();
+}
+
+function renderAuditActors() {
+  if (!state) return;
+  auditActorsPending = false;
   const actorSelect = $<HTMLSelectElement>('[data-audit-actor]');
   if (actorSelect && canManageMembers(state.user)) {
     const selected = actorSelect.value;
@@ -3664,6 +3597,16 @@ function showLogin(message = '', { notice = '', username = '' } = {}) {
   inventoryDetailTargetId = '';
   inventoryDetailData = null;
   state = null;
+  warehouseLoad++;
+  warehouseRows = null;
+  inventoryPending = directoryPending = auditActorsPending = false;
+  $('[data-inventory-body]')?.replaceChildren();
+  $('[data-directory-body]')?.replaceChildren();
+  const actor = $<HTMLSelectElement>('[data-audit-actor]');
+  if (actor) {
+    actor.replaceChildren(new Option('全部操作者', 'all'));
+    refreshM3Select(actor);
+  }
   stockAlerts.clear();
   recordPager.reset({ scope: 'all' });
   syncRecordScopeButtons();
@@ -3771,11 +3714,8 @@ async function loadBootstrap() {
   document.body.classList.add('auth-ready');
   finishWorkspaceLoading();
   const url = new URL(window.location.href);
-  if (url.searchParams.get('view') === 'members') {
-    url.searchParams.delete('view');
-    window.history.replaceState(null, '', url);
-    switchView('members');
-  } else if ($('[data-view="members"].active')) void refreshMemberAdmin();
+  if ($('[data-view="members"].active')) void refreshMemberAdmin();
+  else if (url.searchParams.get('view') === 'members') switchView('members');
   consumeInventoryLink();
   if ($<HTMLElement>('[data-view="transactions"]')?.classList.contains('active')) void loadRecordPage();
   if ($<HTMLElement>('[data-view="audit"]')?.classList.contains('active')) void loadAuditPage();
@@ -4294,11 +4234,7 @@ function setTransactionType(type: 'in' | 'out', first = false) {
     (first ? firstTools : $('[data-registration-scope]')!).after(extra);
     expandFirstFields(first && Boolean(entryName.value || entryQuantity.value || pendingStockRequest));
   }
-  $$<HTMLButtonElement>('[data-transaction-type]').forEach((item) => {
-    const active = item.dataset.transactionType === type;
-    item.classList.toggle('active', active);
-    item.setAttribute('aria-pressed', String(active));
-  });
+  setSwitchValue('data-transaction-type', type);
   const title = $('#transaction-title');
   const subtitle = $('[data-transaction-subtitle]');
   const person = $('[data-person-label]');
@@ -4320,12 +4256,9 @@ $('[data-fast-more]')?.addEventListener('click', function (event) {
   this.setAttribute('aria-expanded', String(expanded));
 });
 $$<HTMLButtonElement>('[data-open-modal], [data-first-inbound]').forEach((button) => button.addEventListener('click', () => {
-  if (pendingRegistration()) return;
   const first = button.hasAttribute('data-first-inbound') && Boolean(state?.user.isOwner && canEditCatalog(state)
     && state.firstLedger !== 'connected' && !state.materials.length && state.transactionTotal === 0);
-  setTransactionType(button.dataset.openModal === 'out' ? 'out' : 'in', first);
-  suggestTransactionTime();
-  openModal(transactionModal);
+  registration.open({ type: button.dataset.openModal === 'out' ? 'out' : 'in', first });
 }));
 $$<HTMLButtonElement>('[data-transaction-type]').forEach((button) => button.addEventListener('click', () => setTransactionType(button.dataset.transactionType === 'out' ? 'out' : 'in')));
 
@@ -4557,7 +4490,7 @@ $$<HTMLButtonElement>('[data-info-register]').forEach(button => button.addEventL
   const item = state?.materials.find(m => m.id === materialInfoTargetId);
   if (!item || !canRegisterQuantity(item)) return;
   closeModals();
-  openQuickRegistration(item, button.dataset.infoRegister === 'out' ? 'out' : 'in');
+  registration.open({ item, type: button.dataset.infoRegister === 'out' ? 'out' : 'in' });
 }));
 $('[data-count-one]')?.addEventListener('click', () => {
   const material = state?.materials.find(item => item.id === materialInfoTargetId);
@@ -4924,10 +4857,8 @@ $<HTMLElement>('[data-records-body]')?.addEventListener('click', (event) => {
   const repeat = target.closest<HTMLButtonElement>('[data-repeat-material]');
   if (repeat) {
     const item = state?.materials.find(candidate => candidate.id === repeat.dataset.repeatMaterial);
-    if (recordPager.scope !== 'mine' || !item?.active || state?.user.role === 'viewer' || pendingRegistration()) return;
-    if (item.trackingMode !== 'quantity') return void openInventoryDetail(item.id);
-    if (item.availableQuantity <= 0 && !state?.warehouseSelection) return void openMaterialInfo(item.id);
-    return openQuickRegistration(item, 'out');
+    if (recordPager.scope === 'mine' && item) registration.open({ item, type: 'out' });
+    return;
   }
   const correctionButton = target.closest<HTMLButtonElement>('[data-correct-transaction]');
   if (correctionButton?.dataset.correctTransaction) {
@@ -6779,7 +6710,7 @@ function openSearchLabel(value: string) {
     const item = materialForLabel(state.materials, target.id);
     if (!item) toast('当前实验室没有这张标签对应的耗材，请核对标签。');
     else if (!item.active) toast(`“${item.name}”已归档，请联系管理员恢复。`);
-    else openTransactionForMaterial(item, item.availableQuantity > 0 ? 'out' : 'in');
+    else registration.open({ item, type: item.availableQuantity > 0 ? 'out' : 'in' });
   }
   return true;
 }
@@ -6806,12 +6737,12 @@ const workspaceSearch = setupWorkspaceSearch({
   }), { signal })).total,
   showStock(query, active) {
     resetWarehouseStock();
-    switchView('inventory');
     const filter = $<HTMLSelectElement>('[data-filter-select="stock"]')!;
     filter.value = active ? 'active' : 'archived';
     refreshM3Select(filter);
     $<HTMLInputElement>('[data-filter="inventory"]')!.value = query;
     applyInventoryFilters();
+    switchView('inventory');
   },
   showDevices: q => switchView('equipment', q),
   async showUnit(query, unit, count) {
@@ -6853,7 +6784,6 @@ $<HTMLButtonElement>('[data-open-notifications]')?.addEventListener('click', () 
 const showAlertInventory = (status: string) => {
   resetWarehouseStock();
   closeModals();
-  switchView('inventory');
   const search = $<HTMLInputElement>('[data-filter="inventory"]');
   if (search) search.value = '';
   const filter = $<HTMLSelectElement>('[data-filter-select="stock"]');
@@ -6862,6 +6792,7 @@ const showAlertInventory = (status: string) => {
     refreshM3Select(filter);
   }
   applyInventoryFilters();
+  switchView('inventory');
 };
 $<HTMLButtonElement>('[data-notifications-inventory]')?.addEventListener('click', () => showAlertInventory(stockAlerts.inventoryFilter()));
 $<HTMLButtonElement>('[data-show-low-stock]')?.addEventListener('click', () => showAlertInventory('low'));

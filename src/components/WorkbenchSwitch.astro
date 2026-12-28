@@ -1,0 +1,15 @@
+---
+interface Props {
+  label: string;
+  class?: string;
+  first: Record<string, string>;
+  second: Record<string, string>;
+  selected?: 'first' | 'second';
+  'data-transfer-tabs'?: boolean;
+}
+const { label, class: extra, first, second, selected = 'first', ...attrs } = Astro.props;
+---
+<div class:list={['segmented', 'workbench-switch', extra]} role="group" aria-label={label} {...attrs}>
+  <button class="segment" type="button" aria-pressed={selected === 'first' ? 'true' : 'false'} {...first}><slot name="first" /></button>
+  <button class="segment" type="button" aria-pressed={selected === 'second' ? 'true' : 'false'} {...second}><slot name="second" /></button>
+</div>

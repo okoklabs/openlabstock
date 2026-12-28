@@ -1,14 +1,12 @@
 ---
 import { ArrowDownToLine, ArrowUpFromLine } from 'lucide-react';
+import WorkbenchSwitch from './WorkbenchSwitch.astro';
 interface Props { scanner?: boolean }
 const { scanner = false } = Astro.props;
 const field = scanner ? 'data-scan-transaction-type' : 'data-transaction-type';
 ---
-<div class="segmented" role="group" aria-label={scanner ? '扫码登记类型' : '登记类型'}>
-  <button class="segment" type="button" {...{ [field]: 'in' }} aria-pressed="false">
-    <ArrowDownToLine size={14} aria-hidden="true" /> 入库
-  </button>
-  <button class="segment active" type="button" {...{ [field]: 'out' }} aria-pressed="true">
-    <ArrowUpFromLine size={14} aria-hidden="true" /> 领用 / 使用
-  </button>
-</div>
+<WorkbenchSwitch label={scanner ? '扫码登记类型' : '登记类型'} selected="second"
+  first={{ [field]: 'in' }} second={{ [field]: 'out' }}>
+  <Fragment slot="first"><ArrowDownToLine size={15} aria-hidden="true" />入库</Fragment>
+  <Fragment slot="second"><ArrowUpFromLine size={15} aria-hidden="true" />领用 / 使用</Fragment>
+</WorkbenchSwitch>
