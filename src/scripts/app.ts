@@ -4246,13 +4246,9 @@ function updateFirstPreview() {
   const name = entryName.value.trim();
   const unit = entryUnit.value.trim();
   const quantity = entryQuantity.valueAsNumber;
-  for (const choice of $$<HTMLButtonElement>('[data-pick-unit]', firstTools)) {
-    choice.setAttribute('aria-pressed', String(choice.dataset.pickUnit === unit));
-    choice.disabled = entryUnit.readOnly;
-  }
   firstPreview.textContent = name && quantity > 0 && unit
     ? `将入库　${name} · ${formatNumber(quantity)} ${unit}`
-    : '例如，丁腈手套 10 盒。请按实际库存填写。';
+    : '单位可自定义，如盒、卷、袋。';
 }
 
 function expandFirstFields(expanded: boolean) {
@@ -4260,14 +4256,6 @@ function expandFirstFields(expanded: boolean) {
   transactionModal?.classList.toggle('first-compact', !firstTools.hidden && !expanded);
 }
 firstMore.addEventListener('click', () => expandFirstFields(firstMore.getAttribute('aria-expanded') !== 'true'));
-for (const button of $$<HTMLButtonElement>('[data-pick-unit]', firstTools)) {
-  button.addEventListener('click', () => {
-    if (entryUnit.readOnly || firstTools.hidden) return;
-    entryUnit.value = button.dataset.pickUnit!;
-    entryUnit.dispatchEvent(new Event('input', { bubbles: true }));
-    closeM3Menus();
-  });
-}
 
 function setTransactionType(type: 'in' | 'out', first = false) {
   transactionModal?.classList.remove('prefilled');
@@ -4287,7 +4275,7 @@ function setTransactionType(type: 'in' | 'out', first = false) {
     entryLabel.textContent = first ? '耗材名称' : normalNameLabel;
     entryName.placeholder = first ? '例如，丁腈手套' : normalNamePlaceholder;
     entryQuantity.placeholder = first ? '例如，10' : '0';
-    entryUnit.placeholder = first ? '选择或输入单位' : '';
+    entryUnit.placeholder = first ? '可自填' : '';
     const extra = $('[data-new-material-fields]')!;
     (first ? firstTools : $('[data-registration-scope]')!).after(extra);
     expandFirstFields(first && Boolean(entryName.value || entryQuantity.value || pendingStockRequest));
@@ -4385,7 +4373,7 @@ onFormSubmit(transactionForm, async (form) => {
     const material = materialFromInput();
     const materialName = $<HTMLInputElement>('#material-name')?.value.trim() ?? '';
     if (!firstTools.hidden && (!materialName || !entryUnit.value.trim())) {
-      registrationFeedback(!materialName ? '请填写耗材名称' : '请填写单位，或选择一个常用单位');
+      registrationFeedback(!materialName ? '请填写耗材名称' : '请填写单位，如盒、卷、袋');
       (!materialName ? entryName : entryUnit).focus();
       return;
     }

@@ -27,10 +27,6 @@ import RegistrationDirection from './RegistrationDirection.astro';
         <output data-out-balance for="material-quantity"></output>
       </div>
       <div data-first-tools hidden>
-        <div class="first-choices" role="group" aria-label="常用单位">
-          <span>常用单位</span>
-          {['盒','瓶','支','件'].map(unit => <button class="button" type="button" data-pick-unit={unit} aria-pressed="false">{unit}</button>)}
-        </div>
         <button type="button" class="text-button" data-first-more aria-expanded="false"><ChevronRight size={16} />分类、规格、来源等（选填）</button>
       </div>
     <MaterialFields prefix="entry" />
