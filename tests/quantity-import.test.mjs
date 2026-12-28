@@ -15,7 +15,7 @@ test('数量导入先规划完整批次并生成差额流水', () => {
   const result = planQuantityImport({
     rows: [
       { name: '测试滤膜', category: '过滤耗材', quantity: 8, safetyStock: 2, unit: '盒', spec: '新规格' },
-      { name: '新耗材', category: '', quantity: 0, safetyStock: '', unit: '', spec: '' },
+      { name: '新耗材', category: '', quantity: 0, safetyStock: '', unit: '件', spec: '' },
     ],
     materials: [existing], user, group, occurredAt: '2026-08-12T00:00:00.000Z',
     createId: () => `new-${++sequence}`,
@@ -33,7 +33,7 @@ test('数量导入先规划完整批次并生成差额流水', () => {
 test('数量导入任一行冲突时不产生部分计划', () => {
   const result = planQuantityImport({
     rows: [
-      { name: '可新增耗材', quantity: 2 },
+      { name: '可新增耗材', quantity: 2, unit: '盒' },
       { name: '测试 滤膜', quantity: 3 },
     ],
     materials: [existing], user, group,

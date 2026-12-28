@@ -7,7 +7,15 @@ function failure(reason, error) {
 }
 
 const blank = value => value == null || (typeof value === 'string' && !value.trim());
-const numeric = value => !blank(value) && (typeof value === 'number' || typeof value === 'string') ? Number(value) : NaN;
+function numeric(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return NaN;
+  const text = value.trim().normalize('NFKC');
+  // Reject hexadecimal, units mixed into counts and ambiguous decimal commas.
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return NaN;
+  const number = Number(text);
+  return number === 0 && /[1-9]/.test(text.split(/[eE]/)[0]) ? NaN : number;
+}
 
 // Run the same checks before confirmation and inside the storage transaction.
 // A missing expected snapshot keeps the existing programmatic API compatible.
@@ -40,6 +48,7 @@ export function reviewQuantityImport(rows, materials) {
     else if (delta === null) issue(`耗材“${name}”的库存差额无法精确记录，请检查数量和小数位数`);
     if (category.length > 80) issue('分类不能超过 80 个字符');
     if (!Number.isFinite(safetyStock) || safetyStock < 0) issue('安全库存必须是大于或等于 0 的数字');
+    if (!existing && !duplicate && !unit) issue('新耗材请填写单位，例如盒、瓶或件');
     if (unit.length > 20) issue('单位不能超过 20 个字符');
     if (spec.length > 120) issue('规格、型号不能超过 120 个字符');
     if (duplicate) issue(`耗材“${name}”可能与已有耗材“${duplicate.name}”重复，请统一名称后再导入`, 'conflict');
@@ -55,7 +64,7 @@ export function reviewQuantityImport(rows, materials) {
       issue(`“${name}”在预览后有变化，未导入任何行。请重新核对库存`, 'conflict');
     }
     entries.push({ number, existing, delta, name, quantity, safetyStock,
-      category: category || existing?.category || '未分类', unit: unit || existing?.unit || '件', spec: spec || existing?.spec || '' });
+      category: category || existing?.category || '未分类', unit: unit || existing?.unit, spec: spec || existing?.spec || '' });
   }
   const first = errors[0];
   if (first) {

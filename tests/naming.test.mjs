@@ -3,9 +3,29 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { downloadPages, updateDownloads, verifyDownloads } from '../scripts/download-links.mjs';
 import { checkRepositoryNaming, validateApplicationVersion, validateOutputNamespaces, validatePwaNaming } from '../scripts/check-naming.mjs';
 
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+test('preview downloads advance together across the landing page and both languages', () => {
+  const version = '2030.1.2-r11';
+  const pages = new Map(downloadPages.map((file) => [
+    file, updateDownloads(readFileSync(path.join(rootDir, file), 'utf8'), version),
+  ]));
+  verifyDownloads(rootDir, version, (file) => pages.get(file));
+  for (const [file, source] of pages) {
+    assert.equal(updateDownloads(source, version), source);
+    for (const changed of [
+      source.replace('20300102-r11.exe', '20300102-r10.exe'),
+      source.replaceAll('20300102-r11.exe', '20300102-r11.zip'),
+      source.replace('/tag/20300102-r11', '/tag/20300102-r1'),
+    ]) {
+      assert.throws(() => verifyDownloads(rootDir, version, (name) => name === file ? changed : pages.get(name)), /download links/);
+    }
+  }
+  assert.equal(updateDownloads('Previous 20261009-r1', version), 'Previous 20261009-r1');
+});
 
 test('application version uses the canonical calendar release identity', () => {
   const releaseDay = new Date(2026, 8, 19, 12, 0, 0);

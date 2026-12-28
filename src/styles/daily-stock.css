@@ -31,7 +31,15 @@
 }
 [data-out-tools] { grid-column: 1 / -1; justify-content: space-between; }
 .daily-reasons .button { padding: 0 12px; min-width: 40px; }
-.quantity-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; min-width: 0; }
+.quantity-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; min-width: 0; border-radius: 4px; }
+.quantity-stepper:focus-within { outline: 2px solid var(--primary); outline-offset: -1px; }
+.quantity-stepper #material-quantity:focus {
+  outline: none; box-shadow: none; border-color: #7a8981;
+  background: color-mix(in srgb, var(--primary) 5%, var(--surface));
+}
+.quantity-stepper button[data-amount-step]:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: -5px; background: var(--primary-soft);
+}
 .quantity-stepper button {
   display: grid; place-items: center; min-height: 44px; padding: 0; border: 1px solid #7a8981;
   color: var(--primary-deep); background: var(--surface-tint); touch-action: manipulation;

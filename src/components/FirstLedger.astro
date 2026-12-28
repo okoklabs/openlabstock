@@ -8,7 +8,11 @@ import { ArrowDownToLine, ChevronRight, FileSpreadsheet, Package, Printer, Refre
     <button type="button" class="quick-action" data-first-inbound>
       <span class="quick-action-icon"><ArrowDownToLine size={19} /></span>
       <span data-first-local><strong>在本机登记第一笔入库</strong>只填名称、数量和单位，例如丁腈手套 10 盒。</span>
-      <span data-first-shared hidden><strong>登记第一笔入库</strong>填写名称、规格和现有数量，保存后即可打印标签。</span><ChevronRight size={18} />
+      <span data-first-shared hidden><strong>登记第一笔入库</strong>只填名称、数量和单位，例如丁腈手套 10 盒。</span><ChevronRight size={18} />
+    </button>
+    <button type="button" class="quick-action" data-first-import>
+      <span class="quick-action-icon"><FileSpreadsheet size={18} /></span>
+      <span><strong>从 Excel 导入库存</strong>下载模板，填写名称、当前库存和单位，预览后再保存。</span><ChevronRight size={18} />
     </button>
     <button type="button" class="quick-action" data-first-pair>
       <span class="quick-action-icon"><RefreshCw size={18} /></span>
@@ -20,7 +24,6 @@ import { ArrowDownToLine, ChevronRight, FileSpreadsheet, Package, Printer, Refre
     </button>
   </div>
   <div class="ledger-footer">
-    <button type="button" class="text-button" data-first-import><FileSpreadsheet size={16} />从 Excel 导入库存</button>
     <button type="button" class="text-button" data-first-skip>先看库存总览</button>
   </div>
 </div>
@@ -50,15 +53,15 @@ import { ArrowDownToLine, ChevronRight, FileSpreadsheet, Package, Printer, Refre
   .quick-action-icon { flex: none; }
   .ledger-options .quick-action > span:not(.quick-action-icon) { font-size: 14px; line-height: 1.5; }
   .ledger-options strong { color: var(--ink); font-size: 16px; margin-bottom: 3px; }
-  .local-ledger .ledger-options { border: 0; background: transparent; }
-  .local-ledger .quick-action { border: 0; padding: 14px; border-radius: var(--radius); }
-  .local-ledger .quick-action:hover { background: var(--surface-tint); }
-  .local-ledger [data-first-inbound] { margin-bottom: 12px; padding-block: 20px; background: var(--primary); }
-  .local-ledger [data-first-inbound]:hover { background: var(--primary-deep); }
-  .local-ledger [data-first-inbound] [data-first-local],
-  .local-ledger [data-first-inbound] strong, .local-ledger [data-first-inbound] > :global(svg) { color: white; }
-  .local-ledger [data-first-inbound] strong { font-size: 18px; }
-  .local-ledger .ledger-footer { padding-top: 8px; border-top: 1px solid var(--line); }
+  .new-ledger .ledger-options { border: 0; background: transparent; }
+  .new-ledger .quick-action { border: 0; padding: 14px; border-radius: var(--radius); }
+  .new-ledger .quick-action:hover { background: var(--surface-tint); }
+  .new-ledger [data-first-inbound] { margin-bottom: 12px; padding-block: 20px; background: var(--primary); }
+  .new-ledger [data-first-inbound]:hover { background: var(--primary-deep); }
+  .new-ledger [data-first-inbound] :is([data-first-local], [data-first-shared]),
+  .new-ledger [data-first-inbound] strong, .new-ledger [data-first-inbound] > :global(svg) { color: white; }
+  .new-ledger [data-first-inbound] strong { font-size: 18px; }
+  .new-ledger .ledger-footer { padding-top: 8px; border-top: 1px solid var(--line); }
   .ledger-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
   [data-first-skip] { color: var(--muted); margin-left: auto; }
 </style>

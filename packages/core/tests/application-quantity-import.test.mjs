@@ -38,17 +38,32 @@ test('blank counts never clear existing inventory, optional blanks preserve data
 });
 
 test('preview reports worksheet row numbers together and stale snapshots reject the entire import', async () => {
-  const review = reviewQuantityImport([{ name: 'A', quantity: '', sheetRow: 4 }, { name: 'a', quantity: 2, sheetRow: 8 }], []);
+  const review = reviewQuantityImport([{ name: 'A', unit: 'box', quantity: '', sheetRow: 4 }, { name: 'a', unit: 'box', quantity: 2, sheetRow: 8 }], []);
   assert.deepEqual(review.errors.map(issue => issue.number), [4, 8]);
   for (const expected of [null, { ...material, quantity: 6 }, { ...material, updatedAt: 'old' }, { ...material, id: 'old' }]) {
     const repository = createRepository();
-    const result = await executeQuantityImport({ rows: [{ name: 'new', quantity: 1 }, { name: 'Filter', quantity: 7, expected }], repository, user });
+    const result = await executeQuantityImport({ rows: [{ name: 'new', unit: 'box', quantity: 1 }, { name: 'Filter', quantity: 7, expected }], repository, user });
     assert.equal(result.reason, 'conflict');
     assert.equal(repository.writes.length, 0);
   }
-  const batch = Array.from({ length: 500 }, (_, i) => ({ name: 'item' + i, quantity: i }));
+  const batch = Array.from({ length: 500 }, (_, i) => ({ name: 'item' + i, quantity: i, unit: 'box' }));
   assert.equal(reviewQuantityImport(batch, []).entries.length, 500);
   assert.equal(reviewQuantityImport([...batch, material], []).ok, false);
+});
+
+test('new rows require units, while recounts inherit the unit and reject ambiguous counts', async () => {
+  const repository = createRepository();
+  const rows = [{ name: 'Filter', quantity: '２.５' }, { name: 'New', quantity: 0, unit: ' ', sheetRow: 9 }];
+  const result = await executeQuantityImport({ rows, repository, user });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /第 9 行.*单位/);
+  assert.equal(repository.writes.length, 0);
+  const first = reviewQuantityImport([rows[0]], [material]).entries[0];
+  assert.equal(first.quantity, 2.5);
+  assert.equal(first.unit, 'box');
+  for (const quantity of ['0x10', '2 boxes', '1,5', '1e-900', -1, new Date(), true]) {
+    assert.equal(reviewQuantityImport([{ name: 'Filter', quantity }], [material]).ok, false);
+  }
 });
 
 test('quantity import commits one complete command after the plan is valid', async () => {
@@ -73,7 +88,7 @@ test('quantity import commits one complete command after the plan is valid', asy
 test('quantity import does not write when any row conflicts', async () => {
   const repository = createRepository();
   const result = await executeQuantityImport({
-    rows: [{ name: 'New material', quantity: 2 }, { name: 'Filter', quantity: 3, unit: 'roll' }],
+    rows: [{ name: 'New material', quantity: 2, unit: 'box' }, { name: 'Filter', quantity: 3, unit: 'roll' }],
     repository,
     user,
   });

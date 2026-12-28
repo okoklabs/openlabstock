@@ -2638,17 +2638,24 @@ test('完整的耗材、权限和成员管理流程', async () => {
 
   const duplicateImport = await request('/api/import', {
     method: 'POST', session: admin,
-    body: { rows: [{ name: '重复耗材', quantity: 1 }, { name: '重复耗材', quantity: 2 }] },
+    body: { rows: [{ name: '重复耗材', quantity: 1, unit: '个' }, { name: '重复耗材', quantity: 2, unit: '个' }] },
   });
   assert.equal(duplicateImport.response.status, 400);
   assert.match(duplicateImport.payload.error, /重复耗材/);
 
   const atomicImport = await request('/api/import', {
     method: 'POST', session: admin,
-    body: { rows: [{ name: '不应部分写入的耗材', quantity: 1 }, { name: '测试 滤膜', quantity: 2 }] },
+    body: { rows: [{ name: '不应部分写入的耗材', unit: '个', quantity: 1 }, { name: '测试 滤膜', quantity: 2 }] },
   });
   assert.equal(atomicImport.response.status, 409);
   assert.equal((await request('/api/bootstrap', { session: admin })).payload.materials.some((material) => material.name === '不应部分写入的耗材'), false);
+
+  const missingUnit = await request('/api/import', {
+    method: 'POST', session: admin,
+    body: { rows: [{ name: '新建无单位', quantity: 1 }] },
+  });
+  assert.equal(missingUnit.response.status, 400);
+  assert.match(missingUnit.payload.error, /新耗材请填写单位/);
 
   const unsafeUnitImport = await request('/api/import', {
     method: 'POST', session: admin,

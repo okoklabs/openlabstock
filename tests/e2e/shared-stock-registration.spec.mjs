@@ -633,7 +633,24 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
   for (const [width, height] of [[390,844], [360,640], [320,568]]) {
     await page.setViewportSize({ width, height });
     await expect(save).toBeInViewport({ ratio: 0.99 });
+    const group = dialog.locator('.quantity-stepper');
+    // The entrance animation temporarily changes the offset parent.
+    await dialog.locator('.modal').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    const layout = () => group.boundingBox();
+    const before = await layout();
+    await quantity.focus();
+    await expect(group).toHaveCSS('outline-style', 'solid');
+    await expect(group).toHaveCSS('outline-width', '2px');
+    await expect(quantity).toHaveCSS('outline-style', 'none');
+    await expect(quantity).toHaveCSS('box-shadow', 'none');
+    expect(await layout()).toEqual(before);
     await page.screenshot({ path: testInfo.outputPath('quick-' + width + '.png'), animations: 'disabled' });
+    await quantity.press('Tab');
+    const increment = group.locator('[data-amount-step="1"]');
+    await expect(increment).toBeFocused();
+    await expect(increment).toHaveCSS('outline-offset', '-5px');
+    await increment.press('Shift+Tab');
+    await expect(quantity).toBeFocused();
     const qty = await quantity.boundingBox();
     const unitBox = await unit.boundingBox();
     expect(qty.y).toBeCloseTo(unitBox.y, 0);
@@ -667,10 +684,20 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
   await expect(quantity).toHaveValue('1');
   await expect(save).toBeInViewport({ ratio: 0.99 });
   await expect(page.locator('#material-note')).toBeHidden();
+  await expect(save).toHaveText('确认领用 1 盒');
+  await page.locator('[data-amount-step="1"]').click();
+  await expect(save).toHaveText('确认领用 2 盒');
+  await quantity.fill('0.5');
+  await expect(save).toHaveText('确认领用 0.5 盒');
   await page.screenshot({ path: testInfo.outputPath('regular.png'), animations: 'disabled' });
   await page.locator('[data-fast-more]').click();
   await expect(page.locator('#material-note')).toBeVisible();
   await expect(save).toBeInViewport({ ratio: 0.99 });
+  await page.locator('#material-note').fill('试用');
+  await dialog.locator('[data-transaction-type="in"]').click();
+  await expect(page.locator('#material-note')).toBeVisible();
+  await expect(page.locator('#material-note')).toHaveValue('试用');
+  await expect(save).toHaveText('确认入库 0.5 盒');
   expect(writes).toHaveLength(0);
 });
 
@@ -814,12 +841,20 @@ test('空白自托管服务器可直接入库或导入，无需连接另一台�
   expect(writes).toHaveLength(0);
 });
 
-test('空白团队仅向负责人显示首次入库，不显示本地恢复、导入和配对', async ({ page }) => {
+test('空白团队负责人可导入或只填三项入库，不显示本地恢复和配对', async ({ page }) => {
   const writes = await serveWorkspace(page, { role: 'admin', owner: true });
   const guide = page.locator('[data-first-ledger]');
   await expect(guide).toBeVisible();
-  await expect(guide.locator('[data-first-pair], [data-first-import], [data-first-restore]').filter({ visible: true })).toHaveCount(0);
+  await expect(guide.locator('[data-first-pair], [data-first-restore]').filter({ visible: true })).toHaveCount(0);
+  await guide.locator('[data-first-import]').click();
+  const importDialog = page.locator('[data-modal=import]');
+  await expect(importDialog).toBeVisible();
+  await importDialog.locator('[data-close-modal]').first().click();
   await guide.getByRole('button', { name: /登记第一笔入库/ }).click();
+  await expect(page.locator('[data-first-tools]')).toBeVisible();
+  await expect(page.locator('#material-date')).toBeHidden();
+  await expect(page.locator('#material-person')).toBeHidden();
+  await expect(page.locator('[data-first-more]')).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByRole('dialog', { name: '登记入库' })).toBeVisible();
   await page.getByRole('button', { name: '取消', exact: true }).filter({ visible: true }).first().click();
   await guide.locator('[data-first-skip]').click();
@@ -845,6 +880,8 @@ test('共享库存为空时库存管理员可建档入库并提交表单发生�
   await dialog.locator('#material-category').fill('常规耗材');
   await dialog.locator('#material-quantity').fill('2');
   await dialog.locator('#material-unit').fill('包');
+  await expect(dialog.locator('#material-date')).toBeHidden();
+  await dialog.locator('[data-fast-more]').click();
   await dialog.locator('#material-date').fill('2026-11-30T09:45');
   await dialog.getByRole('button', { name: '保存记录' }).click();
 
@@ -864,7 +901,7 @@ test('共享库存的普通成员只能选择已有耗材登记入库', { tag: '
   const materialInput = dialog.locator('#material-name');
   const newFields = dialog.locator('[data-new-material-fields]');
   const hint = dialog.locator('[data-material-hint]');
-  const save = dialog.getByRole('button', { name: '保存记录' });
+  const save = dialog.locator('button[type=submit]');
   const toast = page.locator('[data-toast-message]');
 
   await materialInput.fill('无菌');
@@ -886,6 +923,7 @@ test('共享库存的普通成员只能选择已有耗材登记入库', { tag: '
   await expect(newFields).toBeHidden();
   await expect(unit).toHaveValue(existingMaterial.unit);
   await expect(unit).not.toBeEditable();
+  await expect(save).toHaveText('确认入库 1 盒');
   await save.click();
 
   await expect(toast).toHaveText('入库记录已保存');

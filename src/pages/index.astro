@@ -354,6 +354,9 @@ import '../styles/team-workspace.css';
       .member-action-summary strong { display: block; font-size: 14px; }
       .member-action-summary small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
       .member-action-section { display: grid; gap: 11px; padding: 15px 0; border-top: 1px solid var(--line); }
+      .member-action-section :is([data-reset-member-password], [data-owner-transfer-form]) { display: grid; gap: 12px; }
+      .member-status-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+      .member-status-actions .button { width: 100%; }
       .member-action-section:first-of-type { padding-top: 0; border-top: 0; }
       .member-action-section h3 { margin: 0; font-size: 12px; }
       .member-action-section > p { margin: -5px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
@@ -499,8 +502,7 @@ import '../styles/team-workspace.css';
       [data-transaction-form] > .registration-feedback {
         margin: 4px 16px; max-height: 18dvh; overflow-y: auto;
       }
-      [data-transaction-form]:has([data-out-tools][hidden]) [data-fast-more] { display: none; }
-      [data-modal="transaction"]:not(.daily-expanded) [data-transaction-form]:has([data-out-tools]:not([hidden])) [data-fast-optional] { display: none; }
+      [data-modal="transaction"]:not(.first-entry):not(.daily-expanded) [data-fast-optional] { display: none; }
       [data-modal="transaction"] > .modal .form-grid > .field { min-width: 0; align-content: start; align-self: start; }
       [data-modal="transaction"] > .modal input[type="datetime-local"] { height: 48px; }
       .first-entry .segmented, .first-entry [data-open-scanner-from-transaction],
@@ -1960,8 +1962,8 @@ import '../styles/team-workspace.css';
             </div>
           </details>
           <div class="daily-help">
-            <p><strong>必填</strong>　耗材名称、当前库存。填盘点后的总量，清零填 0。</p>
-            <p><strong>选填</strong>　单位、规格/型号、分类、安全库存。已有耗材留空保留原值。</p>
+            <p><strong>新建耗材</strong>　填写耗材名称、当前库存和单位。库存填总量，清零填 0。</p>
+            <p><strong>更新库存</strong>　填写名称和当前库存。单位、规格、分类、安全库存留空会保留原值。</p>
             <p>例如手套按「盒」计，规格可填「M 号，100 只/盒」。按名称匹配，不同规格请写进名称。</p>
           </div>
           <div data-import-result hidden>
