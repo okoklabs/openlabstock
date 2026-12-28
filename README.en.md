@@ -42,7 +42,7 @@ If the confirmation is missing, check **库存活动** before saving again to av
 
 ## Everyday tasks
 
-- **Start with a spreadsheet.** As an administrator, choose **批量导入库存**. Drop a file or use **从 Excel 直接粘贴** to paste a table. Include the columns `name` and `quantity`. Enter the total on hand, including explicit zeros, with one item per row and up to 500 rows. Review the changes before confirming.
+- **Start with a spreadsheet.** As an administrator, choose **批量导入库存**. Drop a file or use **从 Excel 直接粘贴** to paste a table. Include `name`, `quantity` and `unit` for new items. Leave the unit blank to keep an existing item’s unit. Enter the total on hand, including explicit zeros, with one item per row and up to 500 rows. Review the changes before confirming.
 - **Use the Excel template.** The first sheet marks the two required fields. The second sheet shows examples. Blank optional cells preserve the existing unit, specification, category and safety stock.
 - **Find and register an item.** Search by name and specification together. Select the name or ⓘ, then choose **领用** to take stock or **入库** to receive it. You can also scan a label. Phones show the original camera view. Desktop registration stations start with a mirrored preview that you can switch off. Check the quantity and choose **保存记录** to save.
 - **Check out a familiar item.** Select its name under **最近领用**, use + and − or type a quantity, then check the remaining balance. Stock changes when you save.

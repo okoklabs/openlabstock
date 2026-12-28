@@ -424,6 +424,70 @@ test('单机断外网手工出入库、盘点、导出并用下载的备份换�
   }
 });
 
+test('Excel 导出回读，改表后仅登记实际差额，拒绝误识别的列和日期', { tag: '@flow-first-ledger' }, async ({ page }) => {
+  const password = 'inventory-round-trip';
+  const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: password });
+  try {
+    const post = (route, data) => page.request.post(app.url + route, { data, headers: { Origin: app.url } });
+    expect((await post('/api/login', { username: 'warehouse-admin', password })).ok()).toBe(true);
+    expect((await post('/api/import', { rows: [
+      { name: '手套 M', category: '防护', unit: '盒', spec: '100只/盒', quantity: 10, safetyStock: 2 },
+      { name: '样品管', unit: '包', spec: '0012', quantity: 0 },
+    ] })).ok()).toBe(true);
+    await page.goto(app.url);
+    await page.locator('[data-view-target=inventory]:visible').first().click();
+    const original = await readBootstrap(page);
+    await page.locator('[data-inventory-more]').click();
+    const downloading = page.waitForEvent('download');
+    await page.locator('[data-inventory-action="export"]').click();
+    const content = await readFile(await (await downloading).path());
+    const xlsx = await import('xlsx');
+    const book = xlsx.read(content);
+    const sheet = book.Sheets['可导入库存'];
+    const rows = xlsx.utils.sheet_to_json(sheet);
+    expect(rows).toContainEqual(expect.objectContaining({ 耗材名称: '样品管', 规格: '0012', 当前库存: 0, 单位: '包' }));
+    const row = 2 + rows.findIndex(item => item.耗材名称 === '手套 M');
+    expect(row).toBeGreaterThan(1);
+    await page.locator('[data-inventory-more]').click();
+    await page.locator('[data-inventory-action="import"]').click();
+    const dialog = page.locator('[data-modal=import]');
+    const summary = dialog.locator('[data-import-summary]');
+    const confirm = dialog.locator('[data-confirm-import]');
+    const upload = (buffer = xlsx.write(book, { type: 'buffer', bookType: 'xlsx' })) =>
+      dialog.locator('[data-import-file]').setInputFiles({
+        name: '盘点.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer,
+      });
+    // Chinese Excel CSV without a BOM. A full-width count and an alternate unit header.
+    await dialog.locator('[data-import-file]').setInputFiles({
+      name: '中文.csv', mimeType: 'text/csv', buffer: Buffer.from('ceefc1cfc3fbb3c62cb5b1c7b0bfe2b4e62cbcc6c1bfb5a5cebb2cb9e6b8f1202f20d0cdbac50acedebefab9dc2ca3b22cbad02cb4f3bac5', 'hex'),
+    });
+    await expect(dialog.locator('[data-import-review]')).toContainText('无菌管 · 大号');
+    await expect(dialog.locator('[data-import-review]')).toContainText('2 盒');
+    await upload(content);
+    await expect(summary).toContainText('无需导入');
+    await expect(confirm).toBeDisabled();
+    sheet.E1 = { t: 's', v: '未知单位字段' };
+    await upload();
+    await expect(summary).toContainText('无法识别列');
+    sheet.E1 = { t: 's', v: '库存单位' };
+    sheet['C' + row] = { t: 'd', v: new Date(2026, 0, 2), z: 'yyyy-mm-dd' };
+    await upload();
+    await expect(summary).toContainText('被识别为日期');
+    await expect(confirm).toBeDisabled();
+    xlsx.utils.sheet_add_aoa(sheet, [['盘点日期'], [new Date(2026, 0, 2)]], { origin: 'G1', cellDates: true });
+    sheet['C' + row] = { t: 'n', v: 7.5 };
+    delete sheet['E' + row];
+    await upload();
+    await expect(dialog.locator('[data-import-review]')).toContainText('10 盒 → 7.5 盒');
+    await confirm.click();
+    await expect(dialog).toBeHidden();
+    const updated = await readBootstrap(page);
+    expect(updated.transactionTotal).toBe(original.transactionTotal + 1);
+    expect(updated.transactions).toContainEqual(expect.objectContaining({ type: 'out', quantity: 2.5, unit: '盒' }));
+    expect(updated.materials.find(item => item.name === '手套 M')).toMatchObject({ quantity: 7.5, unit: '盒', category: '防护', spec: '100只/盒', safetyStock: 2 });
+  } finally { await app.stop(); }
+});
+
 test('日常库存：预览表格、防止旧库存覆盖、快速领用及按实际数量更正', { tag: ['@flow-first-ledger', '@workbench'] }, async ({ page }, testInfo) => {
   const password = 'daily-stock-test';
   const app = await startApp({ NODE_ENV: 'production', OPENLABSTOCK_PORTABLE: '1', OPENLABSTOCK_WORKSPACE: 'local', INITIAL_ADMIN_PASSWORD: password });
@@ -446,12 +510,19 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     expect(blank.SheetNames).toEqual(['可导入库存', '填写说明']);
     const source = blank.Sheets['可导入库存'];
     expect(xlsx.utils.sheet_to_json(source, { header: 1 })).toEqual([[
-      '耗材名称（必填）', '当前库存（必填）', '单位（选填）', '规格/型号（选填）', '分类（选填）', '安全库存（选填）',
+      '耗材名称（必填）', '当前库存（必填）', '单位（新建必填）', '规格/型号（选填）', '分类（选填）', '安全库存（选填）',
     ]]);
     expect(xlsx.utils.sheet_to_csv(blank.Sheets['填写说明'])).toContain('100 只/盒');
     xlsx.utils.sheet_add_aoa(source, [['测试耗材', 0], [], ['盒装手套', 12, '盒', 'M']], { origin: 'A2' });
     await modal.locator('[data-import-file]').setInputFiles({
       name: '已填.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: xlsx.write(blank, { type: 'buffer', bookType: 'xlsx' }),
+    });
+    await expect(confirm).toBeDisabled();
+    await expect(preview).toContainText('新耗材请填写单位');
+    xlsx.utils.sheet_add_aoa(source, [['件']], { origin: 'C2' });
+    await modal.locator('[data-import-file]').setInputFiles({
+      name: '补充单位.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       buffer: xlsx.write(blank, { type: 'buffer', bookType: 'xlsx' }),
     });
     await expect(confirm).toHaveText('确认导入 2 行');
@@ -461,7 +532,7 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     const book = xlsx.utils.book_new();
     xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([['忽略此页']]), '汇总');
     xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([
-      ['耗材名称', '当前库存', '单位', '规格', '安全库存'], ['丁腈手套', 10, '盒', 'M', 3], [], [], ['样品管', 5, '包'],
+      ['耗材名称', '当前库存', '计量单位', '规格 / 型号', '安全库存'], ['丁腈手套', 10, '盒', 'M', 3], [], [], ['样品管', 5, '包'],
     ]), '可导入库存');
     await modal.locator('[data-import-file]').setInputFiles({
       name: '库存.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -478,7 +549,7 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     const item = (await readBootstrap(page)).materials.find(m => m.name === '丁腈手套');
     await page.locator('.quick-list [data-open-import]').click();
     await modal.locator('[data-import-file]').setInputFiles({
-      name: '盘点.csv', mimeType: 'text/csv', buffer: Buffer.from('名称,数量\n' + Array.from({ length: 500 }, (_, i) => '样品' + i + ',0').join('\n')),
+      name: '盘点.csv', mimeType: 'text/csv', buffer: Buffer.from('名称,数量,单位\n' + Array.from({ length: 500 }, (_, i) => '样品' + i + ',0,件').join('\n')),
     });
     await expect(confirm).toHaveText('确认导入 500 行');
     await page.keyboard.press('Escape');
