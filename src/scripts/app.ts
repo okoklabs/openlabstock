@@ -95,7 +95,9 @@ type TrendPoint = { label: string; in: number; out: number };
 type LabSettings = { appName: string; labName: string; brandIcon: string; loginUsername?: string; pairedTerminal?: boolean; workspaceLabel?: string; alertPreferences: AlertPreferences };
 type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
-type Bootstrap = WorkspaceInfo & { memberBadge?: boolean; pairedTerminal?: boolean; labelOrigin?: string; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type LabDirectory = { groups: Group[]; tags: Tag[]; directory: DirectoryUser[] };
+type MemberAdmin = { groups: Group[]; tags: Tag[]; members: User[]; viewerSupported: boolean; revision: string };
+type Bootstrap = WorkspaceInfo & { labDirectory?: LabDirectory; memberAdmin?: MemberAdmin; memberMessage?: string; memberBadge?: boolean; pairedTerminal?: boolean; labelOrigin?: string; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const exportPrefix = () => (state?.settings.appName.trim() || 'OpenLabStock').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 50);
@@ -125,6 +127,20 @@ const canCreateInventoryMaterial = (user: User | undefined) => !state?.pairedTer
   && (!isTeamWorkspace || Boolean(user && canManageInventory(user)));
 const canEditCatalog = (workspace: Bootstrap) => !workspace.pairedTerminal && !workspace.warehouseSelection && canManageInventory(workspace.user);
 const canManageMembers = (user: User) => user.isOwner || user.role === 'admin';
+// A paired device can manage local cards, but the receiver owns its account list.
+const canEditMembers = (workspace: Bootstrap) => workspace.pairedTerminal ? Boolean(workspace.memberAdmin) : canManageMembers(workspace.user);
+const accounts = (workspace: Bootstrap) => workspace.memberAdmin?.members ?? workspace.members;
+const memberOwner = (workspace: Bootstrap) => workspace.pairedTerminal
+  ? Boolean(workspace.memberAdmin?.members.some(member => member.id === workspace.user.id && member.isOwner))
+  : workspace.user.isOwner;
+const directoryData = (workspace: Bootstrap) => workspace.memberAdmin ?? workspace.labDirectory ?? workspace;
+function displayedRole(user: Pick<User, 'id' | 'role' | 'isOwner'>) {
+  if (!state?.pairedTerminal) return roleLabel(user);
+  if (state.localMaintenance && user.id === state.user.id) return '本机管理员';
+  const profile = state.memberAdmin?.members.find(row => row.id === user.id)
+    ?? state.labDirectory?.directory.find(row => row.id === user.id);
+  return profile ? roleLabel(profile) : '本机' + roleLabel(user);
+}
 
 let state: Bootstrap | null = null;
 let workspaceSessionExpired = false;
@@ -314,6 +330,15 @@ const switchView = (name = 'dashboard') => {
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (name === 'transactions') void loadRecordPage();
   if (name === 'audit') void loadAuditPage();
+  if (name === 'members') void refreshMemberAdmin();
+  else if (state?.pairedTerminal) {
+    memberRequest++;
+    if (state.memberAdmin) {
+      delete state.memberAdmin;
+      delete state.memberMessage;
+      renderDirectory();
+    }
+  }
 };
 
 const terminalCode = setupTerminalCode((memberId, signal) =>
@@ -821,7 +846,7 @@ function inventoryOwnerOptions(selectedId = '') {
     .map((owner) => {
       const groupName = state?.groups.find((group) => group.id === owner.groupId)?.name || '未分组';
       const username = state?.user.role === 'admin' ? state.members.find((member) => member.id === owner.id)?.username : '';
-      const label = [owner.name, groupName, roleLabel(owner), username ? `@${username}` : ''].filter(Boolean).join(' · ');
+      const label = [owner.name, groupName, displayedRole(owner), username ? `@${username}` : ''].filter(Boolean).join(' · ');
       return `<option value="${escapeHtml(owner.id)}"${owner.id === selectedId ? ' selected' : ''}>${escapeHtml(label)}</option>`;
     }).join('');
 }
@@ -1843,8 +1868,11 @@ async function startCameraScanner() {
     if (generation !== scannerGeneration) return;
     const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 180, delayBetweenScanSuccess: 700 });
     const retry = createQrFrameRetry(reader, video);
+    // Prefer a square feed on phones, but accept the device's native ratio.
+    const constraints: MediaTrackConstraints = { facingMode: { ideal: 'environment' } };
+    if (scannerPhone.matches) constraints.aspectRatio = { ideal: 1 };
     const controls = await reader.decodeFromConstraints(
-      { audio: false, video: { facingMode: { ideal: 'environment' } } },
+      { audio: false, video: constraints },
       video,
       (result) => {
         if (generation !== scannerGeneration || scannerResultHandled) return;
@@ -1860,7 +1888,7 @@ async function startCameraScanner() {
     scannerPreview.start();
     $('[data-scanner-viewport]')?.classList.add('camera-active');
     if (startLabel) startLabel.textContent = '摄像头已开启';
-    setScannerStatus('摄像头已开启，将二维码完整放入取景框。');
+    setScannerStatus('请将二维码完整放入取景框。');
   } catch (failure) {
     if (generation !== scannerGeneration) return;
     const name = (failure as { name?: string }).name;
@@ -1896,7 +1924,7 @@ function openScanner(returnToTransaction = false) {
     : isTeamWorkspace ? '扫耗材码登记入库或领用，扫盒码或单件码查看明细。' : '识别后核对信息，再确认登记。';
   syncScannerInputMode();
   scannerCodeForm.reset();
-  setScannerStatus('');
+  setScannerStatus(isTeamWorkspace && scannerPhone.matches ? '扫码后先核对，确认后才会登记。' : '');
   lockModalPage();
   scannerModal?.classList.add('open');
   document.body.classList.add('modal-open');
@@ -3009,19 +3037,21 @@ function renderGroups() {
   if (settingsCount) settingsCount.textContent = String(state.groups.length);
   const settingsTab = $<HTMLButtonElement>('[data-organization-settings-tab="groups"]');
   settingsTab?.setAttribute('aria-label', `组织分组，${state.groups.length} 项`);
-  const defaultGroup = state.groups.find((group) => group.isDefault) ?? state.groups[0];
+  const { groups } = directoryData(state);
   const selects = $$<HTMLSelectElement>('[data-group-select]');
   selects.forEach((select) => {
+    const groups = select.id === 'profile-group' ? state!.groups : directoryData(state!).groups;
+    const defaultGroup = groups.find(group => group.isDefault) ?? groups[0];
     const currentValue = select.value;
-    select.innerHTML = state!.groups.map((group) => `<option value="${escapeHtml(group.id)}">${escapeHtml(group.name)}${group.isDefault ? '（默认）' : ''}</option>`).join('');
-    select.value = state!.groups.some((group) => group.id === currentValue) ? currentValue : defaultGroup?.id ?? '';
+    select.innerHTML = groups.map((group) => `<option value="${escapeHtml(group.id)}">${escapeHtml(group.name)}${group.isDefault ? '（默认）' : ''}</option>`).join('');
+    select.value = groups.some((group) => group.id === currentValue) ? currentValue : defaultGroup?.id ?? '';
     refreshM3Select(select);
   });
   const groupFilter = $<HTMLSelectElement>('[data-member-group-filter]');
   if (groupFilter) {
     const currentValue = groupFilter.value;
-    groupFilter.innerHTML = `<option value="all">全部分组</option>${state.groups.map((group) => `<option value="${escapeHtml(group.id)}">${escapeHtml(group.name)}</option>`).join('')}`;
-    groupFilter.value = state.groups.some((group) => group.id === currentValue) ? currentValue : 'all';
+    groupFilter.innerHTML = `<option value="all">全部分组</option>${groups.map((group) => `<option value="${escapeHtml(group.id)}">${escapeHtml(group.name)}</option>`).join('')}`;
+    groupFilter.value = groups.some((group) => group.id === currentValue) ? currentValue : 'all';
     refreshM3Select(groupFilter);
   }
   const list = $('[data-groups-settings-list]');
@@ -3056,8 +3086,9 @@ function renderTagPicker(name: 'member' | 'member-action' | 'profile', selectedI
   const root = $<HTMLElement>(`[data-tag-picker="${name}"]`);
   if (!root || !state) return;
   const selected = new Set(selectedIds);
-  root.innerHTML = state.tags.length
-    ? state.tags.map((tag) => `<label class="tag-choice"><input type="checkbox" value="${escapeHtml(tag.id)}" ${selected.has(tag.id) ? 'checked' : ''} /><span>${escapeHtml(tag.name)}</span></label>`).join('')
+  const tags = name === 'profile' ? state.tags : directoryData(state).tags;
+  root.innerHTML = tags.length
+    ? tags.map((tag) => `<label class="tag-choice"><input type="checkbox" value="${escapeHtml(tag.id)}" ${selected.has(tag.id) ? 'checked' : ''} /><span>${escapeHtml(tag.name)}</span></label>`).join('')
     : '<span class="tag-picker-empty">尚未创建成员标签</span>';
 }
 
@@ -3071,12 +3102,14 @@ function renderTags() {
   if (settingsCount) settingsCount.textContent = String(state.tags.length);
   const settingsTab = $<HTMLButtonElement>('[data-organization-settings-tab="tags"]');
   settingsTab?.setAttribute('aria-label', `成员标签，${state.tags.length} 项`);
+  const { tags } = directoryData(state);
   const tagFilter = $<HTMLSelectElement>('[data-member-tag-filter]');
   if (tagFilter) {
     const currentValue = tagFilter.value;
-    tagFilter.innerHTML = `<option value="all">全部标签</option>${state.tags.map((tag) => `<option value="${escapeHtml(tag.id)}">${escapeHtml(tag.name)}</option>`).join('')}`;
-    tagFilter.value = state.tags.some((tag) => tag.id === currentValue) ? currentValue : 'all';
+    tagFilter.innerHTML = `<option value="all">全部标签</option>${tags.map((tag) => `<option value="${escapeHtml(tag.id)}">${escapeHtml(tag.name)}</option>`).join('')}`;
+    tagFilter.value = tags.some((tag) => tag.id === currentValue) ? currentValue : 'all';
     refreshM3Select(tagFilter);
+    tagFilter.closest('.toolbar-select')?.toggleAttribute('hidden', Boolean(state.pairedTerminal) && !tags.length);
   }
 
   const list = $('[data-tags-settings-list]');
@@ -3098,41 +3131,120 @@ function renderTags() {
 
   renderTagPicker('profile', state.user.tagIds);
   renderTagPicker('member');
-  const actionMember = state.members.find((member) => member.id === memberActionTargetId);
+  const actionMember = accounts(state).find((member) => member.id === memberActionTargetId);
   renderTagPicker('member-action', actionMember?.tagIds ?? []);
+}
+
+let memberRequest = 0;
+const memberEndpoint = '/api/warehouse/member-management';
+const labAdmin = (workspace: Bootstrap) => workspace.pairedTerminal && !workspace.localMaintenance
+  && workspace.labDirectory?.directory.some(row => row.id === workspace.user.id && row.role === 'admin');
+
+async function refreshMemberAdmin() {
+  const current = state;
+  if (!current || !labAdmin(current)) return;
+  const generation = ++memberRequest;
+  current.memberMessage = '正在核对实验室权限…';
+  const refresh = $<HTMLButtonElement>('[data-refresh-members]')!;
+  refresh.disabled = true;
+  try {
+    const result = await api<MemberAdmin>(memberEndpoint, {
+      method: 'POST', body: JSON.stringify({ method: 'GET', path: '/api/users' }), cache: 'no-store',
+    });
+    if (current !== state || generation !== memberRequest) return;
+    current.memberAdmin = result;
+    current.memberMessage = '修改会直接保存到实验室。';
+  } catch (failure) {
+    if (current !== state || generation !== memberRequest) return;
+    delete current.memberAdmin;
+    current.memberMessage = (failure as Error).message;
+  } finally {
+    if (current === state && generation === memberRequest) {
+      refresh.disabled = false;
+      renderGroups();
+      renderTags();
+      renderDirectory();
+    }
+  }
+}
+$('[data-refresh-members]')?.addEventListener('click', () => { void loadBootstrap().catch(failure => toast(failure.message)); });
+
+async function saveMember(path: string, options: RequestInit) {
+  if (!state || !canEditMembers(state)) throw new Error('请刷新成员列表后再操作。');
+  if (!state.pairedTerminal) return api(path, options);
+  const current = state;
+  try {
+    return await api(memberEndpoint, { method: 'POST', body: JSON.stringify({
+      path, method: options.method, body: options.body ? JSON.parse(String(options.body)) : {}, revision: current.memberAdmin!.revision,
+    }) });
+  } catch (failure) {
+    if (current === state && [401, 403, 503].includes((failure as { status: number }).status)) {
+      delete current.memberAdmin;
+      current.memberMessage = (failure as Error).message;
+      closeModals();
+      renderDirectory();
+    }
+    throw failure;
+  }
 }
 
 function renderDirectory() {
   if (!state) return;
   const body = $('[data-directory-body]');
   if (!body) return;
-  const isAdminDirectory = canManageMembers(state.user);
-  const members: (User | DirectoryUser)[] = isAdminDirectory ? state.members : state.directory;
+  const paired = Boolean(state.pairedTerminal);
+  const isAdminDirectory = canEditMembers(state);
+  const data = directoryData(state);
+  const members: (User | DirectoryUser)[] = isAdminDirectory ? accounts(state) : state.labDirectory?.directory ?? state.directory;
+  const cardAccess = paired && state.warehouseCredentials && state.localMaintenance;
+  const title = isAdminDirectory || labAdmin(state) ? '成员管理' : '成员目录';
+  $('[data-members-nav-label]')!.textContent = title;
+  $('[data-members-page-title]')!.textContent = title;
+  $('[data-add-member]')?.classList.toggle('is-hidden', !isAdminDirectory);
+  const refresh = $<HTMLButtonElement>('[data-refresh-members]')!;
+  refresh.hidden = !paired;
+  refresh.disabled = false;
+  if (paired) {
+    for (const select of $$<HTMLSelectElement>('#member-role, #member-action-role, [data-member-role-filter]')) {
+      const supported = select.hasAttribute('data-member-role-filter') ? members.some(row => row.role === 'viewer') || state.memberAdmin?.viewerSupported : state.memberAdmin?.viewerSupported;
+      const option = select.querySelector('option[value="viewer"]');
+      if (supported && !option) select.add(new Option('只读成员', 'viewer'));
+      if (!supported) option?.remove();
+      refreshM3Select(select);
+    }
+  }
+  const searchField = $<HTMLInputElement>('#member-search')!;
+  searchField.placeholder = '搜索姓名、职责或分组';
+  searchField.title = '搜索姓名、职责、分组或标签';
   const memberActionIcon = $<HTMLTemplateElement>('[data-member-action-icon-template]')?.innerHTML ?? '';
   const description = $('[data-directory-description]');
-  if (description) description.textContent = isAdminDirectory
-    ? '公开备注、账号状态与管理操作集中在同一份目录中。'
-    : '所有启用中的成员都可以查看负责范围和联系方式。';
+  if (description) description.textContent = state.pairedTerminal
+    ? state.memberMessage || (state.labDirectory ? '显示上次同步的实验室资料。' : '正在等待实验室同步成员资料。')
+    : isAdminDirectory
+      ? '公开备注、账号状态与管理操作集中在同一份目录中。'
+      : '所有启用中的成员都可以查看负责范围和联系方式。';
   const count = $('[data-directory-count]');
   if (count) {
     const activeCount = members.filter((member) => 'active' in member && member.active).length;
-    count.textContent = isAdminDirectory
-      ? mobileDrawerMedia.matches ? `${activeCount} / ${members.length} 位` : `${activeCount} 位可登录 · 共 ${members.length} 位`
-      : `共 ${members.length} 位`;
-    count.title = isAdminDirectory ? `${activeCount} 位可登录，共 ${members.length} 位成员` : `共 ${members.length} 位成员`;
+    const summary = isAdminDirectory ? `${activeCount} 位已启用 · 共 ${members.length} 位` : `共 ${members.length} 位`;
+    count.textContent = isAdminDirectory && mobileDrawerMedia.matches ? `${activeCount} / ${members.length} 位` : summary;
+    count.title = summary;
   }
   body.innerHTML = members.length ? members.map((member) => {
     const roleClass = member.isOwner ? 'owner' : member.role === 'admin' ? 'admin' : member.role === 'inventory' ? 'inventory' : 'member';
-    const groupName = state!.groups.find((group) => group.id === member.groupId)?.name ?? '默认组';
-    const memberTags = state!.tags.filter((tag) => member.tagIds.includes(tag.id));
+    const groupName = data.groups.find((group) => group.id === member.groupId)?.name ?? '默认组';
+    const memberTags = data.tags.filter((tag) => member.tagIds.includes(tag.id));
     const account = 'username' in member ? member : null;
-    const canManage = account ? state!.user.isOwner || member.role !== 'admin' : false;
+    const canManage = account ? memberOwner(state!) || member.role !== 'admin' : false;
     const status = account && !account.active ? '<span class="status-chip low">停用</span>' : '';
-    const action = account ? `<button class="icon-button member-action-button" type="button" data-member-action="${escapeHtml(member.id)}" aria-label="管理成员 ${escapeHtml(member.name)}" title="${canManage ? '管理成员' : '系统管理员不能管理系统所有者或其他系统管理员'}" ${canManage ? '' : 'disabled'}>${memberActionIcon}</button>` : '';
+    const edit = account && isAdminDirectory ? `<button class="icon-button member-action-button" type="button" data-member-action="${escapeHtml(member.id)}" aria-label="管理成员 ${escapeHtml(member.name)}" title="${canManage ? '管理成员' : '系统管理员不能管理系统所有者或其他系统管理员'}" ${canManage ? '' : 'disabled'}>${memberActionIcon}</button>` : '';
+    const action = cardAccess && state!.members.some(local => local.active && local.id === member.id && local.id !== state!.user.id)
+      ? `<a class="button text" href="/warehouse/?setup=1&amp;member=${encodeURIComponent(member.id)}" aria-label="管理${escapeHtml(member.name)}的卡片">卡片</a>`
+      : edit;
     const adminMeta = account ? `<div class="directory-person-admin-meta"><span>账号 ${escapeHtml(account.username)}</span><span>最近登录 ${escapeHtml(formatTime(account.lastLoginAt))}</span></div>` : '';
     const tags = memberTags.length ? `<div class="directory-tags" aria-label="成员标签">${memberTags.map((tag) => `<span class="member-tag">${escapeHtml(tag.name)}</span>`).join('')}</div>` : '';
-    const search = `${member.name} ${account?.username ?? ''} ${member.note} ${groupName} ${memberTags.map((tag) => tag.name).join(' ')} ${roleLabel(member)}`.toLowerCase();
-    return `<article class="directory-person${account && !account.active ? ' disabled' : ''}" data-directory-row data-role="${escapeHtml(member.role)}" data-group-id="${escapeHtml(member.groupId)}" data-tag-ids="${escapeHtml(member.tagIds.join(' '))}" data-search="${escapeHtml(search)}"><div class="directory-person-top"><span class="avatar">${escapeHtml(initial(member.name))}</span><div class="directory-person-name"><strong>${escapeHtml(member.name)}</strong><span>${escapeHtml(groupName)}</span></div><div class="directory-person-actions"><span class="status-chip role-chip ${roleClass}">${roleLabel(member)}</span>${status}${action}</div></div>${adminMeta}${tags}${member.note ? `<p>${escapeHtml(member.note)}</p>` : ''}</article>`;
+    const search = `${member.name} ${account?.username ?? ''} ${member.note} ${groupName} ${memberTags.map((tag) => tag.name).join(' ')} ${displayedRole(member)}`.toLowerCase();
+    return `<article class="directory-person${account && !account.active ? ' disabled' : ''}" data-directory-row data-role="${escapeHtml(member.role)}" data-group-id="${escapeHtml(member.groupId)}" data-tag-ids="${escapeHtml(member.tagIds.join(' '))}" data-search="${escapeHtml(search)}"><div class="directory-person-top"><span class="avatar">${escapeHtml(initial(member.name))}</span><div class="directory-person-name"><strong>${escapeHtml(member.name)}</strong><span>${escapeHtml(groupName)}</span></div><div class="directory-person-actions"><span class="status-chip role-chip ${roleClass}">${displayedRole(member)}</span>${status}${action}</div></div>${adminMeta}${tags}${member.note ? `<p>${escapeHtml(member.note)}</p>` : ''}</article>`;
   }).join('') : '';
   applyMemberFilters();
 }
@@ -3155,13 +3267,13 @@ function applyMemberFilters() {
   const visibleDirectory = directoryRows.reduce((count, row) => count + (matches(row) ? 1 : 0), 0);
   $('[data-directory-empty]')?.classList.toggle('is-hidden', visibleDirectory > 0);
   const filterCount = $('[data-member-filter-count]');
-  if (filterCount) filterCount.textContent = `${visibleDirectory} / ${state.directory.length} 位`;
+  if (filterCount) filterCount.textContent = `${visibleDirectory} / ${directoryRows.length} 位`;
 }
 
 function openMemberAction(memberId: string) {
-  const member = state?.members.find((candidate) => candidate.id === memberId);
-  if (!member || !state || !canManageMembers(state.user)) return;
-  if (!state.user.isOwner && member.role === 'admin') return;
+  const member = state && accounts(state).find((candidate) => candidate.id === memberId);
+  if (!member || !state || !canEditMembers(state)) return;
+  if (!memberOwner(state) && member.role === 'admin') return;
   memberActionTargetId = member.id;
   const avatar = $('[data-member-action-avatar]');
   const name = $('[data-member-action-name]');
@@ -3179,7 +3291,7 @@ function openMemberAction(memberId: string) {
   const isCurrentUser = member.id === state.user.id;
   if (avatar) avatar.textContent = initial(member.name);
   if (name) name.textContent = member.name;
-  if (username) username.textContent = `账号 ${member.username} · ${roleLabel(member)}`;
+  if (username) username.textContent = `账号 ${member.username} · ${displayedRole(member)}`;
   if (toggleLabel) toggleLabel.textContent = member.active ? '停用账号' : '启用账号';
   $('[data-status-icon="disable"]')?.classList.toggle('is-hidden', !member.active);
   $('[data-status-icon="enable"]')?.classList.toggle('is-hidden', member.active);
@@ -3193,7 +3305,7 @@ function openMemberAction(memberId: string) {
     deleteButton.title = member.isOwner ? '系统所有者账号不能删除' : isCurrentUser ? '当前登录账号不能删除' : '';
   }
   if (resetInput && resetButton) {
-    resetInput.closest('.member-action-section')?.toggleAttribute('hidden', Boolean(state.pairedTerminal));
+    resetInput.closest('.member-action-section')?.toggleAttribute('hidden', !canEditMembers(state));
     resetInput.disabled = isCurrentUser || member.isOwner;
     $<HTMLInputElement>('#member-reset-password-confirm')!.disabled = resetInput.disabled;
     resetButton.disabled = isCurrentUser || member.isOwner;
@@ -3209,7 +3321,7 @@ function openMemberAction(memberId: string) {
       ? isTeamWorkspace ? '系统所有者的身份由平台管理' : '请先转移所有权，再修改角色'
       : isCurrentUser ? '当前登录账号不能修改角色' : '';
     const adminOption = [...roleSelect.options].find((option) => option.value === 'admin');
-    if (adminOption) adminOption.disabled = !state.user.isOwner && member.role !== 'admin';
+    if (adminOption) adminOption.disabled = !memberOwner(state) && member.role !== 'admin';
     refreshM3Select(roleSelect);
   }
   if (groupSelect) {
@@ -3218,7 +3330,7 @@ function openMemberAction(memberId: string) {
   }
   renderTagPicker('member-action', member.tagIds);
   const credentials = $('[data-member-warehouse-credentials]')!;
-  credentials.hidden = !state.warehouseCredentials || !member.active;
+  credentials.hidden = Boolean(state.pairedTerminal) || !state.warehouseCredentials || !member.active;
   if (!credentials.hidden) {
     const status = $('[data-member-warehouse-status]', credentials)!;
     const editor = $<HTMLAnchorElement>('[data-edit-member-warehouse]', credentials)!;
@@ -3240,7 +3352,7 @@ function openMemberAction(memberId: string) {
       });
   }
   const transferSection = $<HTMLElement>('[data-owner-transfer-section]');
-  if (transferSection) transferSection.hidden = isTeamWorkspace || !state.user.isOwner || member.role !== 'admin' || member.isOwner;
+  if (transferSection) transferSection.hidden = Boolean(state.pairedTerminal) || isTeamWorkspace || !state.user.isOwner || member.role !== 'admin' || member.isOwner;
   $<HTMLFormElement>('[data-owner-transfer-form]')?.reset();
   $<HTMLFormElement>('[data-reset-member-password]')?.reset();
   openModal(memberActionModal);
@@ -3408,7 +3520,7 @@ function renderApp() {
   $('[data-scan-transaction-type]')?.parentElement?.classList.toggle('is-hidden', readOnly);
   $$('[data-current-avatar]').forEach((node) => { node.textContent = initial(state!.user.name); });
   $$('[data-current-name]').forEach((node) => { node.textContent = state!.user.name; });
-  $$('[data-current-role]').forEach((node) => { node.textContent = `${roleLabel(state!.user)} · 在线`; });
+  $$('[data-current-role]').forEach((node) => { node.textContent = displayedRole(state!.user) + (state!.pairedTerminal || state!.settings.workspaceLabel ? '' : ' · 在线'); });
   $('[data-inventory-action="transfer"]')?.classList.toggle('is-hidden', !state.warehouseSelection);
   $$('[data-open-import], [data-download-template], [data-inventory-admin-only]').forEach((node) => node.classList.toggle('is-hidden', !canEditCatalog(state!)));
   const exportInventory = $('[data-inventory-action="export"]');
@@ -3420,16 +3532,17 @@ function renderApp() {
     if (!canManageInventory(state.user) && stockFilter.value === 'archived') stockFilter.value = 'active';
     refreshM3Select(stockFilter);
   }
-  $('[data-add-member]')?.classList.toggle('is-hidden', !canManageMembers(state!.user));
+  const memberEditing = canEditMembers(state);
+  $('[data-add-member]')?.classList.toggle('is-hidden', !memberEditing);
+  $('[data-view="members"] [data-open-permissions]')?.toggleAttribute('hidden', Boolean(state.pairedTerminal));
   $$('[data-system-admin-only]').forEach((node) => node.classList.toggle('is-hidden', !canManageMembers(state!.user)));
   renderBranding(state.settings);
   renderVersion(state.version);
-  const membersPageTitle = $('[data-members-page-title]');
-  const membersPageDescription = $('[data-members-page-description]');
-  if (membersPageTitle) membersPageTitle.textContent = canManageMembers(state.user) ? '成员管理' : '成员目录';
-  if (membersPageDescription) membersPageDescription.textContent = canManageMembers(state.user)
-    ? '查看成员目录并管理账号、身份、组织分组和职责标签。'
-    : '查找同学负责的耗材范围和联系方式。';
+  const memberHelp = $('[data-members-page-description]')!;
+  if (state.pairedTerminal) memberHelp.textContent = state.localMaintenance ? '本机管理员可管理卡片。管理实验室账号请用实验室管理员身份登录。' : '查看实验室身份、分组、标签和公开备注。';
+  else if (!memberEditing) memberHelp.textContent = '查找成员的分组、职责和公开备注。';
+  else if (state.warehouseSettings === 'terminal') memberHelp.textContent = '独立账本。可在本机添加成员、分配权限和编辑公开备注，无需联网。';
+  else memberHelp.textContent = '查看成员目录并管理账号、身份、组织分组和职责标签。';
   const teamOwnerPermissions = $('[data-permission-owner-description]');
   if (isTeamWorkspace && teamOwnerPermissions) {
     teamOwnerPermissions.textContent = '唯一身份。任命和管理系统管理员，拥有完整的系统与库存权限。所有权由平台管理。';
@@ -3637,7 +3750,7 @@ async function loadBootstrap() {
     url.searchParams.delete('view');
     window.history.replaceState(null, '', url);
     switchView('members');
-  }
+  } else if ($('[data-view="members"].active')) void refreshMemberAdmin();
   consumeInventoryLink();
   if ($<HTMLElement>('[data-view="transactions"]')?.classList.contains('active')) void loadRecordPage();
   if ($<HTMLElement>('[data-view="audit"]')?.classList.contains('active')) void loadAuditPage();
@@ -4377,11 +4490,11 @@ const inventoryImport = setupInventoryImport({
 });
 
 $$<HTMLButtonElement>('[data-add-member], [data-first-member]').forEach((button) => button.addEventListener('click', () => {
-  if (!state || !canManageMembers(state.user)) return;
+  if (!state || !canEditMembers(state)) return;
   $<HTMLFormElement>('[data-member-form]')?.reset();
   const roleSelect = $<HTMLSelectElement>('#member-role');
   const adminOption = roleSelect ? [...roleSelect.options].find((option) => option.value === 'admin') : null;
-  if (adminOption) adminOption.disabled = !state?.user.isOwner;
+  if (adminOption) adminOption.disabled = !memberOwner(state);
   if (roleSelect) {
     roleSelect.value = 'member';
     refreshM3Select(roleSelect);
@@ -4874,11 +4987,11 @@ for (const confirm of $$<HTMLInputElement>('[data-confirm-for]')) {
 }
 
 onFormSubmit($<HTMLFormElement>('[data-member-form]'), async (form) => {
-  if (!passwordsMatch(form)) return;
+  if (!state || !canEditMembers(state) || !passwordsMatch(form)) return;
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
-    await api('/api/users', { method: 'POST', body: JSON.stringify({ name: $<HTMLInputElement>('#member-name')?.value, username: $<HTMLInputElement>('#member-username')?.value, password: $<HTMLInputElement>('#member-password')?.value, role: $<HTMLSelectElement>('#member-role')?.value, groupId: $<HTMLSelectElement>('#member-group')?.value, tagIds: selectedTagIds('member'), note: $<HTMLTextAreaElement>('#member-note')?.value }) });
+    await saveMember('/api/users', { method: 'POST', body: JSON.stringify({ name: $<HTMLInputElement>('#member-name')?.value, username: $<HTMLInputElement>('#member-username')?.value, password: $<HTMLInputElement>('#member-password')?.value, role: $<HTMLSelectElement>('#member-role')?.value, groupId: $<HTMLSelectElement>('#member-group')?.value, tagIds: selectedTagIds('member'), note: $<HTMLTextAreaElement>('#member-note')?.value }) });
     form.reset();
     closeModals();
     await loadBootstrap();
@@ -6153,7 +6266,7 @@ function openSettings(preferredPanel: 'default' | 'account' | 'restore' | 'data'
   if (accountName) accountName.textContent = state.user.name;
   const usesFineAccount = state.user.accountManagedBy === 'fine';
   const managedMember = Boolean(state.pairedTerminal && !state.localMaintenance);
-  if (accountMeta) accountMeta.textContent = `${usesFineAccount ? 'OKK 账号' : state.user.username} · ${roleLabel(state.user)}`;
+  if (accountMeta) accountMeta.textContent = `${usesFineAccount ? 'OKK 账号' : state.user.username} · ${displayedRole(state.user)}`;
   if (accountAvatar) accountAvatar.textContent = initial(state.user.name);
   $('[data-team-account-description]')?.toggleAttribute('hidden', usesFineAccount);
   $('[data-fine-account-description]')?.toggleAttribute('hidden', !usesFineAccount);
@@ -6364,8 +6477,9 @@ onFormSubmit($<HTMLFormElement>('[data-reset-member-password]'), async (form) =>
   const submit = $<HTMLButtonElement>('button[type="submit"]', form);
   if (submit) submit.disabled = true;
   try {
-    await api(`/api/users/${encodeURIComponent(memberActionTargetId)}/reset-password`, { method: 'POST', body: JSON.stringify({ newPassword: $<HTMLInputElement>('#member-reset-password')?.value }) });
+    await saveMember(`/api/users/${encodeURIComponent(memberActionTargetId)}/reset-password`, { method: 'POST', body: JSON.stringify({ newPassword: $<HTMLInputElement>('#member-reset-password')?.value }) });
     closeModals();
+    if (state?.pairedTerminal) await loadBootstrap();
     toast('成员密码已重置');
   } catch (failure) {
     toast((failure as Error).message);
@@ -6402,7 +6516,7 @@ onFormSubmit($<HTMLFormElement>('[data-member-info-form]'), async () => {
   const submit = $<HTMLButtonElement>('[data-save-member-info]');
   if (submit) submit.disabled = true;
   try {
-    await api(`/api/users/${encodeURIComponent(memberActionTargetId)}`, {
+    await saveMember(`/api/users/${encodeURIComponent(memberActionTargetId)}`, {
       method: 'PATCH',
       body: JSON.stringify({
         username: $<HTMLInputElement>('#member-action-login')?.value,
@@ -6520,10 +6634,10 @@ $<HTMLButtonElement>('[data-delete-material]')?.addEventListener('click', async 
   }
 });
 $<HTMLButtonElement>('[data-toggle-member-status]')?.addEventListener('click', async () => {
-  const member = state?.members.find((candidate) => candidate.id === memberActionTargetId);
+  const member = state && accounts(state).find((candidate) => candidate.id === memberActionTargetId);
   if (!member) return;
   try {
-    await api(`/api/users/${encodeURIComponent(member.id)}/status`, { method: 'PATCH', body: JSON.stringify({ active: !member.active }) });
+    await saveMember(`/api/users/${encodeURIComponent(member.id)}/status`, { method: 'PATCH', body: JSON.stringify({ active: !member.active }) });
     closeModals();
     await loadBootstrap();
     toast(member.active ? '成员账号已停用' : '成员账号已启用');
@@ -6532,10 +6646,10 @@ $<HTMLButtonElement>('[data-toggle-member-status]')?.addEventListener('click', a
   }
 });
 $<HTMLButtonElement>('[data-delete-member]')?.addEventListener('click', async () => {
-  const member = state?.members.find((candidate) => candidate.id === memberActionTargetId);
+  const member = state && accounts(state).find((candidate) => candidate.id === memberActionTargetId);
   if (!member || !await askConfirmation({ title: '删除成员账号？', message: `成员“${member.name}”将无法登录，已有出入库流水会继续保留。`, confirmLabel: '删除账号' })) return;
   try {
-    await api(`/api/users/${encodeURIComponent(member.id)}`, { method: 'DELETE' });
+    await saveMember(`/api/users/${encodeURIComponent(member.id)}`, { method: 'DELETE' });
     closeModals();
     await loadBootstrap();
     toast('成员账号已删除');

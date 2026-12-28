@@ -61,7 +61,7 @@ export async function prepareMemberLogin(config, sync, input, readKey, workbench
   try {
     response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(4000),
       headers: { Authorization: 'Bearer ' + config.token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceId, warehouseId, username, password: input.password, ...(workbench ? { badgeAccess: true } : {}) }) });
+      body: JSON.stringify({ deviceId, warehouseId, username, password: input.password, ...(workbench ? { badgeAccess: true, managementAccess: true } : {}) }) });
   } catch (error) {
     if (!disconnected(error)) throw unavailable();
     const grant = sync.findLogin(username);
@@ -102,7 +102,7 @@ export async function prepareMemberLogin(config, sync, input, readKey, workbench
   const checkedAt = Date.now();
   const grant = { id, username, stamp, checkedAt, expiresAt: checkedAt + offlineWindow,
     ...hashPassword(proof(key, config, id, stamp, username, input.password)) };
-  return { id, grant, epoch, badgeTicket: workbench ? result.badgeTicket : undefined, badgeUsername: result.username };
+  return { id, grant, epoch, memberTicket: workbench ? result.memberTicket : undefined, badgeTicket: workbench ? result.badgeTicket : undefined, badgeUsername: result.username };
 }
 
 export function acceptMemberLogin(view, result) {

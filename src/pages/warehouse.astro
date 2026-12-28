@@ -38,9 +38,8 @@ import '../styles/warehouse.css';
       <section id="identify" aria-labelledby="identify-title" hidden>
         <div class="reader-mark" aria-hidden="true"><QrCode size={54} strokeWidth={1.6} /><Nfc size={54} strokeWidth={1.6} /></div>
         <h2 id="identify-title">请扫个人码或刷卡</h2>
-        <p id="badge-help" class="hint">无需点击，直接扫码或刷卡。识别后再扫物品。</p>
         <form id="badge-form" class="inline-form">
-          <input id="badge" aria-label="个人码或卡号" placeholder="等待识别，也可手动输入卡号" type="password" maxlength="128" autocomplete="off" aria-describedby="badge-help" required />
+          <input id="badge" aria-label="个人码或卡号" placeholder="等待识别，也可手动输入卡号" type="password" maxlength="128" autocomplete="off" required />
           <button type="submit" class="primary"><UserRound size={20} aria-hidden="true" />识别成员</button>
         </form>
         <div class="identify-options">

@@ -54,8 +54,9 @@ import { createWarehouseTerminal } from './src/server/warehouse-terminal.mjs';
 import { createWarehouseRegistration } from './src/server/warehouse-registration.mjs';
 import { warehouseBadgeKey } from './src/server/warehouse-badge-key.mjs';
 import { memberBadgePath, ownMemberBadge } from './src/server/member-badge.mjs';
+import { terminalMembersPath, managementPurpose, publicProfiles, memberCommand, requireMemberAdmin } from './src/server/terminal-directory.mjs';
 import { badgePurpose, terminalBadgePath, issueBadgeTicket, lookupBadgeTicket, requireBadgeOwner,
-  rememberBadgeTicket, forgetBadgeTicket, fetchTerminalBadge } from './src/server/terminal-badge.mjs';
+  rememberBadgeTicket, forgetBadgeTicket, fetchTerminalBadge, fetchTerminalMembers } from './src/server/terminal-badge.mjs';
 import { acceptMemberLogin, activeGrant, checkMemberLogin, memberVersions, prepareMemberLogin, warehouseLoginPath } from './src/server/warehouse-identity.mjs';
 import { authorizeScopedReceiver } from './src/server/warehouse-sync.mjs';
 import {
@@ -1840,6 +1841,7 @@ async function handleWarehouseSettings(request, response) {
         bindWarehouseSync(write, config);
         write.warehouseSync.initialize(revision, baseline, setupOwner ? actor.id : null, initialPassword, pairingMode, remote.materialLabels);
         write.warehouseSync.saveBadgeDirectory(remote.memberBadges ?? {});
+        if (remote.memberProfiles) write.warehouseSync.saveMemberProfiles(config, publicProfiles(remote.memberProfiles));
         write.warehouseSync.saveSettings(config);
         write.warehouseSync.saveCapabilities({ reviewVersion, mixedBatchSync, inventoryUnitSync: readInventoryUnitSync(inventoryUnitSync) });
         write.warehouseSync.markSyncSuccess(new Date().toISOString());
@@ -1904,7 +1906,7 @@ async function handleWarehouseSettings(request, response) {
   config = current ?? readWarehousePairingCode(code);
   const afterOperation = current && !view.warehouseSync.head() ? view.warehouseSync.lastOperation() : '';
   const reviewHistory = action === 'test' && !current && input.reviewHistory === true;
-  let { baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels, memberBadges, historyProof, historyIndex, reviewedMerge, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
+  let { baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels, memberProfiles, memberBadges, historyProof, historyIndex, reviewedMerge, migrationReady, migrationAvailable, migrationReceipt, migrationEncoding: encoding } = await checkWarehouseConnection(config, {
     initialize: !current, afterOperation, history: !current && !view.warehouseSync.canInitialize(),
     reviewHistory,
   });
@@ -1962,12 +1964,12 @@ async function handleWarehouseSettings(request, response) {
   });
   delete config.migrationTicket;
   if (plan.mode === 'migrate') {
-    ({ baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels, memberBadges, historyProof, migrationReceipt } =
+    ({ baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels, memberProfiles, memberBadges, historyProof, migrationReceipt } =
       await checkWarehouseConnection(config, { initialize: true, history: true }));
     plan = view.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt);
     if (plan.mode !== 'adopt') return sendJson(response, 409, { error: '服务器已收到数据，请重新核对两端库存。' });
   }
-  const connection = pairing(config, { baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels, memberBadges }, null, plan.mode);
+  const connection = pairing(config, { baseline, revision, reviewVersion, inventoryUnitSync, mixedBatchSync, materialLabels, memberProfiles, memberBadges }, null, plan.mode);
   await withStorageMutation(async (write) => {
     checkPendingMerge();
     if (warehouseSyncConfig || write.warehouseSync.pairingPlan(baseline, historyProof, migrationReceipt).mode !== plan.mode) {
@@ -1989,6 +1991,139 @@ async function inventoryMemberBadge(request, view, actor, input) {
   return result;
 }
 
+const memberAction = path => path.match(/^\/api\/users\/([^/]+)(?:\/(reset-password|status|group))?$/);
+
+async function handleMemberCommand(request, response, url, store, user, memberActionMatch) {
+  if (url.pathname === '/api/users' && request.method === 'POST') {
+    if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以添加成员' });
+    const input = await readJsonBody(request);
+    const username = String(input.username ?? '').trim();
+    const password = String(input.password ?? '');
+    const name = String(input.name ?? '').trim();
+    const note = String(input.note ?? '').trim();
+    const role = ['admin', 'inventory', 'member'].includes(input.role) ? input.role : 'member';
+    if (role === 'admin' && !isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以任命系统管理员' });
+    const group = store.groups.find((candidate) => candidate.id === input.groupId) ?? store.groups.find((candidate) => candidate.isDefault);
+    if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username)) return sendJson(response, 400, { error: '账号需为 3-32 位字母、数字、点、下划线或短横线' });
+    if (password.length < minimumPasswordLength || password.length > 128) return sendJson(response, 400, { error: `密码需为 ${minimumPasswordLength}-128 位` });
+    if (!name || name.length > 40) return sendJson(response, 400, { error: '成员姓名需为 1-40 个字符' });
+    if (note.length > 300) return sendJson(response, 400, { error: '成员备注不能超过 300 个字符' });
+    if (store.users.some((candidate) => candidate.username.toLowerCase() === username.toLowerCase())) return sendJson(response, 409, { error: '该账号已存在' });
+    const created = makeUser(username, password, name, role, group.id);
+    created.note = note;
+    created.tagIds = validatedTagIds(store, input.tagIds);
+    store.users.push(created);
+    await writeStore({ operation: 'syncStore', store });
+    return sendJson(response, 201, { user: publicUser(created) });
+  }
+
+  if (memberActionMatch && request.method !== 'GET') {
+    if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理成员' });
+    const targetId = decodePathSegment(memberActionMatch[1]);
+    const action = memberActionMatch[2] ?? '';
+    const target = store.users.find((candidate) => candidate.id === targetId);
+    if (!target) return sendJson(response, 404, { error: '成员不存在' });
+    if (!canManageUser(user, target)) return sendJson(response, 403, { error: '系统管理员不能管理系统所有者或其他系统管理员' });
+
+    if (!action && request.method === 'PATCH') {
+      const input = await readJsonBody(request);
+      const username = String(input.username ?? '').trim();
+      const name = String(input.name ?? '').trim();
+      const note = String(input.note ?? '').trim();
+      const role = ['admin', 'inventory', 'member'].includes(input.role) ? input.role : null;
+      const group = store.groups.find((candidate) => candidate.id === input.groupId);
+      if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username)) return sendJson(response, 400, { error: '账号需为 3-32 位字母、数字、点、下划线或短横线' });
+      if (!name || name.length > 40) return sendJson(response, 400, { error: '成员姓名需为 1-40 个字符' });
+      if (note.length > 300) return sendJson(response, 400, { error: '成员备注不能超过 300 个字符' });
+      if (!role) return sendJson(response, 400, { error: '请选择有效角色' });
+      if (!group) return sendJson(response, 400, { error: '请选择有效分组' });
+      if (role === 'admin' && !isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以授予系统管理员权限' });
+      if (isOwner(target) && role !== 'admin') return sendJson(response, 400, { error: '系统所有者不能通过角色菜单降级，请先转移所有权' });
+      if (target.id === user.id && role !== target.role) return sendJson(response, 400, { error: '不能修改当前登录账号的角色' });
+      if (store.users.some((candidate) => candidate.id !== target.id && candidate.username.toLowerCase() === username.toLowerCase())) return sendJson(response, 409, { error: '该登录账号已存在' });
+      const tagIds = validatedTagIds(store, input.tagIds, target.tagIds);
+      Object.assign(target, { username, name, note, role, groupId: group.id, tagIds });
+      await writeStore({ operation: 'syncStore', store });
+      return sendJson(response, 200, { user: publicUser(target) });
+    }
+
+    if (action === 'reset-password' && request.method === 'POST') {
+      if (warehouseSyncConfig?.mode === 'terminal') return sendJson(response, 403, { error: '请到实验室工作台重置成员密码。' });
+      const input = await readJsonBody(request);
+      const newPassword = String(input.newPassword ?? '');
+      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者密码只能由本人修改；忘记密码时请使用服务器恢复工具' });
+      if (target.id === user.id) return sendJson(response, 400, { error: '请在系统设置中修改当前账号密码' });
+      if (newPassword.length < minimumPasswordLength) return sendJson(response, 400, { error: `新密码至少需要 ${minimumPasswordLength} 位` });
+      if (newPassword.length > 128) return sendJson(response, 400, { error: '新密码不能超过 128 位' });
+      Object.assign(target, hashPassword(newPassword));
+      clearSessionsForUser(target.id);
+      await writeStore({ operation: 'syncStore', store });
+      return sendJson(response, 200, { user: publicUser(target) });
+    }
+
+    if (action === 'status' && request.method === 'PATCH') {
+      const input = await readJsonBody(request);
+      const active = Boolean(input.active);
+      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者账号不能停用' });
+      if (target.id === user.id && !active) return sendJson(response, 400, { error: '不能停用当前登录账号' });
+      target.active = active;
+      if (!active) {
+        clearSessionsForUser(target.id);
+        requestStorage.getStore().revokeWarehouseBadge(target.id);
+      }
+      await writeStore({ operation: 'syncStore', store });
+      return sendJson(response, 200, { user: publicUser(target) });
+    }
+
+    if (action === 'group' && request.method === 'PATCH') {
+      const input = await readJsonBody(request);
+      const group = store.groups.find((candidate) => candidate.id === input.groupId);
+      if (!group) return sendJson(response, 400, { error: '请选择有效分组' });
+      target.groupId = group.id;
+      await writeStore({ operation: 'syncStore', store });
+      return sendJson(response, 200, { user: publicUser(target) });
+    }
+
+    if (!action && request.method === 'DELETE') {
+      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者账号不能删除，请先转移所有权' });
+      if (target.id === user.id) return sendJson(response, 400, { error: '不能删除当前登录账号' });
+      const reservedQuantity = store.inventoryUnitBalances
+        .filter((balance) => balance.accessScope === 'user' && balance.ownerUserId === target.id)
+        .reduce((sum, balance) => sum + balance.quantity, 0);
+      if (reservedQuantity > 0) {
+        return sendJson(response, 409, { error: `该成员仍有 ${reservedQuantity} 个自用库存明细，请先由库存管理员重新开放、转交或处置后再删除账号` });
+      }
+      store.users = store.users.filter((candidate) => candidate.id !== target.id);
+      clearSessionsForUser(target.id);
+      requestStorage.getStore().removeWarehouseBadge(target.id);
+      await writeStore({ operation: 'syncStore', store });
+      return sendJson(response, 200, { ok: true });
+    }
+  }
+
+  return sendJson(response, 405, { error: '请求方式不支持。' });
+}
+
+async function pairedMemberCommand(write, request, grant, input) {
+  const store = write.readCurrentInventoryStore();
+  const user = store.users.find(row => row.id === grant.memberId && row.active);
+  requireMemberAdmin(user);
+  requireBadgeOwner(grant, user);
+  const command = memberCommand(input, { members: store.users.map(publicUser).sort(compareUsersByName),
+    groups: store.groups, tags: store.tags }, false, store.users.map(row => [row.id, row.salt]).sort());
+  if (command.list) return command.list;
+  const url = new URL(command.path, 'http://127.0.0.1');
+  const routed = { method: command.method, headers: request.headers, socket: request.socket };
+  parsedBodies.set(routed, command.body);
+  const audit = captureManagementAudit(routed, url, user);
+  const buffered = createBufferedResponse();
+  await handleMemberCommand(routed, buffered.response, url, store, user, memberAction(url.pathname));
+  const { statusCode, payload } = buffered.result();
+  if (statusCode >= 400) throw Object.assign(new Error(payload.error), { statusCode });
+  await finalizeManagementAudit(routed, url, audit, payload);
+  return payload;
+}
+
 async function handleApi(request, response, url) {
   if (url.pathname === memberBadgePath && request.method === 'POST' && (scopedReceiver || warehouseSyncConfig?.mode === 'receiver')) {
     const view = requestStorage.getStore();
@@ -2004,6 +2139,7 @@ async function handleApi(request, response, url) {
       const view = requestStorage.getStore();
       const payload = getScopedWarehouseBaseline(view, request.headers.authorization, url.searchParams);
       if (url.searchParams.get('memberAccess') === '1') payload.memberAccess = memberVersions(payload.deviceId, view.warehouseSync.activeAccounts());
+      if (url.searchParams.get('memberProfiles') === '1') payload.memberProfiles = publicProfiles(view.warehouseSync.memberProfiles());
       if (url.searchParams.get('memberBadges') === '1') payload.memberBadges = view.warehouseSync.memberBadgeDirectory();
       return sendJson(response, 200, payload, { 'Cache-Control': 'no-store' });
     }
@@ -2011,6 +2147,7 @@ async function handleApi(request, response, url) {
     const view = requestStorage.getStore();
     const result = await serveWarehouseBaseline(view, warehouseSyncConfig, url.searchParams, withStorageMutation);
     if (url.searchParams.get('memberAccess') === '1') result.memberAccess = memberVersions(result.deviceId, view.warehouseSync.activeAccounts());
+    if (url.searchParams.get('memberProfiles') === '1') result.memberProfiles = publicProfiles(view.warehouseSync.memberProfiles());
     if (url.searchParams.get('memberBadges') === '1') result.memberBadges = view.warehouseSync.memberBadgeDirectory();
     if (url.searchParams.get('initialize') === '1' && url.searchParams.get('history') === '1') {
       result.migrationReady = Boolean(acceptsMigration(request, view.warehouseSync));
@@ -2370,7 +2507,7 @@ async function handleApi(request, response, url) {
   }
 
   // Member changes require current roles, groups and reserved balances, never movement history.
-  const memberActionMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(reset-password|status|group))?$/);
+  const memberActionMatch = memberAction(url.pathname);
   const memberWrite = (url.pathname === '/api/users' && request.method === 'POST')
     || (memberActionMatch && ['PATCH', 'DELETE'].includes(request.method));
   const currentInventoryRequest = (
@@ -2414,7 +2551,8 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { ...formatBootstrap(store, user, observedAtMs, bootstrapHistory), warehouseSettings,
       ...(canEnterWarehouse(request) ? { warehouseEntry: true } : {}),
       ...(warehouseSyncConfig?.mode === 'terminal' ? {
-        pairedTerminal: true, localMaintenance: view.warehouseSync.isLocalSetupOwner(user.id),
+        pairedTerminal: true, labDirectory: view.warehouseSync.labDirectory(warehouseSyncConfig),
+        localMaintenance: view.warehouseSync.isLocalSetupOwner(user.id),
         labelOrigin: new URL(warehouseSyncConfig.destination).origin,
       } : {}),
       ...(scopedReceiver || warehouseSyncConfig?.mode === 'receiver' ? { memberBadge: true } : {}),
@@ -3016,111 +3154,8 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { user: publicUser(user) });
   }
 
-  if (url.pathname === '/api/users' && request.method === 'POST') {
-    if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以添加成员' });
-    const input = await readJsonBody(request);
-    const username = String(input.username ?? '').trim();
-    const password = String(input.password ?? '');
-    const name = String(input.name ?? '').trim();
-    const note = String(input.note ?? '').trim();
-    const role = ['admin', 'inventory', 'member'].includes(input.role) ? input.role : 'member';
-    if (role === 'admin' && !isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以任命系统管理员' });
-    const group = store.groups.find((candidate) => candidate.id === input.groupId) ?? store.groups.find((candidate) => candidate.isDefault);
-    if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username)) return sendJson(response, 400, { error: '账号需为 3-32 位字母、数字、点、下划线或短横线' });
-    if (password.length < minimumPasswordLength || password.length > 128) return sendJson(response, 400, { error: `密码需为 ${minimumPasswordLength}-128 位` });
-    if (!name || name.length > 40) return sendJson(response, 400, { error: '成员姓名需为 1-40 个字符' });
-    if (note.length > 300) return sendJson(response, 400, { error: '成员备注不能超过 300 个字符' });
-    if (store.users.some((candidate) => candidate.username.toLowerCase() === username.toLowerCase())) return sendJson(response, 409, { error: '该账号已存在' });
-    const created = makeUser(username, password, name, role, group.id);
-    created.note = note;
-    created.tagIds = validatedTagIds(store, input.tagIds);
-    store.users.push(created);
-    await writeStore({ operation: 'syncStore', store });
-    return sendJson(response, 201, { user: publicUser(created) });
-  }
-
-  if (memberActionMatch && request.method !== 'GET') {
-    if (!canManageMembers(user)) return sendJson(response, 403, { error: '只有系统所有者或系统管理员可以管理成员' });
-    const targetId = decodePathSegment(memberActionMatch[1]);
-    const action = memberActionMatch[2] ?? '';
-    const target = store.users.find((candidate) => candidate.id === targetId);
-    if (!target) return sendJson(response, 404, { error: '成员不存在' });
-    if (!canManageUser(user, target)) return sendJson(response, 403, { error: '系统管理员不能管理系统所有者或其他系统管理员' });
-
-    if (!action && request.method === 'PATCH') {
-      const input = await readJsonBody(request);
-      const username = String(input.username ?? '').trim();
-      const name = String(input.name ?? '').trim();
-      const note = String(input.note ?? '').trim();
-      const role = ['admin', 'inventory', 'member'].includes(input.role) ? input.role : null;
-      const group = store.groups.find((candidate) => candidate.id === input.groupId);
-      if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username)) return sendJson(response, 400, { error: '账号需为 3-32 位字母、数字、点、下划线或短横线' });
-      if (!name || name.length > 40) return sendJson(response, 400, { error: '成员姓名需为 1-40 个字符' });
-      if (note.length > 300) return sendJson(response, 400, { error: '成员备注不能超过 300 个字符' });
-      if (!role) return sendJson(response, 400, { error: '请选择有效角色' });
-      if (!group) return sendJson(response, 400, { error: '请选择有效分组' });
-      if (role === 'admin' && !isOwner(user)) return sendJson(response, 403, { error: '只有系统所有者可以授予系统管理员权限' });
-      if (isOwner(target) && role !== 'admin') return sendJson(response, 400, { error: '系统所有者不能通过角色菜单降级，请先转移所有权' });
-      if (target.id === user.id && role !== target.role) return sendJson(response, 400, { error: '不能修改当前登录账号的角色' });
-      if (store.users.some((candidate) => candidate.id !== target.id && candidate.username.toLowerCase() === username.toLowerCase())) return sendJson(response, 409, { error: '该登录账号已存在' });
-      const tagIds = validatedTagIds(store, input.tagIds, target.tagIds);
-      Object.assign(target, { username, name, note, role, groupId: group.id, tagIds });
-      await writeStore({ operation: 'syncStore', store });
-      return sendJson(response, 200, { user: publicUser(target) });
-    }
-
-    if (action === 'reset-password' && request.method === 'POST') {
-      if (warehouseSyncConfig?.mode === 'terminal') return sendJson(response, 403, { error: '请到实验室工作台重置成员密码。' });
-      const input = await readJsonBody(request);
-      const newPassword = String(input.newPassword ?? '');
-      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者密码只能由本人修改；忘记密码时请使用服务器恢复工具' });
-      if (target.id === user.id) return sendJson(response, 400, { error: '请在系统设置中修改当前账号密码' });
-      if (newPassword.length < minimumPasswordLength) return sendJson(response, 400, { error: `新密码至少需要 ${minimumPasswordLength} 位` });
-      if (newPassword.length > 128) return sendJson(response, 400, { error: '新密码不能超过 128 位' });
-      Object.assign(target, hashPassword(newPassword));
-      clearSessionsForUser(target.id);
-      await writeStore({ operation: 'syncStore', store });
-      return sendJson(response, 200, { user: publicUser(target) });
-    }
-
-    if (action === 'status' && request.method === 'PATCH') {
-      const input = await readJsonBody(request);
-      const active = Boolean(input.active);
-      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者账号不能停用' });
-      if (target.id === user.id && !active) return sendJson(response, 400, { error: '不能停用当前登录账号' });
-      target.active = active;
-      if (!active) {
-        clearSessionsForUser(target.id);
-        requestStorage.getStore().revokeWarehouseBadge(target.id);
-      }
-      await writeStore({ operation: 'syncStore', store });
-      return sendJson(response, 200, { user: publicUser(target) });
-    }
-
-    if (action === 'group' && request.method === 'PATCH') {
-      const input = await readJsonBody(request);
-      const group = store.groups.find((candidate) => candidate.id === input.groupId);
-      if (!group) return sendJson(response, 400, { error: '请选择有效分组' });
-      target.groupId = group.id;
-      await writeStore({ operation: 'syncStore', store });
-      return sendJson(response, 200, { user: publicUser(target) });
-    }
-
-    if (!action && request.method === 'DELETE') {
-      if (isOwner(target)) return sendJson(response, 403, { error: '系统所有者账号不能删除，请先转移所有权' });
-      if (target.id === user.id) return sendJson(response, 400, { error: '不能删除当前登录账号' });
-      const reservedQuantity = store.inventoryUnitBalances
-        .filter((balance) => balance.accessScope === 'user' && balance.ownerUserId === target.id)
-        .reduce((sum, balance) => sum + balance.quantity, 0);
-      if (reservedQuantity > 0) {
-        return sendJson(response, 409, { error: `该成员仍有 ${reservedQuantity} 个自用库存明细，请先由库存管理员重新开放、转交或处置后再删除账号` });
-      }
-      store.users = store.users.filter((candidate) => candidate.id !== target.id);
-      clearSessionsForUser(target.id);
-      requestStorage.getStore().removeWarehouseBadge(target.id);
-      await writeStore({ operation: 'syncStore', store });
-      return sendJson(response, 200, { ok: true });
-    }
+  if (memberWrite || (memberActionMatch && request.method === 'POST')) {
+    return handleMemberCommand(request, response, url, store, user, memberActionMatch);
   }
 
   if (url.pathname === '/api/owner/transfer' && request.method === 'POST') {
@@ -3275,12 +3310,12 @@ function auditEntityFromStore(store, targetType, targetId) {
   return null;
 }
 
-function captureManagementAudit(request, url) {
+function captureManagementAudit(request, url, verifiedActor) {
   const method = request.method ?? '';
   const pathName = url.pathname;
   const view = requestStorage.getStore();
-  const session = getSession(request);
-  const actor = session ? view?.readActiveUser(session.userId) : null;
+  const session = !verifiedActor && getSession(request);
+  const actor = verifiedActor ?? (session ? view?.readActiveUser(session.userId) : null);
   if (!actor) return null;
   const input = parsedBodies.get(request) ?? {};
   let descriptor = null;
@@ -3504,6 +3539,7 @@ const server = createServer(async (request, response) => {
       const body = await readJsonBody(request);
       const attempt = loginAttemptState(request, body?.username, hostTeamSlug || 'warehouse');
       if (attempt.limited) return sendJson(response, 429, { error: '尝试次数过多，请稍后再试。' });
+      const memberGrant = body?.purpose === managementPurpose ? lookupBadgeTicket(body, hostTeamSlug) : null;
       const badgeGrant = body?.purpose === badgePurpose ? lookupBadgeTicket(body, hostTeamSlug) : null;
       let identity;
       if (hostTeamSlug) {
@@ -3511,8 +3547,8 @@ const server = createServer(async (request, response) => {
           return sendJson(response, 404, { error: '团队账号登记未启用。' });
         }
         const result = await sharedPostgresRuntime.handleWarehouseDevice({ teamSlug: hostTeamSlug,
-          path: url.pathname, query: url.searchParams, headers: request.headers, body, badgeGrant });
-        if (badgeGrant) return sendJson(response, result.status, result.body);
+          path: url.pathname, query: url.searchParams, headers: request.headers, body, badgeGrant, memberGrant });
+        if (badgeGrant || memberGrant) return sendJson(response, result.status, result.body);
         if (![200, 401].includes(result.status)) return sendJson(response, result.status, result.body, { 'Cache-Control': 'no-store' });
         identity = result.status === 200 ? result.body : null;
       } else {
@@ -3525,10 +3561,11 @@ const server = createServer(async (request, response) => {
           if (error.statusCode === 401) return sendJson(response, 403, { error: '登记机配对无效。' });
           throw error;
         }
-        if (badgeGrant) {
+        if (badgeGrant || memberGrant) {
           const result = await withStorageMutation(async write => {
             if (scopedReceiver) authorizeScopedReceiver(write, body.deviceId, request.headers.authorization);
             else authorizeWarehouseUpload(warehouseSyncConfig, request.headers.authorization);
+            if (memberGrant) return pairedMemberCommand(write, request, memberGrant, body.command);
             const actor = write.readActiveUser(badgeGrant.memberId);
             requireBadgeOwner(badgeGrant, actor);
             const { code, badgeStatus } = await inventoryMemberBadge(request, write, actor, { action: 'view' });
@@ -3539,6 +3576,7 @@ const server = createServer(async (request, response) => {
         const account = typeof body?.username === 'string' && view.readActiveUserByUsername(body.username.trim());
         identity = checkMemberLogin(binding, account, body);
       }
+      if (identity && body.managementAccess === true) identity.memberTicket = issueBadgeTicket(identity, hostTeamSlug, managementPurpose);
       if (identity && body.badgeAccess === true) identity.badgeTicket = issueBadgeTicket(identity, hostTeamSlug);
       if (identity) loginProtection.resetAccount(attempt);
       else loginProtection.recordFailure(attempt);
@@ -3706,16 +3744,21 @@ const server = createServer(async (request, response) => {
           authorizeWarehouseUpload(warehouseSyncConfig, request.headers.authorization);
         }
         const input = await readJsonBody(request);
-        if (url.pathname === terminalBadgePath && request.method === 'POST' && warehouseSyncConfig?.mode === 'terminal') {
+        if ([terminalBadgePath, terminalMembersPath].includes(url.pathname) && request.method === 'POST' && warehouseSyncConfig?.mode === 'terminal') {
           // Do not hold the SQLite writer during a network request. Check the session again after it.
           const config = warehouseSyncConfig;
           const view = storage.readView;
           const session = getSession(request);
           if (!session) return sendJson(response, 401, { error: '请先登录工作台。' });
           if (!warehouseLocalRequest(request) || view.warehouseSync.isLocalSetupOwner(session.userId)
-              || input?.memberId !== session.userId) return sendJson(response, 403, { error: '只能查看当前实验室成员本人的个人码。' });
+              || (url.pathname === terminalBadgePath && input?.memberId !== session.userId)) {
+            return sendJson(response, 403, { error: '请使用本人的实验室账号登录。' });
+          }
           const token = parseCookies(request.headers.cookie)[sessionCookieName];
-          const result = await fetchTerminalBadge(token, view.readActiveUser(session.userId), config);
+          const actor = view.readActiveUser(session.userId);
+          const result = url.pathname === terminalBadgePath
+            ? await fetchTerminalBadge(token, actor, config)
+            : await fetchTerminalMembers(token, actor, config, input);
           if (config !== warehouseSyncConfig || getSession(request)?.userId !== session.userId) {
             return sendJson(response, 401, { error: '请重新登录。' });
           }

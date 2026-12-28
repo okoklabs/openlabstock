@@ -175,7 +175,6 @@ main:has(#identify:not([hidden])) { max-width: 41rem; padding-top: clamp(1.25rem
 .reader-mark { color: var(--accent); justify-content: center; gap: 1.5rem; margin-bottom: 1.25rem; }
 .reader-mark svg + svg { border-left: 1px solid #b7cdc7; padding-left: 1.5rem; width: 79px; }
 #identify-title { font-size: 2.25rem; line-height: 1.25; }
-#badge-help { font-size: 1.125rem; margin-top: .8rem; }
 #badge-form { margin: 1.25rem auto; max-width: 28rem; }
 #badge-form input { border-color: var(--accent); text-align: center; }
 #badge-form input:placeholder-shown { grid-column: 1 / -1; background: #e7f3ef; border-color: transparent; }
@@ -446,7 +445,7 @@ main:has(#badge-camera-slot #camera-preview:not([hidden])) { padding-top: 1.25re
   .cart-line .input-label { grid-column: 1 / -1; }
   #identify-title { font-size: 1.75rem; }
   #identify { padding-inline: .5rem; }
-  #badge-help, #badge-form :is(input, button), #receipt { font-size: 1rem; }
+  #badge-form :is(input, button), #receipt { font-size: 1rem; }
   #badge-form :is(input, button) { padding-inline: .5rem; }
   .identify-options { grid-template-columns: 1fr; }
   #manual-login summary { grid-row: auto; }
