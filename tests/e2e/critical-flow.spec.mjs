@@ -1060,16 +1060,18 @@ test('单机首次入库只需三项，预览不写入，丢失回执重试只�
     await expect(form.locator('#entry-storage-location')).toBeVisible();
     await expect(form.locator('#entry-material-note')).toBeVisible();
     await expect(unit).toHaveValue('');
+    await expect(form.getByRole('group', { name: '常用单位' })).toHaveCount(0);
+    await expect(form.locator('[data-first-preview]')).toContainText('单位可自定义');
     await form.getByLabel('耗材名称').fill('丁腈手套');
     await form.getByRole('spinbutton', { name: '数量' }).fill('0');
-    await form.locator('[data-pick-unit="盒"]').click();
+    await unit.fill('盒');
     await save.click();
     await expect(form.locator('#material-quantity')).toBeFocused();
     await form.getByRole('spinbutton', { name: '数量' }).fill('10');
     await unit.fill('双');
     const preview = form.locator('[data-first-preview]');
     await expect(preview).toContainText('10 双');
-    await form.locator('[data-pick-unit="盒"]').click();
+    await unit.fill('盒');
     await expect(preview).toContainText('丁腈手套 · 10 盒');
     await expect(required).toHaveCount(3);
     await expect(optional).toHaveCount(2);
@@ -1100,6 +1102,9 @@ test('单机首次入库只需三项，预览不写入，丢失回执重试只�
     await page.locator('[data-open-modal="in"]:visible').first().click();
     await expect(page.locator('[data-transaction-type="out"]')).toBeVisible();
     await expect(page.locator('[data-first-tools]')).toBeHidden();
+    await form.locator('#material-name').fill('丁腈手套');
+    await expect(unit).toHaveValue('盒');
+    await expect(unit).toHaveJSProperty('readOnly', true);
   } finally { await app.stop(); }
 });
 

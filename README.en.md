@@ -17,7 +17,7 @@
 
 1. **Open the portable EXE.** Enter a new password of at least eight characters twice for the local administrator, `warehouse-admin`. Click **创建管理员并进入工作台** (create administrator and open the workspace). If prompted to sign in, use the same password.
 2. **Choose the first option, 在本机登记第一笔入库** (record the first delivery on this PC). If your lab already uses a stock server, pair with it first. If you're replacing a PC, restore your backup first.
-3. **Fill in three fields.** Enter `丁腈手套` (nitrile gloves) under **耗材名称**, enter `10` under **数量** (quantity), then select **盒** (boxes) under **常用单位**. Check the **将入库** preview and click **保存记录** (save) once. The app creates the item for you.
+3. **Fill in three fields.** Enter `丁腈手套` (nitrile gloves) under **耗材名称**, enter `10` under **数量** (quantity), then type `盒` (boxes) under **单位**. You can enter any unit. Check the **将入库** preview and click **保存记录** (save) once. The app creates the item for you.
 
 Look for **丁腈手套 已入库 · 10 盒**. Click **查看库存** (view inventory) to check the balance. Find the single entry in **库存活动** (history).
 
