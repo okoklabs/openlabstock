@@ -962,7 +962,9 @@ test('只读成员可扫码查库存，不能进入出入库表单', { tag: '@wo
   await expect(page.locator('body')).toHaveClass(/auth-ready/);
   await expect(page.locator('[data-current-role]').first()).toContainText('只读成员');
   await expect(page.locator('[data-open-modal="in"]:visible, [data-open-modal="out"]:visible')).toHaveCount(0);
-  await expect(page.locator('#member-action-role option[value="viewer"]')).toHaveText('只读成员');
+  // Existing read-only accounts stay restricted, but are no longer assignable.
+  await expect(page.locator('#member-role option[value="viewer"], #member-role option[value="admin"]')).toHaveCount(0);
+  await expect(page.locator('[data-add-member], [data-member-action]:visible').first()).toBeHidden();
   await page.goto(workspaceUrl + '/?material=' + existingMaterial.id);
   await expect(page.locator('[data-material-info-title]')).toHaveText(existingMaterial.name);
   await expect(page.locator('[data-info-register]:visible')).toHaveCount(0);
