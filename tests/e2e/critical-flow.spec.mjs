@@ -1103,8 +1103,9 @@ test('单机首次入库只需三项，预览不写入，丢失回执重试只�
     await expect(page.locator('[data-transaction-type="out"]')).toBeVisible();
     await expect(page.locator('[data-first-tools]')).toBeHidden();
     await form.locator('#material-name').fill('丁腈手套');
-    await expect(unit).toHaveValue('盒');
-    await expect(unit).toHaveJSProperty('readOnly', true);
+    await expect(unit).toBeHidden();
+    await expect(unit).toBeDisabled();
+    await expect(form.locator('.quantity-stepper #registration-unit')).toHaveText('盒');
   } finally { await app.stop(); }
 });
 

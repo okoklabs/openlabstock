@@ -311,6 +311,10 @@ export function normalizeBatch(input) {
     const party = line.counterparty === undefined ? counterparty : line.counterparty;
     if (!validParty(party)) throw failure(400, '请核对每项物品的来源或去向，最多 120 字。');
     const entry = { id, kind: line.kind, quantity: line.quantity, ...(mixed ? { counterparty: party.trim() } : {}) };
+    if (line.unit !== undefined) {
+      if (typeof line.unit !== 'string' || !line.unit.trim() || line.unit.length > 40) throw failure(400, '请核对物品单位。');
+      entry.unit = line.unit.trim();
+    }
     if (line.kind === 'material') return entry;
     if (typeof line.statusId !== 'string' || !materialIdPattern.test(line.statusId)
       || typeof line.positionCode !== 'string' || line.positionCode.length > 60

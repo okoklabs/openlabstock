@@ -1358,6 +1358,9 @@ async function registerInventoryUnit(store, user, unitId, input, { receiptOnly =
   if (!unit) throw registrationError(404, '库存单元不存在');
   const material = store.materials.find((candidate) => candidate.id === unit.materialId);
   if (!material) throw registrationError(404, '库存单元对应的耗材不存在');
+  if (input.unit !== undefined && (typeof input.unit !== 'string' || input.unit.trim() !== material.unit)) {
+    throw registrationError(409, '耗材单位已变更，请刷新后再登记');
+  }
   if (!material.active) throw registrationError(409, '耗材已归档，请先恢复耗材档案');
   if (!unit.active) throw registrationError(409, '该库存单元已归档，请先恢复后再登记');
   const operation = ['in', 'use', 'out', 'state_change', 'access_change', 'position_change', 'dispose'].includes(input.operation) ? input.operation : null;

@@ -226,6 +226,26 @@ export function warehouseReceiverContract(test, openFixture) {
     assert.equal((await warehouse.readLedger(id)).length, before.length + 1);
   });
 
+  test('warehouse receiver contract: a stale unit pauses workbench and batch uploads without writes', async t => {
+    const warehouse = await openFixture(t);
+    const first = await warehouse.seedMaterial(2);
+    const second = await warehouse.seedMaterial(2);
+    const before = await warehouse.readLedger(first);
+    const registration = withdrawal(first);
+    registration.input.unit = 'wrong-unit';
+    const stale = upload(warehouse, { registration });
+    const response = await send(warehouse, stale);
+    assert.equal(response.status, 200);
+    assert.equal(response.body.state, 'conflict');
+    assert.deepEqual(await send(warehouse, stale), response);
+    const batch = upload(warehouse, { batch: { requestId: randomUUID(), type: 'in', counterparty: '合同登记',
+      lines: [{ kind: 'material', id: first, quantity: 1 }, { kind: 'material', id: second, quantity: 1, unit: 'wrong-unit' }] } });
+    assert.equal((await send(warehouse, batch)).body.state, 'conflict');
+    assert.deepEqual(await warehouse.readLedger(first), before);
+    assert.equal(await warehouse.readBalance(first), 2);
+    assert.equal(await warehouse.readBalance(second), 2);
+  });
+
   test('warehouse receiver contract: a failed batch rolls back, then an explicit retry posts it once', async (t) => {
     const warehouse = await openFixture(t);
     const first = await warehouse.seedMaterial(2);

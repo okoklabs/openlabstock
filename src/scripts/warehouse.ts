@@ -1177,7 +1177,7 @@ onSubmit('confirm-form', async (event) => {
     const batch = {
       requestId: crypto.randomUUID(), type: direction, counterparty: mixed ? null : groups.keys().next().value ?? defaultParty, note: input('note').value,
       lines: [...rows.values()].map(({ item, quantity, choice, counterparty }) => {
-        const base = { id: item.id, kind: item.kind, quantity, ...(mixed ? { counterparty: counterparty?.trim() ?? defaultParty } : {}) };
+        const base = { id: item.id, kind: item.kind, unit: item.unit, quantity, ...(mixed ? { counterparty: counterparty?.trim() ?? defaultParty } : {}) };
         if (item.kind === 'material') return base;
         if (direction === 'out') {
           const { statusId, accessScope, positionCode } = item.choices[Number(choice)];

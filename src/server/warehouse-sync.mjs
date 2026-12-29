@@ -289,7 +289,7 @@ export function normalizeWarehouseRegistration(registration) {
     'toStatusId', 'toAccessScope', 'toOwnerUserId', 'toPositionCode',
   ];
   const values = {};
-  for (const field of [...fields, 'counterparty', 'note']) {
+  for (const field of [...fields, 'unit', 'counterparty', 'note']) {
     if (input[field] === undefined) continue;
     if (typeof input[field] !== 'string') throw failure(400, '登记字段格式无效。');
     values[field] = input[field].trim();

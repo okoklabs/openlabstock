@@ -33,10 +33,24 @@
 .daily-reasons .button { padding: 0 12px; min-width: 40px; }
 .quantity-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; min-width: 0; border-radius: 4px; }
 .quantity-stepper:focus-within { outline: 2px solid var(--primary); outline-offset: -1px; }
-.quantity-stepper #material-quantity:focus {
-  outline: none; box-shadow: none; border-color: #7a8981;
-  background: color-mix(in srgb, var(--primary) 5%, var(--surface));
+.quantity-stepper .quantity-measure {
+  display: flex; align-items: center; justify-content: center; min-width: 0;
+  background: var(--surface); border: 1px solid #7a8981; cursor: text;
 }
+.quantity-measure:focus-within { background: color-mix(in srgb, var(--primary) 5%, var(--surface)); }
+.quantity-stepper .quantity-measure :is(#material-quantity, #material-unit) {
+  background: transparent; border: 0; border-radius: 0; padding-inline: 6px;
+  min-height: 42px; min-width: 0; height: 100%; text-align: center;
+  outline: none; box-shadow: none; font-variant-numeric: tabular-nums;
+}
+.quantity-stepper #material-quantity { appearance: textfield; font-weight: 600; }
+.quantity-measure.fixed-unit #material-quantity {
+  width: auto; field-sizing: content; max-width: 65%; min-width: 3ch; text-align: right;
+}
+#registration-unit { max-width: 50%; overflow-wrap: anywhere; color: var(--muted); padding-right: 8px; }
+.quantity-measure.custom-unit :is(#material-quantity, #material-unit) { flex: 1 1 50%; }
+.quantity-stepper .quantity-measure #material-unit { border-left: 1px solid var(--line); }
+.quantity-stepper .custom-unit :is(#material-quantity, #material-unit):focus { background: var(--surface); box-shadow: inset 0 -2px var(--primary); }
 .quantity-stepper button[data-amount-step]:focus-visible {
   outline: 2px solid var(--primary); outline-offset: -5px; background: var(--primary-soft);
 }
@@ -49,7 +63,6 @@
 .quantity-stepper button:disabled { color: var(--muted); background: transparent; cursor: default; }
 .quantity-stepper button:disabled svg { opacity: .45; }
 .quantity-stepper button:enabled:active { background: var(--primary-soft); }
-.quantity-stepper #material-quantity { appearance: textfield; padding-inline: 4px; border-radius: 0; text-align: center; min-width: 0; }
 #material-quantity::-webkit-inner-spin-button, #material-quantity::-webkit-outer-spin-button { appearance: none; margin: 0; }
 [data-out-balance] { color: var(--primary-deep); font-weight: 650; overflow-wrap: anywhere; }
 [data-out-balance].insufficient { color: #a32b21; }

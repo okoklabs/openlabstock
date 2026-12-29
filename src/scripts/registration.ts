@@ -32,6 +32,32 @@ export function setupRegistration(host: RegistrationHost) {
   const entryName = $<HTMLInputElement>('#material-name')!;
   const entryQuantity = $<HTMLInputElement>('#material-quantity')!;
 
+  const suffix = $('#registration-unit')!;
+  const customUnit = $<HTMLInputElement>('#material-unit')!;
+  const measure = $('.quantity-measure', form)!;
+  const quantityLabel = $('label[for="material-quantity"]', form)!;
+
+  function setUnit(item: Material | undefined, creating: boolean) {
+    const selected = item?.trackingMode === 'quantity' ? item : undefined;
+    suffix.textContent = selected?.unit ?? '';
+    suffix.dataset.materialId = selected?.id ?? '';
+    suffix.hidden = !selected;
+    customUnit.disabled = customUnit.hidden = !creating;
+    customUnit.required = creating;
+    quantityLabel.textContent = creating ? '数量和单位' : '数量';
+    if (!creating) customUnit.value = '';
+    measure.classList.toggle('custom-unit', creating);
+    measure.classList.toggle('fixed-unit', Boolean(selected));
+  }
+
+  function matchesUnit(item: Material) {
+    return suffix.dataset.materialId === item.id && suffix.textContent === item.unit;
+  }
+
+  measure.addEventListener('click', event => {
+    if (event.target === measure || event.target === suffix) entryQuantity.focus();
+  });
+
   function open({ type, item, first, fromForm }: Entry) {
     const context = host.context();
     if (!context || host.pending()) return false;
@@ -125,5 +151,5 @@ export function setupRegistration(host: RegistrationHost) {
     entryQuantity.dispatchEvent(new Event('input', { bubbles: true }));
   }));
 
-  return { open, suggest: suggestRegistrationAmount };
+  return { open, suggest: suggestRegistrationAmount, setUnit, matchesUnit };
 }

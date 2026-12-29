@@ -122,6 +122,11 @@ test('普通登记的原单回执跨进程与重启防重，最后一盒仅一�
   assert.deepEqual(intakeRetry.payload, created.payload);
   const out = { type: 'out', materialId, quantity: 1, counterparty: '样品室' };
   const id = randomUUID();
+  for (const type of ['in', 'out']) {
+    const stale = await post(member, { ...out, type, unit: '只' }, id);
+    assert.equal(stale.response.status, 409);
+    assert.match(stale.payload.error, /单位/);
+  }
   const burst = await Promise.all(Array.from({ length: 8 }, (_, i) => post(member, out, id, i % 2)));
   assert.equal(burst.filter(r => r.response.status === 201).length, 1);
   assert.equal(burst.filter(r => r.response.status === 200).length, 7);
@@ -763,6 +768,12 @@ test('仓库登记隔离身份、复用旧标签、整批回滚并在重启后�
       { id: basic.id, quantity: 1, kind: 'material' },
       { id: unitId, kind: 'unit', quantity: 3, statusId, accessScope: 'shared', positionCode: '' },
     ] };
+    for (const index of [0, 1]) {
+      const lines = batch.lines.map((line, i) => ({ ...line, quantity: 1, ...(index === i ? { unit: 'wrong' } : {}) }));
+      const mismatch = await call('register', { ...batch, lines });
+      assert.equal(mismatch.response.status, 409);
+      assert.match(mismatch.payload.error, /单位/);
+    }
     const rejected = await call('register', batch);
     assert.equal(rejected.response.status, 409, JSON.stringify(rejected.payload));
     const receiptPath = 'receipt?requestId=' + batch.requestId;

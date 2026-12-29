@@ -759,6 +759,38 @@ test('分仓最近领用等选仓后再预填，切仓按该仓余量复核且�
   expect(writes).toHaveLength(0);
 });
 
+test('领用单位随耗材锁定，切换、清空和新建不会带入旧单位', { tag: '@workbench' }, async ({ page }, testInfo) => {
+  const build = testInfo.project.name === 'desktop' ? local : hosted;
+  const writes = await serveWorkspace(page, { build, role: 'inventory', materials: [existingMaterial] });
+  await page.locator('.mobile-register:visible, .dashboard-heading [data-open-modal=out]:visible').first().click();
+  const form = page.locator('[data-transaction-form]');
+  const name = form.locator('#material-name');
+  const suffix = form.locator('#registration-unit');
+  const unit = form.locator('#material-unit');
+  await expect(name).toBeVisible();
+  for (const query of ['', '无菌', existingMaterial.name, '']) {
+    await name.fill(query);
+    await expect(unit).toBeHidden();
+    await expect(unit).toBeDisabled();
+    await expect(suffix).toHaveText(query === existingMaterial.name ? existingMaterial.unit : '');
+  }
+  await page.locator('[data-transaction-type=in]').click();
+  await name.fill('新建无尘纸');
+  await expect(unit).toBeEditable();
+  await expect(unit).toHaveValue('');
+  await unit.fill('令');
+  await form.locator('#material-quantity').fill('2');
+  await page.screenshot({ path: testInfo.outputPath('custom.png'), animations: 'disabled' });
+  await name.fill(existingMaterial.name);
+  await expect(suffix).toHaveText(existingMaterial.unit);
+  await expect(unit).toBeHidden();
+  await page.locator('[data-transaction-type=out]').click();
+  await expect(suffix).toHaveText(existingMaterial.unit);
+  await expect(unit).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath('fixed.png'), animations: 'disabled' });
+  expect(writes).toHaveLength(0);
+});
+
 test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能保存', { tag: '@workbench' }, async ({ page }, testInfo) => {
   const writes = await serveWorkspace(page, { build: testInfo.project.name === 'desktop' ? local : hosted, materials: [existingMaterial] });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -768,7 +800,9 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
   const dialog = page.locator('[data-modal="transaction"]');
   const save = dialog.locator('button[type=submit]');
   const quantity = page.locator('#material-quantity');
-  const unit = page.locator('#material-unit');
+  const unit = page.locator('#registration-unit');
+  await expect(unit).toHaveText(existingMaterial.unit);
+  await expect(page.locator('#material-unit')).toBeHidden();
   for (const [width, height] of [[390,844], [360,640], [320,568]]) {
     await page.setViewportSize({ width, height });
     await expect(save).toBeInViewport({ ratio: 0.99 });
@@ -792,13 +826,13 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
     await expect(quantity).toBeFocused();
     const qty = await quantity.boundingBox();
     const unitBox = await unit.boundingBox();
-    expect(qty.y).toBeCloseTo(unitBox.y, 0);
-    expect(qty.x + qty.width).toBeLessThan(unitBox.x);
+    expect(qty.y + qty.height / 2).toBeCloseTo(unitBox.y + unitBox.height / 2, 0);
+    expect(qty.x + qty.width).toBeLessThanOrEqual(unitBox.x + 1);
     const [minus, plus] = await page.locator('[data-amount-step]').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
-    expect(minus.y).toBeCloseTo(qty.y, 0);
-    expect(plus.y).toBeCloseTo(qty.y, 0);
-    expect(minus.x + minus.width).toBeCloseTo(qty.x, 0);
-    expect(qty.x + qty.width).toBeCloseTo(plus.x, 0);
+    expect(minus.y).toBeCloseTo(plus.y, 0);
+    expect(minus.x + minus.width).toBeLessThan(qty.x);
+    expect(unitBox.x + unitBox.width).toBeLessThan(plus.x);
+    expect(Math.abs((qty.x + unitBox.x + unitBox.width) / 2 - (minus.x + plus.x + plus.width) / 2)).toBeLessThan(6);
     expect(Math.min(plus.width, minus.width, plus.height, minus.height)).toBeGreaterThanOrEqual(44);
     expect(await page.locator('[data-out-balance]').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect(await dialog.locator('.modal-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -1062,7 +1096,8 @@ test('共享库存的普通成员只能选择已有耗材登记入库', { tag: '
   await dialog.getByRole('option', { name: new RegExp(existingMaterial.name) }).click();
   const unit = dialog.locator('#material-unit');
   await expect(newFields).toBeHidden();
-  await expect(unit).toHaveValue(existingMaterial.unit);
+  await expect(dialog.locator('#registration-unit')).toHaveText(existingMaterial.unit);
+  await expect(unit).toBeHidden();
   await expect(unit).not.toBeEditable();
   await expect(save).toHaveText('确认入库 1 盒');
   await save.click();
