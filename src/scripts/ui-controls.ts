@@ -43,6 +43,12 @@ export function closeM3Menus(except?: HTMLElement) {
   });
 }
 
+function focusAfterChoice(control: HTMLInputElement | HTMLSelectElement, fallback: HTMLElement) {
+  const next = document.getElementById(control.dataset.nextField ?? '');
+  if (next && next.getClientRects().length && !next.matches(':disabled')) next.focus();
+  else fallback.focus();
+}
+
 export function refreshM3Select(select: HTMLSelectElement) {
   const controller = m3SelectControllers.get(select);
   if (!controller) return;
@@ -71,7 +77,7 @@ export function refreshM3Select(select: HTMLSelectElement) {
       select.selectedIndex = index;
       select.dispatchEvent(new Event('change', { bubbles: true }));
       closeM3Menus();
-      controller.trigger.focus();
+      focusAfterChoice(select, controller.trigger);
     });
     item.addEventListener('keydown', (event) => {
       const options = $$<HTMLButtonElement>('.m3-select-option:not(:disabled)', controller.menu);
@@ -209,9 +215,8 @@ function renderM3Autocomplete(input: HTMLInputElement, source?: SuggestionSource
       input.dispatchEvent(new Event('change', { bubbles: true }));
       closeM3Menus();
       if (input.isConnected && input.getClientRects().length) {
-        const next = document.getElementById(input.dataset.nextField ?? '');
-        if (next && next.getClientRects().length) next.focus();
-        else { input.focus(); closeM3Menus(); }
+        focusAfterChoice(input, input);
+        if (document.activeElement === input) closeM3Menus();
       }
     });
     item.addEventListener('keydown', (event) => {

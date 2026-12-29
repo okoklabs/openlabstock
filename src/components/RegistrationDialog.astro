@@ -8,7 +8,7 @@ import RegistrationDirection from './RegistrationDirection.astro';
   <form slot="layout" data-transaction-form>
     <div class="modal-body"><RegistrationDirection />
     <div class="form-grid">
-    <div class="field full"><div class="field-heading"><label for="material-name">搜索或填写耗材名称</label><button class="field-inline-action" type="button" data-open-scanner-from-transaction><ScanLine size={14} />扫描二维码</button></div><input id="material-name" list="material-options" data-next-field="material-quantity" placeholder="输入名称或规格选择耗材" autocomplete="off" required /><datalist id="material-options" data-material-options></datalist><span class="field-hint" data-material-hint>选择已有耗材；探针等耗材会进入具体盒子或位置</span></div>
+    <div class="field full"><div class="field-heading"><label for="material-name">搜索或填写耗材名称</label><button class="field-inline-action" type="button" data-open-scanner-from-transaction><ScanLine size={14} />扫描二维码</button></div><input id="material-name" list="material-options" placeholder="输入名称或规格选择耗材" autocomplete="off" required /><datalist id="material-options" data-material-options></datalist><span id="material-hint" class="field-hint" data-material-hint tabindex="-1">选择已有耗材；探针等耗材会进入具体盒子或位置</span></div>
     <div class="field full" data-registration-scope hidden><label for="registration-warehouse">登记仓库</label><select id="registration-warehouse" disabled></select></div>
     <div class="catalog-summary" data-catalog-summary hidden>
       <strong data-entry-place></strong><span data-entry-note></span>
@@ -33,7 +33,7 @@ import RegistrationDirection from './RegistrationDirection.astro';
         <button type="button" class="text-button" data-first-more aria-expanded="false"><ChevronRight size={16} />分类、规格、来源等（选填）</button>
       </div>
     <MaterialFields prefix="entry" />
-    <div class="field" data-transaction-direct-field data-entry-extra><label for="material-person" data-person-label>去向（房间号 / 领用人 / 项目）</label><input id="material-person" placeholder="填写房间号、领用人或项目" /><span class="field-hint" data-person-hint>记录耗材实际流向，房间号、领用人或项目可任选其一填写。</span></div>
+    <div class="field full" data-transaction-direct-field data-entry-extra><label for="material-person" data-person-label>去向（房间号 / 领用人 / 项目）</label><input id="material-person" placeholder="填写房间号、领用人或项目" autocomplete="off" /><div class="destination-choices" data-destinations role="group" aria-label="本人最近去向" hidden></div><span class="field-hint" data-person-hint>记录耗材实际流向，房间号、领用人或项目可任选其一填写。</span></div>
     <button type="button" class="text-button" data-fast-more hidden aria-expanded="false"><ChevronRight size={16} />时间和备注（选填）</button>
     <div class="field" data-transaction-direct-field data-entry-extra data-fast-optional><label for="material-date">发生时间</label><input id="material-date" type="datetime-local" /></div>
     <div class="field full" data-transaction-direct-field data-entry-extra data-fast-optional><label for="material-note">本次备注</label><textarea id="material-note" placeholder="可填写采购单号、项目名称等信息"></textarea></div></div>

@@ -832,7 +832,7 @@ test('日常库存：预览表格、防止旧库存覆盖、快速领用及按�
     }
     await quick.click();
     await expect(page.locator('#material-quantity')).toHaveValue('1');
-    if (testInfo.project.name === 'desktop') await expect(page.locator('#material-quantity')).toBeFocused();
+    await expect(page.locator('#material-person')).toBeFocused();
     await expect(page.locator('[data-transaction-form] .m3-autocomplete.open')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-modal=transaction]')).toBeHidden();
@@ -946,6 +946,59 @@ test('空账本首次入库后可添加成员、打印标签，成员扫码确�
     expect(after.materials[0].quantity).toBe(10);
     expect(after.transactions[0]).toMatchObject({ type: 'out', quantity: 2, counterparty: '样品室', userName: '测试成员' });
   } finally { await member.close(); await app.stop(); }
+});
+
+test('登记已入账但断网，刷新只核对本人回执，最近去向由本人选择', { tag: ['@flow-login', '@workbench'] }, async ({ page, request }, testInfo) => {
+  const app = await startApp();
+  try {
+    const post = (path, data) => request.post(app.url + path, { data });
+    await post('/api/login', { username: 'admin', password: 'admin123' });
+    const item = await post('/api/transactions', { type: 'in', materialName: '断网测试移液管', quantity: 5, unit: '盒' });
+    const materialId = (await item.json()).transaction.materialId;
+    await post('/api/transactions', { type: 'out', materialId, quantity: 1, counterparty: '其他成员的房间' });
+    await page.goto(app.url + '/?material=' + materialId);
+    await page.locator('#login-username').fill('student');
+    await page.locator('#login-password').fill('demo123');
+    await page.locator('[data-login-form] button[type=submit]').click();
+    const destination = page.locator('#material-person');
+    const choices = page.locator('[data-destinations]');
+    await expect(destination).toBeFocused();
+    await expect(choices).toBeHidden();
+    await destination.fill('样品室 301');
+    let writes = 0;
+    await page.route('**/api/transactions', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      writes++;
+      const saved = await route.fetch();
+      expect(saved.status()).toBe(201);
+      await route.abort('connectionreset');
+    });
+    await page.locator('[data-transaction-form] button[type=submit]').click();
+    await expect(page.locator('[data-registration-feedback]')).toContainText('保存结果未确认');
+    const markers = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('ols.stock.pending.')));
+    const pending = await markers();
+    expect(pending).toHaveLength(1);
+    expect(JSON.stringify(pending)).not.toMatch(/样品室|移液管|其他成员/);
+    await page.reload();
+    const recovery = page.locator('[data-stock-recovery]');
+    await expect(recovery).toContainText('断网测试移液管 1 盒，已保存');
+    await expect.poll(markers).toHaveLength(0);
+    await page.screenshot({ path: testInfo.outputPath('recovered.png'), animations: 'disabled' });
+    await recovery.locator('[data-view-receipt]').click();
+    await expect(page.locator('[data-record-scope=mine]')).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('[data-open-modal=out]:visible').first().click();
+    await page.locator('#material-name').fill('断网测试移液管');
+    await page.locator('.m3-autocomplete-option:visible').first().click();
+    await expect(destination).toBeFocused();
+    await expect(destination).toHaveValue('');
+    await expect(choices.locator('button')).toHaveText(['样品室 301']);
+    await choices.locator('button').click();
+    await expect(destination).toHaveValue('样品室 301');
+    await expect(destination).toBeFocused();
+    const current = await readBootstrap(page);
+    expect(current.materials.find(row => row.id === materialId).quantity).toBe(3);
+    expect(writes).toBe(1);
+  } finally { await app.stop(); }
 });
 
 test('两人领用冲突时刷新余量，丢回执后重试原单，保存后刷新失败不误报', { tag: '@flow-login' }, async ({ page, request }) => {

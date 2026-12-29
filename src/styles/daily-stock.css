@@ -78,3 +78,28 @@
   .daily-saved .text-button { grid-column: 1 / -1; justify-self: start; }
   .daily-reasons .button { padding-inline: 9px; }
 }
+
+/* Keep personal destinations in one row even with long project names. */
+.destination-choices {
+  display: grid; grid-auto-flow: column; grid-template-columns: max-content;
+  grid-auto-columns: minmax(0, max-content); justify-content: start;
+  align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  padding: 2px; color: var(--muted); font-size: 13px;
+}
+.destination-choices:not([hidden]) + [data-person-hint] { display: none; }
+.destination-choices .button {
+  display: block; min-width: 44px; max-width: 220px;
+  min-height: 40px; height: 40px; padding: 0 9px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 14px; background: var(--surface-tint); border-color: transparent;
+}
+.destination-choices .button:focus-visible { outline-offset: -3px; }
+.destination-choices .button:is(:hover, :active) { background: var(--primary-soft); }
+.stock-recovery.daily-saved { display: flex; gap: 2px 8px; }
+.stock-recovery .text-button { min-height: 40px; }
+.stock-recovery[data-pending] { background: var(--surface-soft); border-left: 3px solid var(--primary); }
+
+@media (max-width: 600px) {
+  .stock-recovery.daily-saved { justify-content: flex-end; gap: 0 4px; padding: 10px 12px 4px; }
+  .stock-recovery.daily-saved strong { flex-basis: 100%; }
+  .stock-recovery.daily-saved .text-button { padding-inline: 8px; }
+}

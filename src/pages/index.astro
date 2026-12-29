@@ -1752,8 +1752,15 @@ import '../styles/workbench.css';
         </header>
 
         <main class="content">
+          <div class="daily-saved stock-recovery" data-stock-recovery hidden>
+            <strong role="status"></strong>
+            <button class="text-button" type="button" data-check-receipt>重新核对</button>
+            <button class="text-button" type="button" data-view-receipt>我的记录</button>
+            <button class="text-button" type="button" data-ack-receipt>已核对</button>
+          </div>
           <div class="daily-saved" data-daily-saved hidden>
             <strong role="status"></strong>
+            <button class="text-button" type="button" data-view-receipt hidden>我的记录</button>
             <button class="text-button" type="button" data-correct-last><RotateCcwKey size={16} />更正这笔</button>
             <button class="icon-button" type="button" data-dismiss-last aria-label="关闭登记回执"><X size={16} /></button>
           </div>

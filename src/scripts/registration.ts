@@ -1,11 +1,12 @@
 import { $, $$, formatNumber } from './ui';
+import { closeM3Menus } from './ui-controls';
 import type { Material } from './inventory-types';
 import { addQuantity } from '../../packages/core/src/domain/inventory/quantity.mjs';
 
 type Direction = 'in' | 'out';
 type Entry = { type: Direction; item?: Material; first?: boolean; fromForm?: boolean };
 type RegistrationHost = {
-  context: () => { user: { role: string }; pairedTerminal?: boolean; warehouseSelection?: boolean } | null;
+  context: () => { user: { role: string }; pairedTerminal?: boolean; warehouseSelection?: boolean; recentDestinations?: string[] } | null;
   pending: () => boolean;
   uncertain: () => boolean;
   configure: (type: Direction, first?: boolean) => void;
@@ -31,6 +32,45 @@ export function setupRegistration(host: RegistrationHost) {
   const form = $<HTMLFormElement>('[data-transaction-form]')!;
   const entryName = $<HTMLInputElement>('#material-name')!;
   const entryQuantity = $<HTMLInputElement>('#material-quantity')!;
+  const destination = $<HTMLInputElement>('#material-person')!;
+  const destinations = $('[data-destinations]', form)!;
+  function showDestinations(enabled: boolean) {
+    const values = enabled ? host.context()?.recentDestinations ?? [] : [];
+    destinations.replaceChildren();
+    destinations.hidden = !values.length;
+    if (!values.length) return;
+    const label = document.createElement('span');
+    label.textContent = '最近';
+    destinations.append(label);
+    for (const value of values.slice(0, 3)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'button';
+      button.textContent = button.title = value;
+      button.addEventListener('mousedown', event => event.preventDefault());
+      button.addEventListener('click', () => {
+        destination.value = value;
+        destination.dispatchEvent(new Event('input', { bubbles: true }));
+        destination.focus();
+      });
+      destinations.append(button);
+    }
+  }
+  // The counterparty input is shared by two directions. Keep the two drafts separate.
+  const parties = { in: '', out: '' };
+  function changeDirection(type: Direction) {
+    const before = host.direction();
+    if (before === type) return;
+    parties[before] = destination.value;
+    destination.value = parties[type];
+  }
+  form.addEventListener('reset', () => {
+    parties.in = parties.out = '';
+    showDestinations(false);
+  });
+
+  const warehouse = $<HTMLSelectElement>('#registration-warehouse')!;
+  const hint = $('#material-hint')!;
 
   const suffix = $('#registration-unit')!;
   const customUnit = $<HTMLInputElement>('#material-unit')!;
@@ -39,6 +79,7 @@ export function setupRegistration(host: RegistrationHost) {
 
   function setUnit(item: Material | undefined, creating: boolean) {
     const selected = item?.trackingMode === 'quantity' ? item : undefined;
+    showDestinations(Boolean(selected) && host.direction() === 'out');
     suffix.textContent = selected?.unit ?? '';
     suffix.dataset.materialId = selected?.id ?? '';
     suffix.hidden = !selected;
@@ -80,12 +121,29 @@ export function setupRegistration(host: RegistrationHost) {
     if (item) entryName.value = item.name;
     host.configure(type, first);
     modal.classList.toggle('prefilled', Boolean(item && !fromForm));
-    host.show(item ? entryQuantity : null);
-    if (item) requestAnimationFrame(() => {
-      if (modal.classList.contains('open') && document.activeElement === entryQuantity) entryQuantity.select();
-    });
+    host.show(item ? fieldAfterSelection(item) : null);
     return true;
   }
+
+  function fieldAfterSelection(material?: Material) {
+    if (material?.trackingMode !== 'quantity') return entryQuantity;
+    if (host.context()?.warehouseSelection && warehouse.disabled) return hint;
+    if (host.direction() !== 'out') return entryQuantity;
+    const amount = entryQuantity.valueAsNumber;
+    const available = host.stock(material, false);
+    return amount > 0 && available !== undefined && amount <= available && addQuantity(available, -amount) !== null
+      ? destination : entryQuantity;
+  }
+
+  // Enter on a complete name confirms the selection, never the stock movement.
+  entryName.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || host.direction() !== 'out') return;
+    const material = host.selection();
+    if (material?.trackingMode !== 'quantity') return;
+    event.preventDefault();
+    closeM3Menus();
+    fieldAfterSelection(material).focus();
+  });
 
   function suggestRegistrationAmount(material?: Material) {
     const outbound = host.direction() === 'out';
@@ -96,10 +154,15 @@ export function setupRegistration(host: RegistrationHost) {
       entryQuantity.value = '1';
       entryQuantity.dataset.suggested = 'true';
     }
-    // The autocomplete reads this only when the user commits a selection.
-    // Typing a matching name, scanning and asynchronous balance refreshes never move focus.
-    entryName.dataset.nextField = entryQuantity.dataset.suggested && available !== undefined && available >= 1
-      ? 'material-person' : 'material-quantity';
+    // Only an explicit choice advances the form. Typing an exact match must not move the caret.
+    const next = fieldAfterSelection(material);
+    entryName.dataset.nextField = next.id;
+    warehouse.dataset.nextField = warehouse.value ? next.id : '';
+    // A pending choice parks on the stock hint. Don't steal focus if the user moved on.
+    if (document.activeElement === hint && !warehouse.disabled && modal.classList.contains('open')) {
+      const picker = $('.m3-select-trigger', warehouse.parentElement!);
+      (warehouse.value ? next : picker)?.focus();
+    }
     updateQuantityPreview(material);
   }
 
@@ -139,17 +202,23 @@ export function setupRegistration(host: RegistrationHost) {
       : left < 0 ? `${scope}库存不足，最多可领 ${formatNumber(stock)} ${item.unit}`
         : `${scope}领用后还剩 ${formatNumber(left)} ${item.unit}`;
   }
-  $('#registration-warehouse')?.addEventListener('change', () => suggestRegistrationAmount(host.selection()));
+  warehouse.addEventListener('change', () => suggestRegistrationAmount(host.selection()));
   $('#material-quantity')?.addEventListener('input', () => {
     delete entryQuantity.dataset.suggested;
     updateQuantityPreview(host.selection());
   });
-  $$<HTMLButtonElement>('[data-amount-step]').forEach(button => button.addEventListener('click', () => {
-    const next = steppedAmount(button, host.selection());
-    if (next === null) return;
-    entryQuantity.value = String(next);
-    entryQuantity.dispatchEvent(new Event('input', { bubbles: true }));
-  }));
+  for (const button of $$<HTMLButtonElement>('[data-amount-step]', form)) {
+    button.addEventListener('mousedown', event => {
+      // Pointer adjustments should keep the destination caret and keyboard in place.
+      if (event.button === 0 && document.activeElement === destination) event.preventDefault();
+    });
+    button.addEventListener('click', () => {
+      const next = steppedAmount(button, host.selection());
+      if (next === null) return;
+      entryQuantity.value = String(next);
+      entryQuantity.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
 
-  return { open, suggest: suggestRegistrationAmount, setUnit, matchesUnit };
+  return { open, suggest: suggestRegistrationAmount, setUnit, matchesUnit, changeDirection };
 }

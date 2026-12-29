@@ -29,7 +29,7 @@ const existingMaterial = {
 test.use({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai' });
 
 // Serve the real build while isolating the shared API from any deployed workspace.
-async function serveWorkspace(page, { role = 'member', materials = [], memberCount = 0, recentlyUsedMaterialIds = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [], pairedTerminal = false, origin = workspaceUrl, labelOrigin, warehouseSelection = false }) {
+async function serveWorkspace(page, { role = 'member', materials = [], memberCount = 0, recentlyUsedMaterialIds = [], recentDestinations = [], build = hosted, signedIn = true, owner = false, warehouseSettings, userId, expiryAlerts = [], pairedTerminal = false, origin = workspaceUrl, labelOrigin, warehouseSelection = false }) {
   const user = {
     id: userId ?? '6af51843-e527-4dee-9e03-11aa91f54b33',
     username: 'stock-regression',
@@ -70,7 +70,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], memberCou
     expiryAlerts,
     transactions: [],
     transactionTotal: 0,
-    recentlyUsedMaterialIds,
+    recentlyUsedMaterialIds, recentDestinations,
     stats: {
       items: materials.length,
       categories: new Set(materials.map((material) => material.category)).size,
@@ -100,7 +100,7 @@ async function serveWorkspace(page, { role = 'member', materials = [], memberCou
     }
     if (request.method() === 'POST' && url.pathname === '/api/transactions') {
       writes.push({ body: request.postDataJSON(), requestId: request.headers()['x-request-id'] });
-      return route.fulfill({ json: { ok: true, syncQueued: pairedTerminal } });
+      return route.fulfill({ json: { transaction: { transactionId: 'test-transaction' }, syncQueued: pairedTerminal } });
     }
     const asset = url.pathname === '/' ? '/index.html' : url.pathname;
     if (request.method() === 'GET' && /^\/(?:index\.html|manifest\.webmanifest|(?:_astro|icons)\/[\w.-]+)$/.test(asset)) {
@@ -461,9 +461,102 @@ test('大目录按需显示登记建议，保留最近领用、规格搜索和�
   await expect(choices.first()).toContainText(last.name);
   await input.fill('３７ｍＬ 移液管');
   await expect(choices).toHaveCount(1);
-  await choices.first().click();
+  if (testInfo.project.use.hasTouch) await choices.first().tap();
+  else {
+    await input.press('ArrowDown');
+    await expect(choices.first()).toBeFocused();
+    await page.keyboard.press('Enter');
+  }
   await expect(input).toHaveValue('移液管 2678');
   await expect(page.locator('#material-person')).toBeFocused();
+  expect(writes).toHaveLength(0);
+});
+
+test('最近去向一排可选可改，入库隐藏，回执可查看本人记录', { tag: '@workbench' }, async ({ page }, testInfo) => {
+  const recentDestinations = ['302 实验室', 'A101', '超净间 · 测试用途较长的项目名称与存放位置'];
+  const writes = await serveWorkspace(page, { role: 'inventory', materials: [existingMaterial],
+    recentlyUsedMaterialIds: [existingMaterial.id], recentDestinations });
+  await page.locator('[data-recent-item]').first().click();
+  const field = page.locator('#material-person');
+  const row = page.locator('[data-destinations]');
+  const save = page.locator('[data-transaction-form] button[type=submit]');
+  await expect(row.locator('button')).toHaveText(recentDestinations);
+  expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  for (const chip of (await row.locator('button').all()).slice(0, 2)) {
+    expect(await chip.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('');
+  await expect(save).toBeInViewport({ ratio: 0.98 });
+  await page.screenshot({ path: testInfo.outputPath('destinations.png'), animations: 'disabled' });
+  if (testInfo.project.use.hasTouch) {
+    await page.setViewportSize({ width: 390, height: 410 });
+    await expect(row.locator('button').first()).toBeInViewport({ ratio: 0.98 });
+    await expect(save).toBeInViewport({ ratio: 0.98 });
+    await page.screenshot({ path: testInfo.outputPath('choices-keyboard.png'), animations: 'disabled' });
+  }
+  await row.locator('button').first().click();
+  await expect(field).toHaveValue(recentDestinations[0]);
+  await expect(field).toBeFocused();
+  await field.fill('A202');
+  await page.locator('[data-transaction-type=in]').click();
+  await expect(row).toBeHidden();
+  await expect(field).toHaveValue('');
+  await field.fill('供应商');
+  await page.locator('[data-transaction-type=out]').click();
+  await expect(field).toHaveValue('A202');
+  await save.click();
+  await expect(page.locator('[data-daily-saved]')).toContainText('已领用');
+  await expect(page.locator('[data-correct-last]')).toBeHidden();
+  expect(writes).toHaveLength(1);
+  expect(writes[0].body.counterparty).toBe('A202');
+});
+
+test('上次登记未确认时禁止静默重发，断网恢复后只读核对', { tag: '@workbench' }, async ({ page }) => {
+  const writes = await serveWorkspace(page, { materials: [existingMaterial], recentlyUsedMaterialIds: [existingMaterial.id] });
+  const id = '98adcc6f-21e0-4be6-bf72-fca503d0f7f4';
+  await page.evaluate(id => {
+    localStorage.setItem('ols.stock.pending.6af51843-e527-4dee-9e03-11aa91f54b33.' + id, String(Date.now()));
+    localStorage.setItem('ols.stock.pending.someone-else.' + id, String(Date.now()));
+  }, id);
+  let queries = 0;
+  await page.route('**/api/transactions?mode=receipt*', route => {
+    queries++;
+    return route.fulfill({ json: queries === 1 ? { requestId: id, state: 'unknown' }
+      : { requestId: id, state: 'local', transaction: { type: 'out', quantity: 1, unit: '盒', materialName: '移液管' } } });
+  });
+  await page.reload();
+  const panel = page.locator('[data-stock-recovery]');
+  await expect(panel).toContainText('暂未查到');
+  await page.locator('[data-recent-item]').click();
+  await page.locator('[data-transaction-form] button[type=submit]').click();
+  await expect(page.locator('[data-confirm-message]')).toContainText('先在「我的记录」核对');
+  await page.locator('[data-modal=confirm] .modal-footer [data-confirm-cancel]').click();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(panel).toContainText('已在本机保存');
+  expect(queries).toBe(2);
+  expect(writes).toHaveLength(0);
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('ols.stock.pending.')))).toEqual(['ols.stock.pending.someone-else.' + id]);
+});
+
+test('领用按回车确认完整名称，保留有效数量，超量时先改数量', { tag: '@workbench' }, async ({ page }) => {
+  const writes = await serveWorkspace(page, { materials: [existingMaterial] });
+  await page.locator('[data-open-modal="out"]:visible').first().click();
+  const name = page.locator('#material-name');
+  const amount = page.locator('#material-quantity');
+  await name.fill(existingMaterial.name);
+  await expect(name).toBeFocused();
+  await name.press('Enter');
+  await expect(page.locator('#material-person')).toBeFocused();
+  await expect(page.locator('.m3-autocomplete.open')).toHaveCount(0);
+  for (const value of ['2', '9']) {
+    await amount.fill(value);
+    await name.fill('移液');
+    await page.locator('.m3-autocomplete-option:visible').first().click();
+    await expect(amount).toHaveValue(value);
+    await expect(value === '2' ? page.locator('#material-person') : amount).toBeFocused();
+  }
   expect(writes).toHaveLength(0);
 });
 
@@ -621,6 +714,7 @@ test('我的记录按当前耗材重新登记，不复用数量、去向或探�
     expect((await action.boundingBox()).width).toBeGreaterThanOrEqual(44);
   }
   await page.getByRole('button', { name: '再领用 无菌移液管' }).click();
+  await expect(page.locator('#material-person')).toBeFocused();
   await expect(page.locator('#material-name')).toHaveValue(existingMaterial.name);
   await expect(page.locator('#material-quantity')).toHaveValue('1');
   await expect(page.locator('#material-person')).toHaveValue('');
@@ -668,6 +762,7 @@ test('最近领用并排仅显示耗材名，选中后可修改数量再确认',
   }
   await choices.nth(1).click();
   await expect(page.locator('#material-name')).toHaveValue('乙醇');
+  await expect(page.locator('#material-person')).toBeFocused();
   const plus = page.getByRole('button', { name: '数量加一' });
   const minus = page.getByRole('button', { name: '数量减一' });
   await expect(minus).toBeDisabled();
@@ -697,6 +792,7 @@ test('配对机使用本人最近领用、默认数量和本机余量，提交�
   await expect(page.locator('[data-inventory-action=import]')).toHaveClass(/is-hidden/);
   await expect(page.locator('[data-recent-item]')).toHaveText([existingMaterial.name, fractional.name]);
   await page.locator('[data-recent-item="low"]').click();
+  await expect(page.locator('#material-quantity')).toBeFocused();
   await expect(page.locator('#material-quantity')).toHaveValue('');
   await expect(page.locator('[data-amount-step="1"]')).toBeDisabled();
   await page.keyboard.press('Escape');
@@ -705,6 +801,7 @@ test('配对机使用本人最近领用、默认数量和本机余量，提交�
   const preview = page.locator('[data-out-balance]');
   await expect(amount).toHaveValue('1');
   await expect(preview).toHaveText('按本机记录，领用后还剩 4 盒');
+  await expect(page.locator('#material-person')).toBeFocused();
   await page.getByRole('button', { name: '数量加一' }).click();
   await expect(preview).toContainText('还剩 3 盒');
   const save = page.locator('[data-transaction-form] button[type=submit]');
@@ -739,6 +836,7 @@ test('分仓最近领用等选仓后再预填，切仓按该仓余量复核且�
   const preview = page.locator('[data-out-balance]');
   const picker = page.getByRole('combobox', { name: /登记仓库/ });
   await expect(picker).toContainText('请选择仓库');
+  await expect(picker).toBeFocused();
   await expect(amount).toHaveValue('');
   await expect(preview).toBeHidden();
   const choose = async name => {
@@ -748,7 +846,9 @@ test('分仓最近领用等选仓后再预填，切仓按该仓余量复核且�
   await choose(/东仓/);
   await expect(amount).toHaveValue('1');
   await expect(preview).toHaveText('所选仓库领用后还剩 3.5 盒');
+  await expect(page.locator('#material-person')).toBeFocused();
   await choose(/西仓/);
+  await expect(page.locator('#material-quantity')).toBeFocused();
   await expect(amount).toHaveValue('');
   await expect(page.locator('[data-amount-step="1"]')).toBeDisabled();
   await amount.fill('0.4');
@@ -756,6 +856,30 @@ test('分仓最近领用等选仓后再预填，切仓按该仓余量复核且�
   await choose(/东仓/);
   await expect(amount).toHaveValue('0.4');
   await expect(preview).toHaveText('所选仓库领用后还剩 4.1 盒');
+  expect(writes).toHaveLength(0);
+});
+
+test('只有一个仓库时余量返回后进入去向，等待期间手动移开的焦点不被抢回', { tag: '@workbench' }, async ({ page }) => {
+  let response;
+  await page.route('**/api/warehouse-balances?*', async route => {
+    await response.promise;
+    await route.fulfill({ json: [{ id: 'a', name: '西仓', quantity: 5 }] });
+  });
+  const writes = await serveWorkspace(page, {
+    build: local, warehouseSelection: true, materials: [existingMaterial], recentlyUsedMaterialIds: [existingMaterial.id],
+  });
+  for (const move of [false, true]) {
+    response = Promise.withResolvers();
+    await page.locator('[data-recent-item]').click();
+    await expect(page.locator('[data-material-hint]')).toBeFocused();
+    const amount = page.locator('#material-quantity');
+    if (move) await amount.fill('2');
+    response.resolve();
+    await expect(page.getByRole('combobox', { name: /登记仓库/ })).toContainText('西仓');
+    await expect(move ? amount : page.locator('#material-person')).toBeFocused();
+    await expect(amount).toHaveValue(move ? '2' : '1');
+    await page.keyboard.press('Escape');
+  }
   expect(writes).toHaveLength(0);
 });
 
@@ -798,6 +922,7 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
   await page.locator('[data-inventory-body] button.stock-item').first().click();
   await page.locator('[data-info-register="out"]').click();
   const dialog = page.locator('[data-modal="transaction"]');
+  await expect(page.locator('#material-person')).toBeFocused();
   const save = dialog.locator('button[type=submit]');
   const quantity = page.locator('#material-quantity');
   const unit = page.locator('#registration-unit');
@@ -858,7 +983,16 @@ test('手机领用一屏核对数量和单位，键盘缩小可视区时仍能�
   await expect(save).toBeInViewport({ ratio: 0.99 });
   await expect(page.locator('#material-note')).toBeHidden();
   await expect(save).toHaveText('确认领用 1 盒');
-  await page.locator('[data-amount-step="1"]').click();
+  const destination = page.locator('#material-person');
+  await page.keyboard.type('A');
+  for (const step of [1, -1, 1]) {
+    const button = page.locator(`[data-amount-step="${step}"]`);
+    if (testInfo.project.use.hasTouch) await button.tap();
+    else await button.click();
+    await expect(destination).toBeFocused();
+  }
+  await page.keyboard.type('101');
+  await expect(destination).toHaveValue('A101');
   await expect(save).toHaveText('确认领用 2 盒');
   await quantity.fill('0.5');
   await expect(save).toHaveText('确认领用 0.5 盒');
@@ -956,6 +1090,7 @@ test('工作台手机扫码启动时取景区和按钮不跳动，桌面按画�
     }
     if (facing === 'user') await page.locator('.scanner-modal').screenshot({ path: testInfo.outputPath('scanner.png') });
     await camera.show(workspaceUrl + '/?material=' + existingMaterial.id);
+    await expect(page.locator('#material-person')).toBeFocused();
     await expect(page.locator('[data-modal=transaction]')).toBeVisible();
     await expect(page.locator('#material-name')).toHaveValue(existingMaterial.name);
     await expect.poll(camera.lastTrack).toBe('ended');

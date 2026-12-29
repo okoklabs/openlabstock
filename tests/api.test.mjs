@@ -131,6 +131,17 @@ test('普通登记的原单回执跨进程与重启防重，最后一盒仅一�
   assert.equal(burst.filter(r => r.response.status === 201).length, 1);
   assert.equal(burst.filter(r => r.response.status === 200).length, 7);
   for (const result of burst) assert.deepEqual(result.payload, burst[0].payload);
+  const lookup = (session, key) => request('/api/transactions?mode=receipt&requestId=' + key,
+    { origin: origins[0], session });
+  assert.deepEqual((await lookup(member, id)).payload, { requestId: id, state: 'saved',
+    transaction: { type: 'out', materialName: first.materialName, unit: '盒', quantity: 1 } });
+  assert.deepEqual((await lookup(admin, id)).payload, { requestId: id, state: 'unknown' });
+  assert.equal((await lookup(member, 'bad')).response.status, 400);
+  assert.equal((await lookup(admin, key)).payload.transaction.type, 'in');
+  const own = await request('/api/bootstrap', { origin: origins[0], session: member });
+  assert.equal(own.payload.recentDestinations[0], '样品室');
+  const another = await request('/api/bootstrap', { origin: origins[0], session: admin });
+  assert.equal(another.payload.recentDestinations.includes('样品室'), false);
   for (const change of [{ quantity: 2 }, { counterparty: '其他位置' }, { type: 'in' }]) {
     assert.equal((await post(member, { ...out, ...change }, id)).response.status, 409);
   }
@@ -140,6 +151,7 @@ test('普通登记的原单回执跨进程与重启防重，最后一盒仅一�
   servers.length = 0;
   servers.push(await startServer(origins[0], dir));
   const session = await login('student', 'demo123', origins[0]);
+  assert.equal((await lookup(session, id)).payload.state, 'saved');
   const retry = await post(session, out, id);
   assert.equal(retry.response.status, 200);
   assert.deepEqual(retry.payload, burst[0].payload);
