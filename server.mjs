@@ -22,7 +22,7 @@ import { executeQuantityImport } from './packages/core/src/application/inventory
 import { hasMaterialDetails, planMaterialDetails } from './packages/core/src/domain/inventory/material-details.mjs';
 import { executeQuantityRegistration, executeWarehouseQuantityRegistration } from './packages/core/src/application/inventory/quantity-registration.mjs';
 import { createStockCorrection, executeQuantityCorrection, parseStockCorrection } from './packages/core/src/application/inventory/stock-correction.mjs';
-import { monthlyActivity, recentlyUsedMaterialIds } from './packages/core/src/domain/inventory/activity.mjs';
+import { monthlyActivity, recentlyUsedMaterialIds, recentDestinations } from './packages/core/src/domain/inventory/activity.mjs';
 import { addQuantity, planQuantityMovement } from './packages/core/src/domain/inventory/quantity.mjs';
 import { stockAlertSummary } from './packages/core/src/domain/inventory/stock-alert.mjs';
 import { normalizedMaterialName } from './packages/core/src/domain/materials/name.mjs';
@@ -1242,6 +1242,8 @@ function inventorySnapshot(store, user, observedAtMs, activity) {
 function formatBootstrap(store, user, observedAtMs, activity) {
   const { inventory, operationalMaterials, effectiveTransactions } = inventorySnapshot(store, user, observedAtMs, activity);
   const { materials, expiryAlerts, settings: { alertPreferences } } = inventory;
+  const destinations = recentDestinations(user.id);
+  if (!activity) for (const record of effectiveTransactions) destinations.add(record);
   const { trend, stats: monthlyStats } = activity?.monthly ?? monthlyActivity(effectiveTransactions, observedAtMs);
   const allRecords = canViewAllTransactions(user);
   const visible = (record) => allRecords || record.userId === user.id;
@@ -1258,6 +1260,7 @@ function formatBootstrap(store, user, observedAtMs, activity) {
     members: canManageMembers(user) ? managedAccounts(store, user) : [],
     transactions: transactions.slice(0, bootstrapTransactionLimit),
     transactionTotal,
+    recentDestinations: user.role === 'viewer' ? [] : activity?.recentDestinations ?? destinations.result(),
     recentlyUsedMaterialIds: activity?.recentlyUsedMaterialIds ?? recentlyUsedMaterialIds(operationalMaterials, effectiveTransactions, store.inventoryEvents, user.id),
     stats: {
       items: operationalMaterials.length,
@@ -2430,6 +2433,14 @@ async function handleApi(request, response, url) {
 
   if (url.pathname === '/api/transactions' && request.method === 'GET') {
     const view = requestStorage.getStore() ?? storage.readView;
+    if (url.searchParams.get('mode') === 'receipt') {
+      const requestId = warehouseRegistrationRequestId(url.searchParams.get('requestId'));
+      const receipt = view.readStockReceipt(session.userId, requestId);
+      const { queued, ...transaction } = receipt ?? {};
+      return sendJson(response, 200, receipt
+        ? { requestId, state: queued ? 'local' : 'saved', transaction }
+        : { requestId, state: 'unknown' }, { 'Cache-Control': 'no-store' });
+    }
     const result = readTransactionsResponse({
       warehouseNames: scopedReceiver && view.hasWarehouseBalances() ? view.warehouseNames() : undefined,
       url,

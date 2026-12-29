@@ -60,6 +60,26 @@ export function monthlyActivity(effectiveTransactions, observedAtMs) {
 
 const usageEvents = new Set(['use', 'state_change', 'access_change', 'transfer']);
 
+// Retain just three personal destinations, even when the ledger is very large.
+export function recentDestinations(userId) {
+  const choices = [];
+  function add(record, time = Date.parse(record.occurredAt)) {
+    if (record.userId !== userId || record.type !== 'out' || record.sourceType !== 'manual'
+      || record.operation !== 'stock' || !Number.isFinite(time)) return;
+    const value = record.counterparty?.trim();
+    if (!value) return;
+    const index = choices.findIndex(item => item.value === value);
+    if (index >= 0) {
+      if (choices[index].time >= time) return;
+      choices.splice(index, 1);
+    }
+    choices.push({ value, time });
+    choices.sort((a, b) => b.time - a.time || (a.value < b.value ? -1 : 1));
+    choices.length = Math.min(3, choices.length);
+  }
+  return { add, result: () => choices.map(item => item.value) };
+}
+
 export function createRecentUsage(activeMaterials, userId) {
   const active = new Set(activeMaterials.map(({ id }) => id));
   const latest = new Map();

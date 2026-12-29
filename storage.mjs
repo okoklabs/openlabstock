@@ -1474,6 +1474,15 @@ export async function openStorage({ dataDir, createDefaultStore, normalizeStore,
         dataVersion: () => readDatabase.prepare('PRAGMA data_version').get().data_version,
       },
       readWarehouseMembers: () => warehouseMembers(readDatabase),
+      readStockReceipt: (userId, requestId) => readDatabase.prepare(`
+        SELECT json_extract(result, '$.transaction.type') AS type,
+               json_extract(result, '$.transaction.materialName') AS materialName,
+               json_extract(result, '$.transaction.quantity') AS quantity,
+               json_extract(result, '$.transaction.unit') AS unit,
+               json_extract(result, '$.syncQueued') AS queued
+        FROM warehouse_receipts
+        WHERE user_id = ? AND request_id = ? AND json_extract(result, '$.transaction.type') IN ('in','out')
+      `).get(userId, requestId),
       readWarehouseReceipt: (userId, requestId) => readDatabase.prepare(`
         SELECT json_extract(r.result, '$.count') AS count, json_extract(r.result, '$.direction') AS direction,
           json_extract(r.result, '$.occurredAt') AS occurredAt,

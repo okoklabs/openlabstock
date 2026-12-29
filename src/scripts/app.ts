@@ -1,6 +1,7 @@
 import { materialSuggestions } from './material-suggestions';
 import { setupWorkspaceSearch } from './workspace-search';
 import { $, $$, onFormSubmit, initial, escapeHtml, formatNumber } from './ui';
+import { setupStockRecovery } from './stock-recovery';
 import { setupRegistration, materialForLabel } from './registration';
 import { setSwitchValue, bindTabNavigation, refreshM3Select, enhanceM3Select, enhanceM3Selects, enhanceM3Autocomplete, enhanceM3Autocompletes, closeM3Menus } from './ui-controls';
 import { downloadImportTemplate, setupInventoryImport } from './inventory-import';
@@ -96,7 +97,7 @@ type Group = { id: string; name: string; isDefault: boolean };
 type Tag = { id: string; name: string };
 type LabDirectory = { groups: Group[]; tags: Tag[]; directory: DirectoryUser[] };
 type MemberAdmin = { groups: Group[]; tags: Tag[]; members: User[]; viewerSupported: boolean; revision: string };
-type Bootstrap = WorkspaceInfo & { labDirectory?: LabDirectory; memberAdmin?: MemberAdmin; memberMessage?: string; memberBadge?: boolean; pairedTerminal?: boolean; labelOrigin?: string; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
+type Bootstrap = WorkspaceInfo & { labDirectory?: LabDirectory; memberAdmin?: MemberAdmin; memberMessage?: string; memberBadge?: boolean; pairedTerminal?: boolean; labelOrigin?: string; localMaintenance?: boolean; warehouseSelection?: boolean; warehouseNames?: Record<string, string>; startupPage?: 'workbench' | 'warehouse'; firstLedger?: 'local' | 'connected'; warehouseSettings?: WarehouseSettingsMode; warehouseCredentials?: boolean; version: string; user: User; settings: LabSettings; groups: Group[]; tags: Tag[]; directory: DirectoryUser[]; members: User[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; transactionTotal: number; recentlyUsedMaterialIds: string[]; recentDestinations?: string[]; registrationScope?: string; stats: { items: number; categories: number; lowStock: number; warningCount?: number; expiry?: number; normalStock: number; dashboard?: { outOfStock: number; lowStock: number; expiry: number; total: number }; monthInRecords: number; monthOutRecords: number; monthInMaterials: number; monthOutMaterials: number }; trend: TrendPoint[] };
 type ExportSnapshot = { exportedAt: string; settings: LabSettings; groups: Group[]; directory: DirectoryUser[]; materials: Material[]; materialStats: MaterialStats[]; inventorySummaries: InventorySummary[]; inventoryUnits: InventoryUnit[]; expiryAlerts: ExpiryAlert[]; transactions: Transaction[]; total: number; inventoryEvents: InventoryEvent[]; eventTotal: number };
 
 const exportPrefix = () => (state?.settings.appName.trim() || 'OpenLabStock').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 50);
@@ -485,7 +486,15 @@ function updateMobileViewportMetrics() {
     const panel = activeElement.closest<HTMLElement>('.modal-body');
     if (!panel) return;
     const field = activeElement.getBoundingClientRect();
+    const choices = activeElement.id === 'material-person' && $('[data-destinations]:not([hidden])', panel);
     const bounds = panel.getBoundingClientRect();
+    if (choices) {
+      const bottom = choices.getBoundingClientRect().bottom;
+      if (bottom > bounds.bottom - 8 && bottom - field.top < bounds.height - 16) {
+        panel.scrollTop += bottom - bounds.bottom + 8;
+        return;
+      }
+    }
     if (field.bottom > bounds.bottom - 8) panel.scrollTop += field.bottom - bounds.bottom + 8;
     else if (field.top < bounds.top + 8) panel.scrollTop += field.top - bounds.top - 8;
   }
@@ -514,8 +523,14 @@ const openModal = (modal: Element | null, initialFocus?: HTMLElement | null) => 
   const modalBody = modal?.querySelector<HTMLElement>('.modal-body');
   if (modalBody) modalBody.scrollTop = 0;
   document.body.classList.toggle('modal-open', Boolean(modal));
+  // Keep explicit registration focus in the tap gesture, including on mobile.
+  if (modal === transactionModal && initialFocus && currentTransactionType() === 'out') {
+    initialFocus.focus();
+    if (document.activeElement === initialFocus) return;
+  }
   requestAnimationFrame(() => {
     if (!modal?.classList.contains('open')) return;
+    if (modal === transactionModal && modal.contains(document.activeElement)) return;
     if (mobileDrawerMedia.matches) {
       const dialog = modal?.querySelector<HTMLElement>('.modal');
       if (dialog) {
@@ -2872,19 +2887,25 @@ const stockAlerts = setupStockAlerts((id) => {
   registration.open({ item: material, type: 'in' });
 });
 
+const stockRecovery = setupStockRecovery((id, signal) =>
+  api('/api/transactions?mode=receipt&requestId=' + encodeURIComponent(id), { signal, cache: 'no-store' }));
 let lastSaved: Transaction | undefined;
 function clearDailyReceipt() {
   lastSaved = undefined;
+  $('[data-daily-saved] strong')!.textContent = '';
   $('[data-daily-saved]')!.hidden = true;
 }
-function showDailyReceipt(record: Transaction) {
+function showDailyReceipt(record: Transaction | undefined, summary: string) {
   clearDailyReceipt();
-  if (!state || isTeamWorkspace || state.pairedTerminal || state.warehouseSelection
-    || record.sourceType !== 'manual' || record.correctionOfId || record.correctedQuantity != null
-    || record.userId !== state.user.id || record.inventoryUnitId) return;
+  if (!state) return;
   const banner = $('[data-daily-saved]')!;
-  lastSaved = record;
-  $('strong', banner)!.textContent = `${record.materialName} 已${record.type === 'in' ? '入库' : '领用'} · ${formatNumber(record.quantity)} ${record.unit}`;
+  const correctable = record && !isTeamWorkspace && !state.pairedTerminal && !state.warehouseSelection
+    && record.sourceType === 'manual' && !record.correctionOfId && record.correctedQuantity == null
+    && record.userId === state.user.id && !record.inventoryUnitId;
+  if (correctable) lastSaved = record;
+  $('[data-correct-last]', banner)!.hidden = !correctable;
+  $('[data-view-receipt]', banner)!.hidden = Boolean(correctable);
+  $('strong', banner)!.textContent = summary;
   banner.hidden = false;
 }
 $('[data-dismiss-last]')?.addEventListener('click', clearDailyReceipt);
@@ -3627,6 +3648,7 @@ function showLogin(message = '', { notice = '', username = '' } = {}) {
   resetProtection();
   bootstrapGeneration++;
   pendingStockRequest = null;
+  stockRecovery.open('');
   transactionForm?.reset();
   if (transactionModal?.classList.contains('first-entry')) {
     setTransactionType('in');
@@ -3738,7 +3760,14 @@ async function loadBootstrap() {
       return;
     }
   }
+  if (state && (state.user.id !== nextState.user.id || state.registrationScope !== nextState.registrationScope)) {
+    pendingStockRequest = null;
+    transactionForm?.reset();
+    clearDailyReceipt();
+    closeModals();
+  }
   state = nextState;
+  stockRecovery.open(nextState.registrationScope || nextState.user.id);
   syncCustomRecordRange();
   const range = customRecordRange();
   recordPager.reset({
@@ -4259,6 +4288,7 @@ function setTransactionType(type: 'in' | 'out', first = false) {
     (first ? firstTools : $('[data-registration-scope]')!).after(extra);
     expandFirstFields(first && Boolean(entryName.value || entryQuantity.value || pendingStockRequest));
   }
+  registration.changeDirection(type);
   setSwitchValue('data-transaction-type', type);
   const title = $('#transaction-title');
   const subtitle = $('[data-transaction-subtitle]');
@@ -4414,6 +4444,11 @@ onFormSubmit(transactionForm, async (form) => {
       note: transaction.note?.trim(),
     });
     if (pendingStockRequest?.body !== body) {
+      if (stockRecovery.needsReview() && !await askConfirmation({
+        title: '上次登记还没核对',
+        message: '请先在「我的记录」核对上次登记。只有确定这是另一笔操作时，才继续新增。',
+        confirmLabel: '确认是新的一笔', focusCancel: true,
+      })) return;
       if (pendingStockRequest?.uncertain && !await askConfirmation({
         title: '要另存为一笔新记录吗？',
         message: '上次提交的结果尚未确认，登记内容已改变。请先核对库存活动，避免重复记账。',
@@ -4425,20 +4460,23 @@ onFormSubmit(transactionForm, async (form) => {
     registrationFeedback('');
     const firstOwner = type === 'in' && state?.user.isOwner && !state.materials.length && state.transactionTotal === 0
       ? state.user.id : '';
-    let receipt: { syncQueued?: boolean; transaction?: Transaction };
+    let receipt: { syncQueued?: boolean; transaction?: Transaction & { transactionId?: string } };
+    const marker = stockRecovery.mark(request.id);
     try {
       receipt = await api('/api/transactions', { method: 'POST', body, headers: { 'x-request-id': request.id } });
+      if (!receipt.transaction?.id && !receipt.transaction?.transactionId) throw new Error('登记回执不完整');
     } catch (error) {
       if (pendingStockRequest !== request) return;
       const status = (error as { status?: number }).status;
       if (!status || status >= 500 || status === 408) {
         request.uncertain = true;
         $('[data-transaction-submit-label]')!.textContent = '保存记录';
-        registrationFeedback(firstTools.hidden
-          ? '保存结果未确认。请勿刷新或修改内容，联网后点「保存记录」重试原单。'
-          : '保存结果未确认。请保持程序运行，直接点「保存记录」重试原单，避免重复入库。');
+        registrationFeedback(marker
+          ? '保存结果未确认。联网后点「保存记录」重试原单。重新打开工作台时会自动核对，请勿重复登记。'
+          : '保存结果未确认。请勿刷新或关闭，联网后点「保存记录」重试原单。');
         return;
       }
+      if (!request.uncertain) stockRecovery.forget(marker);
       if (status !== 409) throw error;
       // Keep the user's quantity and destination, but replace the stale balance.
       const reason = (error as Error).message;
@@ -4454,7 +4492,11 @@ onFormSubmit(transactionForm, async (form) => {
       }
       return;
     }
-    if (pendingStockRequest === request) pendingStockRequest = null;
+    if (pendingStockRequest !== request || !state) return;
+    stockRecovery.forget(marker);
+    pendingStockRequest = null;
+    const member = state.user.id;
+    const scope = state.registrationScope;
     if (firstOwner && !receipt.syncQueued) firstInboundOwner = firstOwner;
     form.reset();
     updateMaterialSelection();
@@ -4466,7 +4508,12 @@ onFormSubmit(transactionForm, async (form) => {
       toast(saved, '请刷新查看库存，勿重复登记');
       return;
     }
-    if (!firstOwner && !receipt.syncQueued && receipt.transaction) showDailyReceipt(receipt.transaction);
+    if (state?.user.id !== member || state?.registrationScope !== scope) return;
+    if (!firstOwner) {
+      const action = type === 'out' ? '已领用' : '已入库';
+      const amount = formatNumber(transaction.quantity) + ' ' + transaction.unit;
+      showDailyReceipt(receipt.transaction, `${materialName} ${action} · ${amount}${receipt.syncQueued ? ' · 待同步' : ''}`);
+    }
     const updated = !receipt.syncQueued && !state?.warehouseSelection && material
       ? state?.materials.find(item => item.id === material.id) : null;
     toast(saved,
@@ -6764,6 +6811,25 @@ $<HTMLInputElement>('#inventory-search')?.addEventListener('keydown', function (
   }
 });
 
+function openRecordHistory(scope: 'mine' | 'all', query = '') {
+  window.clearTimeout(recordSearchTimer);
+  recordWarehouse.value = '';
+  refreshM3Select(recordWarehouse);
+  for (const select of $$<HTMLSelectElement>('select[data-record-type], select[data-record-range]')) {
+    select.value = 'all';
+    refreshM3Select(select);
+  }
+  recordPager.setScope(scope);
+  syncRecordScopeButtons();
+  syncCustomRecordRange();
+  $<HTMLInputElement>('[data-filter="records"]')!.value = query;
+  recordPager.reset({ from: '', to: '' });
+  switchView('transactions');
+}
+for (const button of $$<HTMLButtonElement>('[data-view-receipt]')) {
+  button.addEventListener('click', () => openRecordHistory('mine'));
+}
+
 const workspaceSearch = setupWorkspaceSearch({
   context: () => state && !workspaceSessionExpired ? {
     materials: state.materials, archived: canManageInventory(state.user), devices: !state.localMaintenance,
@@ -6796,21 +6862,7 @@ const workspaceSearch = setupWorkspaceSearch({
     }
     if (count > 1) toast(`找到 ${count} 个库存单元，已打开最匹配的结果`);
   },
-  showRecords(query) {
-    window.clearTimeout(recordSearchTimer);
-    recordWarehouse.value = '';
-    refreshM3Select(recordWarehouse);
-    for (const select of $$<HTMLSelectElement>('select[data-record-type], select[data-record-range]')) {
-      select.value = 'all';
-      refreshM3Select(select);
-    }
-    recordPager.setScope('all');
-    syncRecordScopeButtons();
-    syncCustomRecordRange();
-    $<HTMLInputElement>('[data-filter="records"]')!.value = query;
-    recordPager.reset({ from: '', to: '' });
-    switchView('transactions');
-  },
+  showRecords(query) { openRecordHistory('all', query); },
   open: openModal,
   close() {
     // Selecting a result goes to its destination. Only cancelling should reopen the field.
