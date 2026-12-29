@@ -1657,7 +1657,6 @@ async function updateWarehouseSelection(material: Material | undefined) {
 function updateMaterialSelection() {
   const material = materialFromInput();
   const materialName = $<HTMLInputElement>('#material-name')?.value.trim() ?? '';
-  const unit = $<HTMLInputElement>('#material-unit');
   const hint = $('[data-material-hint]');
   const newFields = $<HTMLElement>('[data-new-material-fields]');
   const type = currentTransactionType();
@@ -1665,11 +1664,8 @@ function updateMaterialSelection() {
   const hasMatchingMaterial = Boolean(materialName && !material && state?.materials.some((candidate) => candidate.name.toLowerCase().includes(materialName.toLowerCase())));
   const canCreateMaterial = canCreateInventoryMaterial(state?.user);
   const isNewInbound = Boolean(canCreateMaterial && materialName && !material && !unavailableMaterial && !hasMatchingMaterial && type === 'in');
-  if (material && unit) {
-    unit.value = material.unit;
-  }
-  if (unit) unit.readOnly = Boolean(material);
-  if (newFields) newFields.hidden = !isNewInbound && !(canCreateMaterial && !materialName && transactionModal?.classList.contains('first-entry'));
+  const enteringNew = isNewInbound || Boolean(type === 'in' && canCreateMaterial && !materialName && transactionModal?.classList.contains('first-entry'));
+  if (newFields) newFields.hidden = !enteringNew;
   const routesToInventoryDetail = Boolean(material && material.trackingMode !== 'quantity');
   $$<HTMLElement>('[data-transaction-direct-field]').forEach((field) => {
     field.hidden = routesToInventoryDetail;
@@ -1677,6 +1673,7 @@ function updateMaterialSelection() {
       control.disabled = routesToInventoryDetail;
     });
   });
+  registration.setUnit(material, enteringNew);
   $('[data-fast-more]')!.hidden = routesToInventoryDetail || !firstTools.hidden;
   $('[data-transaction-submit-label]')!.textContent = routesToInventoryDetail
     ? (isTeamWorkspace ? '查看库存明细' : '选择库存明细') : '保存记录';
@@ -4253,17 +4250,11 @@ function setTransactionType(type: 'in' | 'out', first = false) {
   $('[data-fast-more]')!.setAttribute('aria-expanded', String(hasDetails));
   const wasFirst = !firstTools.hidden;
   if (wasFirst !== first) {
-    // Do not replace a unit or hide optional data already entered in a draft.
-    if (!entryName.value && !entryQuantity.value && !pendingStockRequest) {
-      if (first && entryUnit.value === entryUnit.defaultValue) entryUnit.value = '';
-      if (!first && !entryUnit.value) entryUnit.value = entryUnit.defaultValue;
-    }
     transactionModal?.classList.toggle('first-entry', first);
     firstTools.hidden = firstPreview.hidden = !first;
     entryLabel.textContent = first ? '耗材名称' : normalNameLabel;
     entryName.placeholder = first ? '例如，丁腈手套' : normalNamePlaceholder;
     entryQuantity.placeholder = first ? '例如，10' : '0';
-    entryUnit.placeholder = first ? '可自填' : '';
     const extra = $('[data-new-material-fields]')!;
     (first ? firstTools : $('[data-registration-scope]')!).after(extra);
     expandFirstFields(first && Boolean(entryName.value || entryQuantity.value || pendingStockRequest));
@@ -4360,7 +4351,7 @@ onFormSubmit(transactionForm, async (form) => {
     const type = currentTransactionType();
     const material = materialFromInput();
     const materialName = $<HTMLInputElement>('#material-name')?.value.trim() ?? '';
-    if (!firstTools.hidden && (!materialName || !entryUnit.value.trim())) {
+    if ((!firstTools.hidden && !materialName) || (!entryUnit.disabled && !entryUnit.value.trim())) {
       registrationFeedback(!materialName ? '请填写耗材名称' : '请填写单位，如盒、卷、袋');
       (!materialName ? entryName : entryUnit).focus();
       return;
@@ -4381,6 +4372,16 @@ onFormSubmit(transactionForm, async (form) => {
       if (!isTeamWorkspace) toast('请在库存明细中选择状态、使用范围和库存单元');
       return;
     }
+    if (!material && entryUnit.disabled) {
+      toast('请从候选项选择已有耗材，或补全新耗材名称');
+      entryName.focus();
+      return;
+    }
+    if (material && !registration.matchesUnit(material)) {
+      updateMaterialSelection();
+      registrationFeedback('耗材或单位已变化，请核对数量后重新登记。');
+      return;
+    }
     const warehouseId = state?.warehouseSelection ? $<HTMLSelectElement>('#registration-warehouse')?.value : undefined;
     if (state?.warehouseSelection && !warehouseId) {
       toast('请选择已有耗材和登记仓库');
@@ -4392,7 +4393,7 @@ onFormSubmit(transactionForm, async (form) => {
       materialId: material?.id,
       materialName,
       quantity: Number($<HTMLInputElement>('#material-quantity')?.value),
-      unit: $<HTMLInputElement>('#material-unit')?.value,
+      unit: material?.unit ?? entryUnit.value.trim(),
       category: $<HTMLInputElement>('#material-category')?.value,
       spec: $<HTMLInputElement>('#material-spec')?.value,
       safetyStock: Number($<HTMLInputElement>('#material-safety-stock')?.value),
@@ -4827,6 +4828,7 @@ onFormSubmit($<HTMLFormElement>('[data-inventory-operation-form]'), async (form)
   if (ownerNeeded && ownerSearch && !ownerSearch.checkValidity()) return ownerSearch.reportValidity();
   const payload: Record<string, unknown> = {
     operation,
+    unit: inventoryDetailData?.material.unit,
     quantity: Number($<HTMLInputElement>('#inventory-operation-quantity')?.value),
     counterparty: $<HTMLInputElement>('#inventory-operation-counterparty')?.value,
     occurredAt: $<HTMLInputElement>('#inventory-operation-date')?.value,

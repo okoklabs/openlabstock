@@ -98,9 +98,29 @@ test('selected material registration and correction never load the entire catalo
   assert.deepEqual(writes.map((entry) => entry.id), ['movement', 'correction']);
 });
 
+test('registration rejects a stale unit before any ordinary or warehouse movement', async () => {
+  const balance = { warehouseId: 'A', materialId: material.id, quantity: 2 };
+  for (const type of ['in', 'out']) {
+    const input = { type, materialId: material.id, quantity: 0.1, unit: 'piece' };
+    const repository = {
+      readMaterial: () => material, readGroup: () => group, readBalanceForUpdate: () => balance,
+      write: () => assert.fail('unexpected write'), writeWarehouseMovement: () => assert.fail('unexpected warehouse write'),
+    };
+    const args = { input, repository, user, now, createId: () => assert.fail('unexpected transaction') };
+    for (const result of [await executeQuantityRegistration(args),
+      await executeWarehouseQuantityRegistration({ ...args, warehouseId: 'A' }),
+      plan({ ...input, materialId: undefined, materialName: material.name })]) {
+      assert.equal(result.reason, 'conflict');
+      assert.match(result.error, /单位/);
+    }
+    for (const unit of [' ', null, 5]) assert.equal(plan({ ...input, unit }).reason, 'invalid');
+    assert.equal(plan({ ...input, unit: undefined }).transaction.unit, 'box');
+  }
+});
+
 test('registration snapshots the authoritative material, member, and group without mutating input', () => {
   const result = plan({ type: 'out', materialId: material.id, materialName: 'Old displayed name',
-    unit: 'wrong', quantity: 0.1, counterparty: ' Room 2 ', occurredAt: '2026-12-16T11:00:00.000Z' });
+    unit: ' box ', quantity: 0.1, counterparty: ' Room 2 ', occurredAt: '2026-12-16T11:00:00.000Z' });
   assert.equal(result.ok, true);
   assert.equal(result.createdMaterial, false);
   assert.equal(result.material.quantity, 0.2);

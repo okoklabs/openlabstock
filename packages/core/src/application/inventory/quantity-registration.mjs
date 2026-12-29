@@ -82,6 +82,12 @@ export function planQuantityRegistration({ input = {}, materials, user, group, n
     material = materials.find((item) => item.name.toLowerCase() === requestedName.toLowerCase());
   }
 
+  // Legacy clients may omit the unit. A supplied unit is a precondition, never a conversion.
+  const requestedUnit = typeof input.unit === 'string' ? input.unit.trim() : '';
+  if (input.unit !== undefined && !requestedUnit) return failure('invalid', '请填写有效的单位');
+  if (material && requestedUnit && requestedUnit !== material.unit) {
+    return failure('conflict', '耗材单位已变更，请刷新后再登记');
+  }
   const createdMaterial = !material;
   if (createdMaterial) {
     if (type === 'out' || !requestedName) return failure('invalid', type === 'out' ? '出库必须选择已有耗材' : '请填写或选择耗材');
@@ -94,7 +100,7 @@ export function planQuantityRegistration({ input = {}, materials, user, group, n
     }
     const spec = String(input.spec ?? '').trim();
     const category = String(input.category ?? '未分类').trim() || '未分类';
-    const unit = String(input.unit ?? '件').trim() || '件';
+    const unit = requestedUnit || '件';
     if (requestedName.length > 120) return failure('invalid', '耗材名称不能超过 120 个字符');
     if (category.length > 80) return failure('invalid', '分类不能超过 80 个字符');
     if (spec.length > 120) return failure('invalid', '规格、型号不能超过 120 个字符');
